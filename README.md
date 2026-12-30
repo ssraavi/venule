@@ -29,7 +29,8 @@ works offline, needs no account and keeps your requests on your computer.
   with `#name`
 - **Variables:** `{{name}}` from an environment, folders, the workspace or
   the globals of every workspace. The nearest one wins: environment, then
-  inner to outer folders, then workspace, then globals.
+  inner to outer folders, then workspace, then globals. Names are offered
+  as you type `{{`, and a value in a reply can be saved as one.
 - **Environments** in groups, for every collection or for only one
 - **Sign-ins:** bearer, basic, API key, AWS Signature V4 and OAuth 2.0 with
   client credentials, a password, a refresh token or the browser (PKCE)
@@ -37,14 +38,18 @@ works offline, needs no account and keeps your requests on your computer.
   common parts of Postman's `pm`: `pm.test`, `pm.expect`, `pm.response`,
   `pm.environment` and more. There is no `pm.sendRequest`.
 - **Runner:** a whole folder, many times or once for each row of a CSV or
-  JSON file, with results as JUnit XML or JSON. Also on the command line.
+  JSON file, up to 50 side by side, with results as JUnit XML or JSON.
+  Also on the command line.
+- **Replies:** readable JSON, filters, hex, how long each part of the call
+  took, and web pages in your browser with their scripts turned off
 - **Mock servers** on your computer, from a folder or from scratch
 - **Workspace settings:** a proxy, a client certificate, headers for every
   request and cookies
 - **History:** the last 500 requests of each workspace, or as many as you
   choose, with their replies. Search it, or pick two to see what changed.
 - **Import:** Postman, OpenAPI 3 and Swagger 2, HAR, Insomnia, Bruno, `.http`
-  files, curl commands and Restman's database
+  files, curl commands and Restman's database. You see what is in it first,
+  and choose what to keep, replace or skip.
 - **Export:** Postman v2.1, OpenAPI, HAR and curl, without secrets
 - **Code:** cURL, JavaScript, Python, Go, Rust, PHP, Java, C# and Ruby
 - **Plugins** in JavaScript that write code, import or export

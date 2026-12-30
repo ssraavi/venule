@@ -139,6 +139,31 @@ pub fn filter_text(text: str, want: str) -> str {
     if out.is_empty() { "No line has $w." } else { std.text.join(out, "\n") }
 }
 
+/// A value in a reply: `$$.a[0].b` in its JSON, `header:Name` or `status`.
+pub fn Reply.value_at(r: Reply, want: str) -> Option<str> {
+    let w = want.trim()
+    if w == "status" { return .Some("${r.status}") }
+    if w.starts_with("header:") {
+        let value = r.header(w[7..w.len()].trim())
+        return if value.is_empty() { .None } else { .Some(value) }
+    }
+    if !w.starts_with("$$") { return .None }
+    let v = follow_path(read_tree(std.text.from_utf8_lossy(r.body)), w)?
+    if v.is_null() { return .None }
+    if v.as_str() is .Some(text) { return .Some(text.clone()) }
+    .Some(v.encode())
+}
+
+/// A name for the value at a path, such as `token` for `$$.data.token`.
+pub fn name_for(path: str) -> str {
+    let out = "value"
+    for part in path.replace("[", ".").replace("]", "").split(".") {
+        let n: Option<u64> = try std.num.parse_u64(part)
+        if !part.is_empty() && part != "$$" && n is .None { out = part.clone() }
+    }
+    out
+}
+
 priv fn follow_path(root: std.json.Value, path: str)
     -> Option<std.json.Value>
 {

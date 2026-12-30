@@ -3,7 +3,7 @@
 namespace venule
 
 /// Each entry moves the schema up by one version. Only ever add to the end.
-priv const MIGRATIONS: [str; 3] = [
+priv const MIGRATIONS: [str; 4] = [
     """
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE workspaces (
@@ -63,6 +63,9 @@ priv const MIGRATIONS: [str; 3] = [
     ALTER TABLE environments ADD COLUMN folder_id INTEGER
         REFERENCES folders(id) ON DELETE CASCADE;
     ALTER TABLE environments ADD COLUMN team TEXT NOT NULL DEFAULT '';
+    """
+    """
+    ALTER TABLE history ADD COLUMN times TEXT NOT NULL DEFAULT '';
     """,
 ]
 
@@ -630,7 +633,7 @@ pub fn Store.import_under(
     ids
 }
 
-priv fn Store.import_in(
+fn Store.import_in(
     mut s: Store, workspace: i64, top: Option<i64>, got: Imported,
     mut ids: Vec<i64>,
 ) needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
@@ -666,12 +669,13 @@ pub fn Store.add_visit(
     let body: bsqlite.OwnedVal = if reply.body.len() > HISTORY_BODY { .Null }
         else { bsqlite.OwnedVal.blob(reply.body) }
     let sql = "INSERT INTO history(workspace_id, method, url, status, "
-    sql.push("micros, at, request, error, head, body) ")
-    sql.push("VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    sql.push("micros, at, request, error, head, body, times) ")
+    sql.push("VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     let id = s.insert(sql, [
         num(workspace), txt(r.method), txt(r.url), num(reply.status)
         num(reply.micros), num(at), txt(std.json.encode(plain))
         txt(reply.error), txt(reply.head), move body
+        txt(std.json.encode(reply.times))
     ])?
     let old = "DELETE FROM history WHERE workspace_id = ? AND id <= "
     old.push("(SELECT id FROM history WHERE workspace_id = ? ")
@@ -701,7 +705,7 @@ pub fn Store.visits(mut s: Store, workspace: i64) -> Vec<Visit>
 pub fn Store.visit(mut s: Store, id: i64) -> (Request, Reply)
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let sql = "SELECT request, status, micros, error, head, body "
+    let sql = "SELECT request, status, micros, error, head, body, times "
     sql.push("FROM history WHERE id = ?")
     let rows = s.db.query_params(sql, [num(id)])?
     let read: Option<Request> =
@@ -710,6 +714,8 @@ pub fn Store.visit(mut s: Store, id: i64) -> (Request, Reply)
         status: int_at(rows, 0, 1), micros: int_at(rows, 0, 2)
         error: text_at(rows, 0, 3), head: text_at(rows, 0, 4)
     }
+    let times: Option<Times> = try std.json.decode<Times>(text_at(rows, 0, 6))
+    reply.times = times ?? Times {}
     if rows.cell(0, 5) is .Some(cell) && cell.as_blob() is .Some(bytes) {
         reply.body.push_bytes(bytes)
     }

@@ -42,6 +42,23 @@ fn pane(
                 code_row(mut v, c, i, skip, fit, cw, mono, mut spans)
             }
         }
+        if s.hint is .Some(hint) && hint.at == .Code(which) {
+            // Under the line, or above it near the bottom.
+            let row = c.row_of(c.caret).to_f32()
+            let tall = hint.picks.len().to_f32() * 25.0 + 9.0
+            let above = row * venule.LINE_H - top
+            let y = above + venule.LINE_H + 2.0
+            if y + tall > h && above > tall { y = above - tall - 2.0 }
+            let x = x_of(c.col_of(hint.start), skip, cw)
+            x = std.num.max(std.num.min(x, w - 270.0), 0.0)
+            v.col("over", ui.Box.fill()) { mut v =>
+                v.spacer("down", .Fill, .Fixed(std.num.max(y, 0.0)))
+                v.row("line", ui.Box { h: .Hug }) { mut v =>
+                    v.spacer("in", .Fixed(x), .Fixed(1.0))
+                    hint_menu(s, mut v, .Code(which))
+                }
+            }
+        }
     }
     v.on_input({ move e => input(move e, which, size, c.top, skip,
         c.pressed) })
@@ -135,7 +152,10 @@ priv fn input(move e: ui.InputEvent, which: Which, p: venule.Pane, top: f32,
 /// Whether a pane wants this key, or leaves it to the window.
 priv fn takes(key: ui.KeyIn, mods: ui.Mods, which: Which) -> bool {
     if mods.ctrl { return false }
-    let edits = which is .Body || which is .Variables || which is .Paste
+    let edits = match which {
+        .Body | .Variables | .Paste | .Pre | .Post | .Source | .ToolIn => true
+        _ => false
+    }
     match key {
         .Char { ch } => mods.cmd && (ch == 'a' || ch == 'c'
             || (edits && (ch == 'x' || ch == 'v' || ch == 'z' || ch == 'Z'

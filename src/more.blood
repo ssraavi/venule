@@ -141,7 +141,8 @@ priv fn App.use_file(
             if venule.is_database(path) { s.use_file(.Restman, path, mut db)? }
             else {
                 let text: Option<str> = try std.sys.Fs.read_text(path)
-                s.import_text(text ?? "", mut db)?
+                s.page = .Import
+                s.look_at(text ?? "", mut db)?
             }
         }
         .Restman => {
@@ -191,6 +192,7 @@ priv fn App.set_field(mut s: App, f: Field, text: str) {
         .Turns => s.turns = text.clone()
         .Delay => s.delay = text.clone()
         .Data => s.data = text.clone()
+        .AtOnce => s.at_once = text.clone()
         .BackupPassword => s.backup_password = text.clone()
         .Filter => { s.filter = text.clone(); s.lay_out() }
         .Palette => s.palette = .Some(text.clone())

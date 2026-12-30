@@ -52,6 +52,8 @@ fn runner_page(s: App, mut v: ui.View<Msg>) {
         entry(mut v, "turns", "1", .Fixed(56.0), s.turns, .Turns)
         say(mut v, "l2", "Pause in ms", SOFT)
         entry(mut v, "delay", "0", .Fixed(64.0), s.delay, .Delay)
+        say(mut v, "l3", "At once", SOFT)
+        entry(mut v, "once", "1", .Fixed(48.0), s.at_once, .AtOnce)
         let hint = "CSV or JSON file, one run for each row"
         entry(mut v, "data", hint, .Fill, s.data, .Data)
         small(mut v, "pick", "Choose", .PickFile(.Data))

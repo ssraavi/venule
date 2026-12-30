@@ -1,0 +1,205 @@
+/// Suggestions, saved values, timing, choosing what to import, and runs side
+/// by side.
+namespace venule.app
+
+test "names are found in what is typed" {
+    assert open_name("a/{{ho", 6) == .Some(4)
+    assert open_name("a/{{", 4) == .Some(4)
+    assert open_name("a/{{h}}/x", 9) is .None
+    assert open_name("{\"a\":1", 6) is .None
+    assert open_name("é{{é", 6) == .Some(4) && open_name("", 0) is .None
+    assert typed_to("ab{{ cd", "ab{{h cd") == 5
+    assert typed_to("", "x") == 1 && typed_to("aa", "aaa") == 3
+    let names: Vec<str> = ["ghost", "Host", "port", "host2"]
+    assert fitting(names, "ho") == ["Host", "host2", "ghost"]
+}
+
+test "a suggestion is taken with the keys, in each kind of field" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.globals = [venule.Kv.of("host", "a.test"), venule.Kv.of("hot", "1")]
+
+        // Click the address, then type.
+        r.click(700.0, 153.0, mut db)
+        for c in ["{", "{", "h", "o"] {
+            r.does(.Commit { text: c.clone() }, mut db)
+        }
+        assert r.s.request.url == "{{ho"
+        assert r.s.hint is .Some(h) && h.picks == ["host", "hot"]
+        r.does(.Key { key: .Down, mods: ui.Mods {} }, mut db)
+        assert r.s.hint is .Some(h) && h.on == 1
+        r.does(.Key { key: .Enter, mods: ui.Mods {} }, mut db)
+        assert r.s.request.url == "{{hot}}" && r.s.hint is .None
+        assert !r.s.sending
+
+        // Braces that are there already aren't doubled.
+        r.tell(.Row { list: .Query, at: 0, edit: .Value("{{}}") }, mut db)
+        assert r.s.hint is .None
+        r.tell(.Row { list: .Query, at: 0, edit: .Value("{{h}}") }, mut db)
+        r.tell(.TakeHint(0), mut db)
+        assert r.s.request.query[0].value == "{{host}}"
+
+        r.tell(.Auth { field: .Secret, text: "{{hos" }, mut db)
+        r.tell(.TakeHint(0), mut db)
+        assert auth_text(r.s.auth_open(), .Secret) == "{{host}}"
+        // Anything else closes them.
+        r.tell(.Url("{{h"), mut db)
+        assert r.s.hint is .Some(_)
+        r.tell(.Ask(.Body), mut db)
+        assert r.s.hint is .None
+    }
+}
+
+test "values are saved from a reply" {
+    let r = venule.Reply {
+        status: 201, head: "HTTP/1.1 201 Created\r\nETag: \"x\"\r\n\r\n"
+        body: std.bytes.of_str(r#"{"a":[{"t":"k"}],"n":5,"z":null}"#)
+    }
+    assert r.value_at("$$.a[0].t") == .Some("k")
+    assert r.value_at("$$.n") == .Some("5")
+    assert r.value_at("status") == .Some("201")
+    assert r.value_at("$$.a[0]") == .Some(r#"{"t":"k"}"#)
+    assert r.value_at("header:etag") == .Some("\"x\"")
+    assert r.value_at("$$.z") is .None && r.value_at("$$.b") is .None
+    assert r.value_at("a") is .None && r.value_at("header:No") is .None
+    assert venule.name_for("$$.data[0].token") == "token"
+    assert venule.name_for("$$[0]") == "value"
+
+    provide { venule.Native } {
+        let ask = venule.Request {
+            url: "a.test", saves: [
+                venule.Kv.of("t", "$$.a[0].t"), venule.Kv.of("no", "$$.b")
+            ]
+        }
+        let next = venule.Request { url: "a.test/{{t}}" }
+        let run = venule.Run {
+            plans: [
+                venule.Plan { request: ask }, venule.Plan { request: next }
+            ]
+        }
+        let tokens = Map.new<str, venule.Token>()
+        let seen: Vec<str> = []
+        let now = std.time.Timestamp { ns: 1_000_000_000 }
+        while true {
+            match run.next(mut tokens, now) {
+                .Call(c) => {
+                    seen.push(c.url.clone())
+                    run.replied(r, mut tokens, 1)
+                }
+                .Done => break
+                _ => {}
+            }
+        }
+        assert seen == ["https://a.test", "https://a.test/k"]
+        assert run.set == [venule.Kv.of("t", "k")]
+        assert run.done[0].logs.len() == 1
+    }
+}
+
+test "the parts of a call add up" {
+    let notes = "HTTP/2 200\r\n\r\n\n200 0.500 0.010 0.030 0.080 0.400 90"
+    let r = venule.Reply.of(true, notes, [])
+    assert r.status == 200 && r.micros == 500_000
+    let parts = r.parts()
+    let all: i64 = 0
+    for p in parts { all += p.1 }
+    assert parts.len() == 5 && all == 500_000 && parts[3].1 == 320_000
+    // Without TLS, and with a connection that was open already.
+    let r = venule.Reply.of(true, "\n200 0.2 0 0 0 0.1 9", [])
+    assert r.parts().len() == 4 && r.parts()[2].1 == 100_000
+    assert venule.Reply.of(false, "\n000 0.1 0 0 0 0 0", []).parts().is_empty()
+    assert venule.fine_time(1_250) == "1.2 ms"
+}
+
+test "an import is looked at first, and can replace or be skipped" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let ws = r.s.workspace
+        r.s.import_text(venule.SAMPLE, mut db)?
+        let tops = db.folders(ws)?.len()
+        let had = db.requests(ws)?.len()
+        let old = db.folders(ws)?[0].id
+        let e = db.add_environment(ws, "Own", [])?
+        db.place_environment(e, .Some(old), "")?
+
+        r.tell(.Page(.Import), mut db)
+        r.s.look_at(venule.SAMPLE, mut db)?
+        r.frame()
+        let .Some(all) = r.s.incoming else { assert false; return }
+        assert all.folders.len() >= 1 && all.folders[0].twin
+        // Looking changes nothing.
+        assert db.requests(ws)?.len() == had
+
+        r.tell(.ImportHow { folder: true, at: 0, how: .Skip }, mut db)
+        r.tell(.RunImport, mut db)
+        assert r.s.incoming is .None && db.requests(ws)?.len() == had
+
+        r.s.look_at(venule.SAMPLE, mut db)?
+        r.tell(.ImportHow { folder: true, at: 0, how: .Replace }, mut db)
+        r.tell(.RunImport, mut db)
+        assert db.requests(ws)?.len() == had && db.folders(ws)?.len() == tops
+        let now = db.folders(ws)?[0].id
+        assert now != old
+        for x in db.environments(ws)? {
+            if x.name == "Own" { assert x.folder == .Some(now) }
+        }
+
+        r.s.look_at(venule.SAMPLE, mut db)?
+        r.tell(.RunImport, mut db)
+        assert db.requests(ws)?.len() == had * 2
+    }
+}
+
+test "turns go side by side, and keep their numbers" {
+    provide { std.sys.Host, venule.Native } {
+        // Nothing listens there, so each call ends at once.
+        let dead = venule.Request { url: "http://127.0.0.1:9" }
+        let whole = venule.Run {
+            plans: [venule.Plan { request: dead }]
+            rows: [[], [], [], [], []]
+        }
+        let runs = whole.split(3)
+        assert runs.len() == 3 && runs[0].rows.len() == 2
+        assert whole.split(99).len() == 5
+        let lanes = venule.Lanes.new()
+        defer venule.Lanes.close(move lanes)
+        lanes.open(3)
+        let tokens = Map.new<str, venule.Token>()
+        let done: Vec<venule.Outcome> = []
+        for _ in 0..20_000u64 {
+            if lanes.is_empty() { break }
+            let _ = lanes.turn(mut runs, mut tokens, "", mut done)
+            std.time.sleep(std.time.millis(1))
+        }
+        let turns: Vec<u64> = []
+        for o in done { assert o.failed(); turns.push(o.turn) }
+        turns.sort()
+        assert turns == [0, 1, 2, 3, 4]
+
+        // A failure stops them all, when that is asked for.
+        whole.stop_early = true
+        let runs = whole.split(1)
+        lanes.open(1)
+        done.clear()
+        for _ in 0..20_000u64 {
+            if lanes.is_empty() { break }
+            let _ = lanes.turn(mut runs, mut tokens, "", mut done)
+            std.time.sleep(std.time.millis(1))
+        }
+        assert done.len() == 1
+    }
+}

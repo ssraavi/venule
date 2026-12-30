@@ -4,7 +4,8 @@ namespace venule.app
 const ROW_H: f32 = 28.0
 
 fn url_id() -> ui.Id {
-    ui.key("root").child("under").child("main").child("address").child("url")
+    ui.key("root").child("under").child("main").child("address")
+        .child("web").child("url")
 }
 
 fn method_id() -> ui.Id {

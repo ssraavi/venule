@@ -83,7 +83,9 @@ find_() {
     key Return; sleep .6
 }
 import_() {
-    find_ import; click 700 200; paste "$1"; click 1180 71; sleep 1
+    find_ import; click 700 200; paste "$1"
+    # The first click shows what is in it, the second one imports it.
+    click 1180 71; sleep 1; click 1180 71; sleep 1
 }
 # Picks the method that is this far down the menu.
 method() { click 355 152; click 340 "$1"; }

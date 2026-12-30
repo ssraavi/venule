@@ -65,6 +65,10 @@ pub struct Run {
     gset: Vec<Kv> = []
     gunset: Vec<str> = []
 
+    /// The number of the first turn, and how far apart they are. Runs that go
+    /// side by side share the turns out.
+    first: u64 = 0
+    stride: u64 = 1
     turn: u64 = 0
     at: u64 = 0
     stage: Stage = .Pre
@@ -75,6 +79,9 @@ pub struct Run {
     now: Outcome = Outcome {}
     done: Vec<Outcome> = []
 }
+
+/// The number of this turn among all of them.
+priv fn Run.number(r: Run) -> u64 { r.first + r.turn * r.stride }
 
 pub fn Run.total(r: Run) -> u64 { r.plans.len() * r.rows.len() }
 
@@ -132,7 +139,7 @@ pub fn Run.next(
                     r.waited = true
                     if r.delay_ms > 0 { return .Wait(r.delay_ms) }
                 }
-                r.now = Outcome { id: p.id, name: p.name, turn: r.turn }
+                r.now = Outcome { id: p.id, name: p.name, turn: r.number() }
                 r.extra = []
                 r.stage = .Token
                 if p.request.pre.trim().is_empty() { continue }
@@ -141,7 +148,9 @@ pub fn Run.next(
                 let ready: Option<()> = try r.build("", now)
                 if ready is .None { r.call = Call { url: p.request.url } }
                 let row = r.rows[r.turn].clone()
-                let input = script_input(r.call, r.known(), row, .None, r.turn)
+                let input = script_input(
+                    r.call, r.known(), row, .None, r.number(),
+                )
                 return .Script(script_job(script_code(p.request.pre), input))
             }
             .Token => {
@@ -180,7 +189,7 @@ pub fn Run.next(
                 let row = r.rows[r.turn].clone()
                 let reply = r.now.reply.clone()
                 let input = script_input(
-                    r.call, r.known(), row, .Some(reply), r.turn,
+                    r.call, r.known(), row, .Some(reply), r.number(),
                 )
                 return .Script(script_job(script_code(p.request.post), input))
             }
@@ -202,16 +211,30 @@ priv fn Run.finish(mut r: Run, error: str) {
     if failed && r.stop_early { r.turn = r.rows.len() }
 }
 
+priv fn Run.set_var(mut r: Run, kv: Kv) {
+    r.vars.insert(kv.key.clone(), kv.value.clone())
+    let kept: Vec<Kv> = []
+    for old in r.set { if old.key != kv.key { kept.push(old.clone()) } }
+    kept.push(kv.clone())
+    r.set = move kept
+}
+
+/// Sets the variables that the request wants from its reply.
+priv fn Run.save_values(mut r: Run) {
+    for kv in r.plans[r.at].request.saves.clone() {
+        if !kv.live() { continue }
+        if r.now.reply.value_at(kv.value) is .Some(value) {
+            r.set_var(Kv.of(kv.key.trim(), value))
+        } else {
+            r.now.logs.push("Nothing to save as ${kv.key} at ${kv.value}")
+        }
+    }
+}
+
 /// Takes in what a script did.
 pub fn Run.scripted(mut r: Run, text: str) {
     let got = ScriptResult.read(text)
-    for kv in got.set {
-        r.vars.insert(kv.key.clone(), kv.value.clone())
-        let kept: Vec<Kv> = []
-        for old in r.set { if old.key != kv.key { kept.push(old.clone()) } }
-        kept.push(kv.clone())
-        r.set = move kept
-    }
+    for kv in got.set { r.set_var(kv) }
     for name in got.unset {
         let _ = r.vars.remove(name)
         r.unset.push(name.clone())
@@ -265,6 +288,7 @@ pub fn Run.replied(
     if reply.status == 0 {
         r.finish(reply.error)
     } else {
+        r.save_values()
         r.stage = .Post
     }
 }

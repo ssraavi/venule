@@ -1,0 +1,129 @@
+/// An import before it is one: what is in it, what is here already, and what
+/// to do about that.
+namespace venule
+
+@derive(Copy, Eq)
+pub enum How { Add, Replace, Skip }
+
+/// A collection or an environment that could come in.
+@derive(Eq)
+pub struct Coming {
+    /// Its index in the import.
+    at: u64
+    name: str
+    /// Something here has the same name.
+    twin: bool
+    how: How = .Add
+}
+
+pub struct Incoming {
+    got: Imported
+    folders: Vec<Coming> = []
+    environments: Vec<Coming> = []
+}
+
+/// What is in an import, beside what is in the workspace.
+pub fn Store.look_at(mut s: Store, workspace: i64, got: Imported) -> Incoming
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let here = Set.new<str>()
+    for f in s.folders(workspace)? {
+        if f.parent is .None { let _ = here.insert(f.name.clone()) }
+    }
+    let known = Set.new<str>()
+    for e in s.environments(workspace)? { let _ = known.insert(e.name.clone()) }
+    let out = Incoming { got: got.clone() }
+    for i in 0..got.folders.len() {
+        if got.folders[i].parent is .Some(_) { continue }
+        let name = got.folders[i].name.clone()
+        out.folders.push(Coming {
+            at: i, twin: here.contains(name), name
+        })
+    }
+    for i in 0..got.environments.len() {
+        let name = got.environments[i].0.clone()
+        out.environments.push(Coming {
+            at: i, twin: known.contains(name), name
+        })
+    }
+    out
+}
+
+/// One top folder of an import and everything below it.
+pub fn Imported.tree(got: Imported, top: u64) -> Imported {
+    let places = Map.new<u64, u64>()
+    let out = Imported {}
+    for i in 0..got.folders.len() {
+        let f = got.folders[i].clone()
+        if i != top {
+            let .Some(up) = f.parent else { continue }
+            let .Some(at) = places.lookup(up) else { continue }
+            f.parent = .Some(at)
+        }
+        places.insert(i, out.folders.len())
+        out.folders.push(move f)
+    }
+    out
+}
+
+/// Brings in what was chosen, or nothing if any of it fails. Gives how many
+/// requests and environments that were.
+pub fn Store.take_in(mut s: Store, workspace: i64, all: Incoming)
+    -> (u64, u64) needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let requests: u64 = 0
+    let environments: u64 = 0
+    s.begin()?
+    let done: Result<(), bsqlite.Error> = try {
+        for c in all.folders {
+            if c.how is .Skip { continue }
+            let one = all.got.tree(c.at)
+            requests += one.count()
+            if c.how is .Replace { s.swap_folder(workspace, mut one)? }
+            else {
+                let ids: Vec<i64> = []
+                s.import_in(workspace, .None, one, mut ids)?
+            }
+        }
+        for c in all.environments {
+            if c.how is .Skip { continue }
+            environments += 1
+            let (name, vars) = all.got.environments[c.at].clone()
+            if c.how is .Replace { s.swap_environment(workspace, name, vars)? }
+            else { let _ = s.add_environment(workspace, name, vars)? }
+        }
+    }
+    s.finish(done)?
+    (requests, environments)
+}
+
+/// Puts a collection in the place of the one here with its name, which it
+/// takes the secrets and the environments from.
+fn Store.swap_folder(mut s: Store, workspace: i64, mut got: Imported)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let old = s.adopt(workspace, mut got)?
+    let ids: Vec<i64> = []
+    s.import_in(workspace, .None, got, mut ids)?
+    if old.is_empty() || ids.is_empty() { return }
+    let sql = "UPDATE folders SET place = (SELECT place FROM folders "
+    sql.push("WHERE id = ?) WHERE id = ?")
+    s.run(sql, [num(old[0]), num(ids[0])])?
+    let own = "UPDATE environments SET folder_id = ? WHERE folder_id = ?"
+    s.run(own, [num(ids[0]), num(old[0])])?
+    s.remove_folder(old[0], old)?
+}
+
+/// Changes the environment with this name, or adds it.
+fn Store.swap_environment(
+    mut s: Store, workspace: i64, name: str, vars: Vec<Kv>,
+) needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
+    let fresh = vars.clone()
+    for e in s.environments(workspace)? {
+        if e.name != name { continue }
+        keep_vars(mut fresh, e.vars)
+        s.save_environment(Environment { vars: fresh, ..e.clone() })?
+        return
+    }
+    let _ = s.add_environment(workspace, name, fresh)?
+}
