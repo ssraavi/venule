@@ -188,6 +188,14 @@ fn App.ai_may_save(mut s: App, r: venule.Request, folder: i64)
         || s.holds_secret(std.json.encode(auth)) || holds_own_secret(auth)
     let url = venule.full_address(venule.fill(r.url, vars))
     let host = venule.lowercase(venule.host_of(url))
+    if carries && !s.ai_secrets {
+        s.ai_wants = true
+        let why = "This request uses a secret of the workspace. Venule asks "
+        why.push("the person once whether AI tools may save such requests: ")
+        why.push("ask them to choose Allow in Venule, or to turn it on under ")
+        why.push("Settings, AI tools. Then try again.")
+        no(why)?
+    }
     if carries {
         let near = host == "localhost" || host.starts_with("localhost:")
             || host.starts_with("127.")

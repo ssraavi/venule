@@ -139,6 +139,8 @@ pub enum RuleField { Method, Path, Status, Delay, Contains, Body }
 @derive(Copy, Eq)
 pub enum Flag {
     InQuery, Follow, Verify, Cookies, SyncLive, Bail, Hex, Split, News
+    /// Whether AI tools may save requests that use the workspace's secrets.
+    AiSecrets
 }
 
 pub enum Msg {
@@ -536,6 +538,14 @@ pub struct App {
     /// Where this program is, and when an AI tool last changed something.
     own_path: str = ""
     outside: str = ""
+    /// Whether the person let AI tools save requests that use secrets of
+    /// this workspace, when an AI tool last asked to, and the last ask that
+    /// the window showed.
+    ai_secrets: bool = false
+    ai_asked: str = ""
+    ai_ask_shown: str = ""
+    /// Set by an AI tool's call that needed that leave.
+    ai_wants: bool = false
     trouble: str = ""
     /// What went well, where nothing else shows it.
     said: str = ""
