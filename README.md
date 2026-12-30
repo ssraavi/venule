@@ -244,7 +244,7 @@ start Venule from a terminal, it is the terminal that needs this.
 
 ## Build
 
-You need Blood 0.0.27 and Clang 19 or newer. On Linux you also need a Vulkan
+You need Blood 0.0.28 and Clang 19 or newer. On Linux you also need a Vulkan
 driver, `wgpu-native` v29 in `/usr/local` and the development packages listed
 in [the workflow](.github/workflows/check.yml).
 
