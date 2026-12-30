@@ -23,9 +23,43 @@ sleep 1
 
 start() {
     "$app" & pid=$!
-    sleep 5
-    win=$(xdotool search --onlyvisible --name '^Venule$' | head -1)
+    win=
+    for _ in $(seq 60); do
+        win=$(xdotool search --onlyvisible --name '^Venule$' | head -1) || true
+        [ -z "$win" ] || break
+        sleep .5
+    done
+    [ -n "$win" ] || fail 'opening the window'
     xdotool windowactivate --sync "$win"
+    # An empty window has next to no colors.
+    for _ in $(seq 60); do
+        [ "$(page %k)" -lt 8 ] || break
+        sleep .5
+    done
+    still
+}
+# A number for what the page shows, below its first two lines.
+page() {
+    import -window root png:- |
+        convert png:- -crop 900x640+300+130 +repage -format "$1" info:
+}
+# Waits until the page looks different from before.
+changed() {
+    for _ in $(seq 50); do
+        [ "$(page '%#')" = "$1" ] || { still; return; }
+        sleep .1
+    done
+    fail "$2"
+}
+# Waits until the page stays the same, but not for ever: a caret blinks.
+still() {
+    local was='' now
+    for _ in $(seq 10); do
+        now=$(page '%#')
+        [ "$now" != "$was" ] || return 0
+        was=$now
+        sleep .2
+    done
 }
 shot() { import -window root "$out/$1.png"; }
 click() {
@@ -42,7 +76,12 @@ reply() {
 }
 fail() { shot failed; echo "FAILED: $1"; exit 1; }
 # Picks a command or a request by its name.
-find_() { key ctrl+k; say "$1"; key Return; sleep .6; }
+find_() {
+    local was
+    was=$(page '%#'); key ctrl+k; changed "$was" 'opening the palette'
+    was=$(page '%#'); say "$1"; changed "$was" "finding $1"
+    key Return; sleep .6
+}
 import_() {
     find_ import; click 700 200; paste "$1"; click 1180 71; sleep 1
 }
