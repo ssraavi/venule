@@ -36,7 +36,7 @@ pub fn Reply.sight(r: Reply) -> Sight {
         && image.probe(r.body, image.Caps.default()) is .Some(_) {
         return .Picture
     }
-    if r.table() is .Some(_) { return .Table }
+    if r.table([]) is .Some(_) { return .Table }
     .None
 }
 
@@ -84,11 +84,21 @@ pub fn read_picture(bytes: [u8], page: bool) -> Bitmap fails { Refused } {
 }
 
 /// JSON as rows under the names of their parts.
-pub struct Table { names: Vec<str>, rows: Vec<Vec<str>>, all: u64 }
+pub struct Table {
+    names: Vec<str>, rows: Vec<Vec<Cell>>
+    /// The place of each row: a name, or a number from 0.
+    places: Vec<str>
+    /// Whether these are things in a list, each with parts of its own.
+    list: bool
+    all: u64
+}
 
-/// A list of things as a table, also when it is inside something, such as
-/// `{"data": [...]}`. Anything else has one row for each part.
-pub fn Reply.table(r: Reply) -> Option<Table> {
+/// A value on one line. `inside` says there is more to open in it.
+@derive(Eq)
+pub struct Cell { text: str = "", inside: bool = false }
+
+/// The JSON in a reply, unless it is large or something else.
+priv fn Reply.json(r: Reply) -> Option<std.json.Value> {
     if r.body.len() > TABLE_MAX { return .None }
     let kind = lowercase(r.header("content-type"))
     let first: u8 = 0
@@ -102,31 +112,60 @@ pub fn Reply.table(r: Reply) -> Option<Table> {
     if !kind.is_empty() && !kind.contains("json") && !kind.contains("text") {
         return .None
     }
-    let read: Option<std.json.Value> = try std.json.Value.parse_bytes(r.body)
-    let .Some(v) = read else { return .None }
-    if things(v) { return .Some(table_of(v)) }
-    match v {
-        .Object { keys, values } => {
-            if keys.len() == 0 { return .None }
-            for i in 0..keys.len() {
-                if things(values[i]) { return .Some(table_of(values[i])) }
-            }
-            let rows: Vec<Vec<str>> = []
-            for i in 0..std.num.min(keys.len(), TABLE_ROWS) {
-                rows.push([keys[i].clone(), cell(values[i])])
-            }
-            .Some(Table { names: ["Name", "Value"], rows, all: keys.len() })
-        }
-        .List { items } => {
-            if items.len() == 0 { return .None }
-            let rows: Vec<Vec<str>> = []
-            for i in 0..std.num.min(items.len(), TABLE_ROWS) {
-                rows.push([cell(items[i])])
-            }
-            .Some(Table { names: ["Value"], rows, all: items.len() })
-        }
-        _ => .None
+    try std.json.Value.parse_bytes(r.body)
+}
+
+/// Where a table is best to start: at the list in something such as
+/// `{"data": [...]}`, or at the top.
+pub fn Reply.first_trail(r: Reply) -> Vec<str> {
+    let .Some(v) = r.json() else { return [] }
+    // What an MCP tool gives, beside the same thing as text.
+    let given = "structuredContent"
+    if v.get_first_view(given) is .Some(part) {
+        let trail: Vec<str> = [given]
+        for name in first_list(part) { trail.push(name.clone()) }
+        return trail
     }
+    first_list(v)
+}
+
+/// The name of the first list of things in an object, if it has one.
+priv fn first_list(v: std.json.Value) -> Vec<str> {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if things(values[i]) { return [keys[i].clone()] }
+        }
+    }
+    []
+}
+
+/// The part of the JSON at the end of a trail of names and numbers, as a
+/// table. A list has a row for each thing in it, and an object one for each
+/// part.
+pub fn Reply.table(r: Reply, trail: Vec<str>) -> Option<Table> {
+    let .Some(v) = r.json() else { return .None }
+    table_at(v, trail, 0)
+}
+
+priv fn table_at(v: std.json.Value, trail: Vec<str>, i: u64)
+    -> Option<Table>
+{
+    if unpacked(v) is .Some(inner) { return table_at(inner, trail, i) }
+    if i >= trail.len() { return table_of(v) }
+    if v.is_array() {
+        let at: Option<u64> = try std.num.parse_u64(trail[i])
+        let .Some(part) = v.at_view(at?) else { return .None }
+        return table_at(part, trail, i + 1)
+    }
+    let .Some(part) = v.get_first_view(trail[i]) else { return .None }
+    table_at(part, trail, i + 1)
+}
+
+/// The JSON that some servers send as text inside of JSON.
+priv fn unpacked(v: std.json.Value) -> Option<std.json.Value> {
+    let .Some(t) = v.as_str_view() else { return .None }
+    if !t.starts_with("{") && !t.starts_with("[") { return .None }
+    try std.json.Value.parse(t)
 }
 
 /// Whether this is a list of objects.
@@ -137,37 +176,100 @@ priv fn things(v: std.json.Value) -> bool {
     true
 }
 
-priv fn table_of(v: std.json.Value) -> Table {
-    let names: Vec<str> = []
-    let rows: Vec<Vec<str>> = []
+priv fn table_of(v: std.json.Value) -> Option<Table> {
     let shown = std.num.min(v.len(), TABLE_ROWS)
-    for i in 0..shown {
-        if v.at_view(i) is .Some(one) {
-            for name in keys_of(one) {
-                if !names.contains(name) { names.push(name.clone()) }
-            }
-        }
-    }
-    for i in 0..shown {
-        let row: Vec<str> = []
-        for name in names {
-            let text = ""
+    let rows: Vec<Vec<Cell>> = []
+    let places: Vec<str> = []
+    if things(v) {
+        let names: Vec<str> = []
+        for i in 0..shown {
+            places.push("$i")
             if v.at_view(i) is .Some(one) {
-                if one.get_first_view(name) is .Some(part) { text = cell(part) }
+                for name in keys_of(one) {
+                    if !names.contains(name) { names.push(name.clone()) }
+                }
             }
-            row.push(move text)
         }
-        rows.push(move row)
+        for i in 0..shown {
+            let row: Vec<Cell> = []
+            for name in names {
+                let c = Cell {}
+                if v.at_view(i) is .Some(one) {
+                    if one.get_first_view(name) is .Some(part) {
+                        c = cell(part)
+                    }
+                }
+                row.push(move c)
+            }
+            rows.push(move row)
+        }
+        return .Some(Table { names, rows, places, list: true, all: v.len() })
     }
-    Table { names, rows, all: v.len() }
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { return .None }
+            for i in 0..shown {
+                places.push(keys[i].clone())
+                rows.push([Cell { text: keys[i].clone() }, cell(values[i])])
+            }
+            let names: Vec<str> = ["Name", "Value"]
+            .Some(Table { names, rows, places, list: false, all: v.len() })
+        }
+        .List { items } => {
+            if items.len() == 0 { return .None }
+            for i in 0..shown {
+                places.push("$i")
+                rows.push([cell(items[i])])
+            }
+            let names: Vec<str> = ["Value"]
+            .Some(Table { names, rows, places, list: false, all: v.len() })
+        }
+        _ => .None
+    }
 }
 
-/// A value on one line.
-priv fn cell(v: std.json.Value) -> str {
-    let text = if v.as_str() is .Some(t) { t } else { v.encode() }
+/// A value on one line, to read and not to copy.
+priv fn cell(v: std.json.Value) -> Cell {
+    if unpacked(v) is .Some(inner) { return cell(inner) }
+    let inside = (v.is_object() || v.is_array()) && v.len() > 0
+    let text = short(v, 0)
     let text = text.replace("\n", " ")
-    if text.len() <= CELL_MAX { return text }
-    "${text[0..text.floor_char_boundary(CELL_MAX)]}..."
+    if text.len() > CELL_MAX {
+        text = "${text[0..text.floor_char_boundary(CELL_MAX)]}..."
+    }
+    Cell { text, inside }
+}
+
+/// What is in a value, in a few words: `city: Berlin, zip: 10115`.
+priv fn short(v: std.json.Value, depth: u64) -> str {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { return "{}" }
+            if depth > 0 { return "{...}" }
+            let out = ""
+            for i in 0..keys.len() {
+                if out.len() > CELL_MAX { break }
+                if i > 0 { out.push(", ") }
+                out.push("${keys[i]}: ${short(values[i], 1)}")
+            }
+            out
+        }
+        .List { items } => {
+            let n = items.len()
+            if n == 0 { return "[]" }
+            let count = if n == 1 { "1 item" } else { "$n items" }
+            if depth > 0 { return count }
+            let out = ""
+            for i in 0..n {
+                if items[i].is_object() || items[i].is_array() { return count }
+                if out.len() > CELL_MAX { break }
+                if i > 0 { out.push(", ") }
+                out.push(short(items[i], 1))
+            }
+            out
+        }
+        _ => if v.as_str() is .Some(t) { t } else { v.encode() }
+    }
 }
 
 /// XML with every element on a line of its own, and elements in others set

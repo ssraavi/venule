@@ -294,7 +294,9 @@ priv fn one_row(
 priv fn body(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let kind = s.request.body.kind
     let rest = h - 46.0
-    if s.request.method == "WS" || s.request.method == "GRPC" {
+    let special = s.request.method == "WS" || s.request.method == "GRPC"
+        || s.request.method == "MCP"
+    if special {
         message(s, mut v, w, rest)
         return
     }
@@ -349,6 +351,7 @@ priv fn message(s: App, mut v: ui.View<Msg>, w: f32, rest: f32) {
             }
             return
         }
+        if s.request.method == "MCP" { tool_line(s, mut v); return }
         let names: Vec<str> = []
         let at: Option<u64> = .None
         for i in 0..s.methods.len() {
@@ -389,6 +392,31 @@ priv fn message(s: App, mut v: ui.View<Msg>, w: f32, rest: f32) {
         }
     }
     pane(mut v, "code", s, .Body, w, rest)
+}
+
+/// The tool of an MCP server to call.
+priv fn tool_line(s: App, mut v: ui.View<Msg>) {
+    let chosen = s.variables.text.clone()
+    let about = "The body is what the tool takes, as JSON."
+    if s.knows_tools() {
+        let names: Vec<str> = []
+        let at: Option<u64> = .None
+        for i in 0..s.tools_there.len() {
+            let t = s.tools_there[i]
+            names.push(t.name.clone())
+            if t.name == chosen {
+                at = .Some(i)
+                if !t.about.is_empty() { about = t.about.replace("\n", " ") }
+            }
+        }
+        choice(mut v, "method", 250.0, names, at, s, .Rpc)
+    } else {
+        let text = if chosen.is_empty() { "No tool yet" } else { chosen }
+        say(mut v, "method", text, SOFT)
+    }
+    small(mut v, "schema", "Get its tools", .GetSchema)
+    let st = word(mut v, 12.0, ui.FACE_REGULAR, QUIET)
+    v.text_box("how", about, .Fill, .Fixed(17.0), st)
 }
 
 /// The sign-in of the open folder or request.

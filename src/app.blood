@@ -17,6 +17,7 @@ pub enum Page {
     Request, Folder(i64), Environment(i64), Workspace, Import, Runner(i64)
     Cookies, Mocks, Mock(i64), Plugins, Plugin(i64), Tools, Backup, Compare
     Globals, Variables, Settings, Shortcuts, Network, Headers, Sync, Restman
+    Ai
 }
 
 @derive(Copy, Eq)
@@ -41,14 +42,15 @@ pub enum Menu {
     Add, Page
 }
 
-/// The methods to choose from. The last two aren't HTTP requests.
-pub const CHOICES: [str; 9] = [
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC",
+/// The methods to choose from. The last three aren't plain HTTP requests.
+pub const CHOICES: [str; 10] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC"
+    "MCP",
 ]
 /// The same, with a way to type another one.
-pub const CHOICE_LABELS: [str; 10] = [
+pub const CHOICE_LABELS: [str; 11] = [
     "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC"
-    "Other",
+    "MCP", "Other",
 ]
 
 /// The lists of rows that can be edited.
@@ -99,6 +101,10 @@ pub enum Msg {
     SplitTo(f32)
     /// Makes the rail narrow, or wide again.
     Rail
+    /// The empty part of the top bar was pressed, this often in a row.
+    BarPress(u32)
+    /// Opens the part of the reply at this place in Preview.
+    Into(Vec<str>)
     Search(str)
     SideWheel(f32)
     Fold(i64)
@@ -182,6 +188,8 @@ pub enum Msg {
     GqlOpen(str)
     GqlBack
     AskNews
+    /// Copies what an AI tool needs to find Venule, as JSON or a command.
+    CopySetup(bool)
     OpenNews
     ExportAs { id: i64, how: u64 }
 }
@@ -206,7 +214,7 @@ pub struct Tab {
 
 /// What the engine is doing for the window.
 @derive(Copy, Eq)
-pub enum Task { Idle, Send, Runner, Token, Graphql, Reflect, Grpc }
+pub enum Task { Idle, Send, Runner, Token, Graphql, Reflect, Grpc, Mcp }
 
 /// What the window wants from the open WebSocket or gRPC call.
 pub enum SocketWish {
@@ -312,6 +320,10 @@ pub struct App {
     /// Where Blood Browser is, or nothing.
     browser: str = ""
 
+    /// The conversation with an MCP server, its tools and its address.
+    talking: venule.Talking = venule.Talking {}
+    tools_there: Vec<venule.McpTool> = []
+    tools_url: str = ""
     reflecting: venule.Reflecting = venule.Reflecting {}
     methods: Vec<venule.Method> = []
     schema: Option<proto.gen.Schema> = .None
@@ -384,6 +396,11 @@ pub struct App {
     news: venule.News = venule.News {}
     /// A page to show in the browser.
     show_file: Option<str> = .None
+    /// Presses on the top bar, for the window to act on.
+    bar_press: u32 = 0
+    /// Where this program is, and when an AI tool last changed something.
+    own_path: str = ""
+    outside: str = ""
     trouble: str = ""
     /// What went well, where nothing else shows it.
     said: str = ""
@@ -645,7 +662,7 @@ pub fn App.palette_rows(s: App) -> Vec<(str, Msg)> {
         ("Headers for every request", .Page(.Headers))
         ("Sync with a folder", .Page(.Sync)), ("Shortcuts", .Page(.Shortcuts))
         ("Cookies", .Page(.Cookies)), ("Mock servers", .Page(.Mocks))
-        ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
+        ("AI tools (MCP)", .Page(.Ai)), ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
         ("Backup", .Page(.Backup)), ("Move from Restman", .Page(.Restman))
         ("Global variables", .Page(.Globals))
         ("App settings", .Page(.Settings)), ("Duplicate", .Duplicate)

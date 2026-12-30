@@ -17,21 +17,73 @@ test "a reply knows what it can be shown as" {
     assert reply("text/html", "").sight() is .None
 }
 
+/// What a table's cells say.
+priv fn said(t: Table) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for row in t.rows {
+        let texts: Vec<str> = []
+        for c in row { texts.push(c.text.clone()) }
+        out.push(texts)
+    }
+    out
+}
+
 test "lists in JSON become tables" {
     let text = "{\"next\":2,\"data\":[{\"id\":1,\"name\":\"a\\nb\"},"
     text.push("{\"id\":2,\"tags\":[1,2]}]}")
-    let .Some(t) = reply("application/json", text).table() else {
+    let r = reply("application/json", text)
+    assert r.first_trail() == ["data"]
+    let .Some(t) = r.table(["data"]) else { assert false; return }
+    assert t.names == ["id", "name", "tags"] && t.all == 2 && t.list
+    assert said(t) == [["1", "a b", ""], ["2", "", "1, 2"]]
+    let tool = "{\"content\":[{\"type\":\"text\"}],"
+    tool.push("\"structuredContent\":{\"a\":1,\"days\":[{\"d\":1}]}}")
+    let tool = reply("application/json", tool)
+    assert tool.first_trail() == ["structuredContent", "days"]
+    // What is around the list is one step up.
+    let .Some(t) = r.table([]) else { assert false; return }
+    assert said(t) == [["next", "2"], ["data", "2 items"]]
+    assert !t.rows[0][1].inside && t.rows[1][1].inside && !t.list
+    let one = reply("application/json", "{\"ok\":true,\"n\":null}").table([])
+    let .Some(one) = one else { assert false; return }
+    assert one.names == ["Name", "Value"]
+    assert said(one) == [["ok", "true"], ["n", "null"]]
+    assert reply("application/json", "[]").table([]) is .None
+    assert reply("application/json", "3").table([]) is .None
+}
+
+test "objects in objects are opened step by step" {
+    let text = "[{\"id\":7,\"to\":{\"city\":\"Bonn\",\"at\":{\"x\":1},"
+    text.push("\"no\":{},\"l\":[]}},{\"to\":{\"lines\":[[1,2],\"b\"]}}]")
+    let r = reply("application/json", text)
+    assert r.first_trail().is_empty()
+    let .Some(t) = r.table([]) else { assert false; return }
+    assert t.places == ["0", "1"] && t.names == ["id", "to"]
+    assert t.rows[0][1].text == "city: Bonn, at: {...}, no: {}, l: []"
+    assert t.rows[0][1].inside && t.rows[1][1].text == "lines: 2 items"
+    let .Some(t) = r.table(["0", "to"]) else { assert false; return }
+    assert t.places == ["city", "at", "no", "l"]
+    assert t.rows[1][1].inside && !t.rows[2][1].inside
+    assert !t.rows[3][1].inside
+    let .Some(t) = r.table(["1", "to", "lines"]) else { assert false; return }
+    assert said(t) == [["1, 2"], ["b"]] && t.rows[0][0].inside
+    let .Some(t) = r.table(["1", "to", "lines", "0"]) else {
         assert false
         return
     }
-    assert t.names == ["id", "name", "tags"] && t.all == 2
-    assert t.rows == [["1", "a b", ""], ["2", "", "[1,2]"]]
-    let one = reply("application/json", "{\"ok\":true,\"n\":null}").table()
-    let .Some(one) = one else { assert false; return }
-    assert one.names == ["Name", "Value"]
-    assert one.rows == [["ok", "true"], ["n", "null"]]
-    assert reply("application/json", "[]").table() is .None
-    assert reply("application/json", "3").table() is .None
+    assert said(t) == [["1"], ["2"]]
+    // JSON as text inside of JSON opens the same way.
+    let text = "{\"a\":\"{\\\"b\\\":[3]}\",\"c\":\"[no\"}"
+    let packed = reply("application/json", text)
+    let .Some(t) = packed.table([]) else { assert false; return }
+    assert said(t) == [["a", "b: 1 item"], ["c", "[no"]]
+    assert t.rows[0][1].inside && !t.rows[1][1].inside
+    let .Some(t) = packed.table(["a", "b"]) else { assert false; return }
+    assert said(t) == [["3"]]
+    // A trail that leads nowhere.
+    for bad in ["2", "x", "-1"] { assert r.table([bad.clone()]) is .None }
+    assert r.table(["0", "id"]) is .None
+    assert r.table(["0", "to", "no"]) is .None
 }
 
 test "XML gets a line for each element" {

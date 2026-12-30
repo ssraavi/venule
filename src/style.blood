@@ -21,6 +21,7 @@ const ACTION: u32 = 0xcc3333
 const GOOD: u32 = 0x62c98d
 const WARN: u32 = 0xe9b44c
 const BAD: u32 = 0xf0717b
+const LINK: u32 = 0x6ba4f8
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 

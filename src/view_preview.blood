@@ -14,6 +14,8 @@ pub struct Shown {
     h: f32 = 0.0
     cut: bool = false
     table: Option<venule.Table> = .None
+    /// Where in the JSON the table is.
+    trail: Vec<str> = []
     trouble: str = ""
 }
 
@@ -32,7 +34,7 @@ fn App.get_ready(mut s: App) {
     if ready { return }
     match s.shown.sight {
         .None => {}
-        .Table => s.shown.table = s.got.table()
+        .Table => s.look_into(s.got.first_trail())
         .Picture => s.take_picture(s.got.body.clone(), false)
         .Page | .Drawing => {
             if s.browser.is_empty() { return }
@@ -40,6 +42,14 @@ fn App.get_ready(mut s: App) {
             s.shown.busy = true
         }
     }
+}
+
+/// Shows the part of the reply at the end of a trail.
+fn App.look_into(mut s: App, move trail: Vec<str>) {
+    let t = s.got.table(trail)
+    if t is .None { return }
+    s.shown.table = move t
+    s.shown.trail = move trail
 }
 
 /// Reads a picture for the window. A page has two dots for each point.
@@ -70,7 +80,7 @@ pub fn App.page_drawn(mut s: App, r: venule.Reply) {
 fn preview(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let p = s.shown
     if !p.trouble.is_empty() { note(mut v, p.trouble); return }
-    if p.table is .Some(t) { table(t, mut v, w, h); return }
+    if p.table is .Some(t) { table(t, p.trail, mut v, w, h); return }
     if p.busy { note(mut v, "Drawing the page..."); return }
     if p.sight is .Page | .Drawing && s.browser.is_empty() {
         let text = "Venule draws pages with Blood Browser, which isn't "
@@ -98,15 +108,56 @@ fn preview(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-priv fn table(t: venule.Table, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let fit = std.num.max(((w - 24.0) / 140.0).to_u64(), 1)
+priv const TRAIL_H: f32 = 34.0
+priv const PLACE_W: f32 = 44.0
+/// The most steps of a trail that fit.
+priv const STEPS: u64 = 4
+
+/// The way to what is shown, with each step a button that goes back to it.
+priv fn trail_line(trail: Vec<str>, mut v: ui.View<Msg>) {
+    v.row("trail", line_box(mut v, TRAIL_H, BACK)) { mut v =>
+        small(mut v, "top", "Reply", .Into([]))
+        let first = if trail.len() > STEPS { trail.len() - STEPS } else { 0 }
+        if first > 0 { say(mut v, "more", "...", QUIET) }
+        for i in first..trail.len() {
+            let one = ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }
+            v.row_ix(i, one) { mut v =>
+                icon(mut v, "then", .Right, 11.0, QUIET)
+                let name = step_name(trail[i])
+                if i + 1 == trail.len() {
+                    say(mut v, "here", name, INK)
+                    v.describe_heading()
+                } else {
+                    small(mut v, "step", name, .Into(trail.slice(0, i + 1)))
+                }
+            }
+        }
+    }
+}
+
+/// A place in a list counts from 1, as its row does.
+priv fn step_name(step: str) -> str {
+    let n: Option<u64> = try std.num.parse_u64(step)
+    if n is .Some(n) { return "Item ${n + 1}" }
+    if step.len() <= 28 { return step.clone() }
+    "${step[0..step.floor_char_boundary(26)]}..."
+}
+
+priv fn table(
+    t: venule.Table, trail: Vec<str>, mut v: ui.View<Msg>, w: f32, h: f32,
+) {
+    trail_line(trail, mut v)
+    let room = w - 24.0 - if t.list { PLACE_W } else { 0.0 }
+    let fit = std.num.max((room / 140.0).to_u64(), 1)
     let cols = std.num.min(fit, t.names.len())
-    let wide = std.f32.floor((w - 24.0) / cols.to_f32())
+    let wide = std.f32.floor(room / cols.to_f32())
     let wide = std.num.min(wide, 360.0)
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
-    v.scroll("table", ui.Box { h: .Fixed(h), style: pad }) { mut v =>
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    let whole = ui.Box { h: .Fixed(h - TRAIL_H), style: pad }
+    v.scroll("table", whole) { mut v =>
         let line = ui.Box { h: .Fixed(26.0), align: .Center }
         v.row("names", line) { mut v =>
+            if t.list { v.spacer("place", .Fixed(PLACE_W), .Fixed(1.0)) }
             for i in 0..cols {
                 let st = word(mut v, 12.0, ui.FACE_SEMIBOLD, SOFT)
                 v.row_ix(i, ui.Box { w: .Fixed(wide) }) { mut v =>
@@ -117,10 +168,27 @@ priv fn table(t: venule.Table, mut v: ui.View<Msg>, w: f32, h: f32) {
         rule(mut v, "edge")
         for r in 0..t.rows.len() {
             v.row_ix(r, line) { mut v =>
+                let here = trail.clone()
+                here.push(t.places[r].clone())
+                if t.list {
+                    let c = venule.Cell { text: "${r + 1}", inside: true }
+                    v.row("place", ui.Box { w: .Fixed(PLACE_W) }) { mut v =>
+                        opener(mut v, c, "Open item ${r + 1}", PLACE_W - 8.0
+                            QUIET, here.clone())
+                    }
+                }
                 for i in 0..cols {
-                    let st = word(mut v, 12.0, ui.FACE_MONO, INK)
+                    let c = t.rows[r][i]
                     v.row_ix(i, ui.Box { w: .Fixed(wide) }) { mut v =>
-                        cut_text(mut v, "cell", t.rows[r][i], wide - 12.0, st)
+                        if c.inside {
+                            let to = here.clone()
+                            if t.list { to.push(t.names[i].clone()) }
+                            let label = "Open ${step_name(to[to.len() - 1])}"
+                            opener(mut v, c, label, wide - 8.0, LINK, to)
+                            return
+                        }
+                        let st = word(mut v, 12.0, ui.FACE_MONO, INK)
+                        cut_text(mut v, "cell", c.text, wide - 12.0, st)
                     }
                 }
             }
@@ -131,9 +199,30 @@ priv fn table(t: venule.Table, mut v: ui.View<Msg>, w: f32, h: f32) {
             left.push("${t.names.len() - cols} columns")
         }
         if !left.is_empty() {
-            let text = "Not shown: ${std.text.join(left, ", ")}"
+            let text = "Not shown: ${std.text.join(left, ", ")}."
+            if t.names.len() > cols {
+                text.push(" A row's number opens all of it.")
+            }
             say(mut v, "left", text, QUIET)
         }
+    }
+}
+
+/// A cell with more in it, which opens when it is clicked.
+priv fn opener(
+    mut v: ui.View<Msg>, c: venule.Cell, label: str, w: f32, ink: u32,
+    move to: Vec<str>,
+) {
+    let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), radius: 4.0 })
+    let whole = ui.Box {
+        w: .Fixed(w), h: .Fixed(22.0), align: .Center, style: st
+    }
+    v.row("open", whole) { mut v =>
+        v.on_click(.Into(move to))
+        v.describe_label(label)
+        let st = word(mut v, 12.0, ui.FACE_MONO, ink)
+        cut_text(mut v, "cell", c.text, w - 4.0, st)
+        v.decorative()
     }
 }
 

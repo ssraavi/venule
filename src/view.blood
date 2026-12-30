@@ -58,6 +58,7 @@ priv fn open_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         .Environment(_) | .Variables | .Globals => vars_page(s, mut v)
         .Settings => app_page(s, mut v)
         .Shortcuts => shortcuts_page(s, mut v)
+        .Ai => ai_page(s, mut v)
         .Workspace => workspace_page(s, mut v)
         .Network => network_page(s, mut v)
         .Headers => headers_page(s, mut v)
@@ -121,6 +122,13 @@ priv fn bar(s: App, mut v: ui.View<Msg>, w: f32) {
             labels: move choices, at: .Some(at), deeds: s.environment_deeds()
         })
     }
+    // A Mac window has no title bar of its own above this one.
+    if venule.MAC {
+        v.on_input({ move e => match e.kind {
+            .Down { button: .Left, clicks } => .Send(.BarPress(clicks))
+            _ => .Pass
+        } })
+    }
 }
 
 /// Looks like a field, and opens the palette.
@@ -163,12 +171,9 @@ priv fn rail(s: App, mut v: ui.View<Msg>) {
         v.spacer("between", .Fill, .Fill)
         rail_item(s, mut v, "Tools", .Tools, .Tools)
         rail_item(s, mut v, "Settings", .Settings, .Settings)
-        let label = if s.narrow { "Show labels" } else { "Only icons" }
-        let whole = ui.Box { h: .Fixed(HIT), align: .Center }
-        v.col("fold", whole) { mut v =>
-            let way: Icon = if s.narrow { .Right } else { .Left }
-            bare_sized(mut v, "rail", way, label, 14.0, .Start, .Rail)
-        }
+        let (label, mark): (str, Icon) = if s.narrow { ("Expand", .Expand) }
+            else { ("Collapse", .Collapse) }
+        rail_button(s, mut v, label, mark, false, .Rail)
     }
 }
 
@@ -176,6 +181,14 @@ priv fn rail_item(
     s: App, mut v: ui.View<Msg>, label: str, i: Icon, p: Panel,
 ) {
     let on = s.panel == p
+    rail_button(s, mut v, label, i, on, .Panel(p))
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+        else { ui.SELECTABLE }, "")
+}
+
+priv fn rail_button(
+    s: App, mut v: ui.View<Msg>, label: str, i: Icon, on: bool, move msg: Msg,
+) {
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(RAISED)), radius: 7.0
@@ -187,10 +200,8 @@ priv fn rail_item(
     let tall: f32 = if s.narrow { 36.0 } else { 50.0 }
     let whole = ui.Box { h: .Fixed(tall), gap: 5.0, align: .Center, style: st }
     v.col(label, whole) { mut v =>
-        v.on_click(.Panel(p))
+        v.on_click(move msg)
         v.describe_label(label)
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED }
-            else { ui.SELECTABLE }, "")
         if s.narrow { rail_tip(mut v, label) }
         icon(mut v, "icon", i, 18.0, if on { ACCENT } else { QUIET })
         if s.narrow { return }

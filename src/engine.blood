@@ -6,6 +6,8 @@ namespace venule.app
 priv const FAST_MS: u64 = 4
 priv const SLOW_MS: u64 = 20
 priv const DIALOG_MS: u64 = 50
+/// How often to look for changes from an AI tool.
+priv const LOOK_MS: u64 = 1000
 /// How long a sign-in in the browser may take.
 priv const DOOR_NS: i64 = 600_000_000_000
 
@@ -32,6 +34,8 @@ pub linear struct Engine {
     news: Option<venule.Wire>
     /// The page that is being drawn.
     drawing: Option<venule.Wire>
+    /// When to see next whether an AI tool changed something.
+    look_at: i64
 }
 
 pub fn Engine.new(own_path: str) -> Engine {
@@ -40,7 +44,7 @@ pub fn Engine.new(own_path: str) -> Engine {
         wanted: .None, socket: .None, servers: Vec.new_linear<Served>()
         door: .None, door_ends: 0, browsing: .None
         own_path: own_path.clone(), lanes: venule.Lanes.new()
-        live: .None, news: .None, drawing: .None
+        live: .None, news: .None, drawing: .None, look_at: 0
     }
 }
 
@@ -50,7 +54,7 @@ pub fn Engine.wait_ms(e: Engine, s: App, otherwise: u64) -> u64 {
     else if e.live is .Some(_) || e.drawing is .Some(_) { FAST_MS }
     else if e.socket is .Some(_) || e.servers.len_linear() > 0 { SLOW_MS }
     else if e.news is .Some(_) || e.picker is .Some(_) || e.door is .Some(_) { DIALOG_MS }
-    else { otherwise }
+    else { std.num.min(otherwise, LOOK_MS) }
 }
 
 priv fn Engine.set_wire(mut e: Engine, move w: Option<venule.Wire>)
@@ -121,6 +125,11 @@ pub fn Engine.turn(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
     if e.pages(mut s) { news = true }
     if e.mocks(mut s) { news = true }
     if e.sign_in(mut s) { news = true }
+    let now = std.sys.Clock.wall().ns
+    if now >= e.look_at {
+        e.look_at = now + LOOK_MS.to_i64() * 1_000_000
+        if s.look_outside(mut db) { news = true }
+    }
     if std.mem.replace(mut s.show_file, .None) is .Some(path) {
         let shown: Option<()> = try open_outside(path)
         if shown is .None { s.trouble = "Could not open the browser" }

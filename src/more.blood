@@ -343,7 +343,7 @@ fn App.more(
             let _ = s.tokens.remove(id)
             db.drop_token(id)
         }
-        .GetSchema => s.get_schema()
+        .GetSchema => s.get_schema(mut db)
         .ForgetProto => {
             s.request.body.path = ""
             s.schema = .None

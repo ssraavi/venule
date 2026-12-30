@@ -7,6 +7,7 @@ pub extern service Native {
     ) -> u64 = "venule_js_run"
     priv fn js_take(mut out: [u8]) = "venule_js_take"
     priv fn own_path(mut out: [u8]) -> u64 = "venule_own_path"
+    fn bar_press(clicks: u32) = "venule_bar_press"
 }
 
 priv const PATH_MAX: u64 = 8192

@@ -1,0 +1,207 @@
+/// Testing a server that speaks MCP over HTTP: saying hello, asking for its
+/// tools and calling one of them.
+namespace venule
+
+/// The version to ask for. The server's answer says which one it is.
+priv const MCP_VERSION: str = "2025-11-25"
+priv const PAGES_MAX: u64 = 50
+
+pub struct McpTool { name: str, about: str = "", sample: str = "{}" }
+
+@derive(Copy, Eq)
+pub enum TalkStage { Hello, Ready, Ask, Done }
+
+/// One conversation with a server, a call at a time.
+pub struct Talking {
+    stage: TalkStage = .Hello
+    /// The tool to call, or nothing to ask which there are.
+    tool: str = ""
+    args: str = "{}"
+    session: str = ""
+    version: str = ""
+    cursor: str = ""
+    pages: u64 = 0
+    tools: Vec<McpTool> = []
+    error: str = ""
+    /// What the tool gave, or the reply that made no sense.
+    answer: Reply = Reply {}
+}
+
+/// The JSON of the next call.
+pub fn Talking.message(t: Talking) -> str {
+    let head = "{\"jsonrpc\":\"2.0\",\"id\":${t.id()},\"method\":"
+    match t.stage {
+        .Hello => {
+            head.push("\"initialize\",\"params\":{\"protocolVersion\":")
+            head.push("\"$MCP_VERSION\",\"capabilities\":{},\"clientInfo\":")
+            head.push("{\"name\":\"Venule\",\"version\":\"$VERSION\"}}}")
+            head
+        }
+        .Ready | .Done => {
+            let out = "{\"jsonrpc\":\"2.0\",\"method\":"
+            out.push("\"notifications/initialized\"}")
+            out
+        }
+        .Ask => {
+            if t.tool.is_empty() {
+                let at = if t.cursor.is_empty() { "" }
+                    else { "\"cursor\":${json_text(t.cursor)}" }
+                head.push("\"tools/list\",\"params\":{$at}}")
+            } else {
+                head.push("\"tools/call\",\"params\":{\"name\":")
+                head.push("${json_text(t.tool)},\"arguments\":${t.args}}}")
+            }
+            head
+        }
+    }
+}
+
+priv fn Talking.id(t: Talking) -> u64 {
+    if t.stage is .Hello { 1 } else { 2 + t.pages }
+}
+
+/// The headers the next call needs.
+pub fn Talking.headers(t: Talking) -> Vec<Kv> {
+    let out: Vec<Kv> = [
+        Kv.of("Accept", "application/json, text/event-stream")
+    ]
+    if !t.version.is_empty() {
+        out.push(Kv.of("MCP-Protocol-Version", t.version))
+    }
+    if !t.session.is_empty() { out.push(Kv.of("Mcp-Session-Id", t.session)) }
+    out
+}
+
+/// Takes in a reply. After it, `stage` says if another call is needed.
+pub fn Talking.take(mut t: Talking, r: Reply) {
+    t.answer = r.clone()
+    if r.status == 0 { t.end_with(r.error); return }
+    if t.stage is .Ready {
+        if r.status >= 300 { t.end_with(odd(r)) } else { t.stage = .Ask }
+        return
+    }
+    let .Some(v) = rpc_answer(r, t.id()) else { t.end_with(odd(r)); return }
+    if v.get_first_view("error") is .Some(e) {
+        let said = if e.get_first_view("message") is .Some(m) {
+            m.as_str() ?? ""
+        } else { "" }
+        t.answer.body = std.bytes.of_str(e.encode())
+        t.end_with("The server says: $said")
+        return
+    }
+    let .Some(result) = v.get_first_view("result") else {
+        t.end_with(odd(r))
+        return
+    }
+    if t.stage is .Hello {
+        t.version = json_str(result, "protocolVersion")
+        t.session = r.header("mcp-session-id")
+        t.stage = .Ready
+        return
+    }
+    if !t.tool.is_empty() {
+        t.answer.body = std.bytes.of_str(result.encode())
+        t.stage = .Done
+        return
+    }
+    if result.get_first_view("tools") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(one) = all.at_view(i) else { continue }
+            let sample = "{}"
+            if one.get_first_view("inputSchema") is .Some(s) {
+                sample = sample_of(s, 0)
+            }
+            t.tools.push(McpTool {
+                name: json_str(one, "name"), sample
+                about: json_str(one, "description")
+            })
+        }
+    }
+    t.cursor = json_str(result, "nextCursor")
+    t.pages += 1
+    if !t.cursor.is_empty() && t.pages < PAGES_MAX { return }
+    t.stage = .Done
+    if t.tools.is_empty() { t.error = "This server has no tools." }
+}
+
+priv fn Talking.end_with(mut t: Talking, why: str) {
+    t.error = why.clone()
+    t.stage = .Done
+}
+
+priv fn odd(r: Reply) -> str {
+    if r.status == 401 || r.status == 403 {
+        return "The server wants a sign-in (status ${r.status}). See Auth."
+    }
+    "This doesn't answer as an MCP server (status ${r.status})."
+}
+
+pub fn json_str(v: std.json.Value, name: str) -> str {
+    let .Some(part) = v.get_first_view(name) else { return "" }
+    part.as_str() ?? ""
+}
+
+/// The answer to call `id`, which can be among the events of a stream.
+priv fn rpc_answer(r: Reply, id: u64) -> Option<std.json.Value> {
+    let text = std.text.from_utf8_lossy(r.body)
+    let parts: Vec<str> = [text.clone()]
+    if lowercase(r.header("content-type")).contains("event-stream") {
+        parts = []
+        let data = ""
+        for line in "$text\n\n".replace("\r", "").split("\n") {
+            if line.starts_with("data:") {
+                if !data.is_empty() { data.push("\n") }
+                data.push(line[5..line.len()])
+            } else if line.is_empty() && !data.is_empty() {
+                parts.push(data.clone())
+                data = ""
+            }
+        }
+    }
+    for p in parts {
+        let read: Option<std.json.Value> = try std.json.Value.parse(p)
+        let .Some(v) = read else { continue }
+        if v.get_first_view("id") is .Some(n) && n.as_u64() == .Some(id)
+            && v.get_first_view("method") is .None { return .Some(v) }
+    }
+    .None
+}
+
+/// Something to start from, made from a JSON schema. It has what must be
+/// there, or everything if nothing must.
+priv fn sample_of(s: std.json.Value, depth: u64) -> str {
+    for name in ["default", "const"] {
+        if s.get_first_view(name) is .Some(v) { return v.encode() }
+    }
+    if s.get_first_view("enum") is .Some(all) {
+        if all.at_view(0) is .Some(v) { return v.encode() }
+    }
+    match json_str(s, "type") {
+        "string" => "\"\""
+        "number" | "integer" => "0"
+        "boolean" => "false"
+        "array" => "[]"
+        "object" => {
+            let .Some(all) = s.get_first_view("properties") else {
+                return "{}"
+            }
+            if depth > 3 { return "{}" }
+            let must: Vec<str> = []
+            if s.get_first_view("required") is .Some(names) {
+                for i in 0..names.len() {
+                    if names.at_view(i) is .Some(n) {
+                        must.push(n.as_str() ?? "")
+                    }
+                }
+            }
+            let out: Vec<str> = []
+            for name in keys_of(all) {
+                if !must.is_empty() && !must.contains(name) { continue }
+                let .Some(part) = all.get_first_view(name) else { continue }
+                out.push("${json_text(name)}:${sample_of(part, depth + 1)}")
+            }
+            "{${std.text.join(out, ",")}}"
+        }
+        _ => "null"
+    }
+}

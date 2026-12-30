@@ -13,4 +13,7 @@ uint64_t venule_js_run(const uint8_t *code, size_t code_len,
 void venule_js_take(uint8_t *out, size_t out_len);
 /* The path of this program. Returns its size, or 0. */
 uint64_t venule_own_path(uint8_t *out, size_t out_len);
+/* What a Mac does for a press on a window's title bar: moves the window with
+ * the pointer, or, on a second click, does what the system settings say. */
+void venule_bar_press(uint32_t clicks);
 #endif

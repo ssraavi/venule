@@ -62,6 +62,7 @@ pub fn App.start(mut db: venule.Store, home: str) -> App
     s.keys = keys_from(db.setting("keys")?)
     s.news_on = db.setting("news")? == "1"
     s.ask_news = s.news_on
+    s.outside = db.setting("outside")?
     s.read_look(db.setting("look")?)
     s.reload(mut db)?
     s.open_tabs(mut db)?
@@ -191,7 +192,7 @@ fn App.show(mut s: App, r: venule.Request) {
     s.pre = venule.Code.of(r.pre, "js", true)
     s.post = venule.Code.of(r.post, "js", true)
     s.color_body()
-    s.ask = if !(r.body.kind is .None) { .Body }
+    s.ask = if !(r.body.kind is .None) || r.method == "MCP" { .Body }
         else if r.query.is_empty() && !r.headers.is_empty() { .Headers }
         else { .Params }
     s.clear_reply()
@@ -199,6 +200,7 @@ fn App.show(mut s: App, r: venule.Request) {
 
 priv fn App.color_body(mut s: App) {
     let json = s.request.body.kind is .Json || s.request.method == "GRPC"
+        || s.request.method == "MCP"
     s.body.lang = if json { "json" } else { "" }
 }
 
@@ -343,6 +345,12 @@ priv fn App.handle(
             s.drag_split(kind, dy, upper, whole, mut db)?
         }
         .Rail => { s.narrow = !s.narrow; s.keep_look(mut db)? }
+        .CopySetup(json) => {
+            s.copied = .Some(ai_setup(s.own_path, json))
+            s.said = "Copied."
+        }
+        .BarPress(n) => { s.menu = menu; s.bar_press = n }
+        .Into(trail) => s.look_into(move trail)
         .SplitTo(part) => { s.split = held(part); s.keep_look(mut db)? }
         .Pick(i) => s.pick(menu, i, mut cmds, mut db)?
         .Search(t) => {
@@ -614,6 +622,7 @@ fn App.pick(
             s.request.method =
                 if i < CHOICES.len() { CHOICES[i].clone() } else { "" }
             s.typing = i >= CHOICES.len()
+            if s.request.method == "MCP" { s.ask = .Body }
             if s.typing { cmds.focus(method_id()) }
             s.color_body()
             s.touched(mut cmds)

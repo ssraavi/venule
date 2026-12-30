@@ -7,15 +7,16 @@ pub enum Icon {
     Plus, Close, Settings, Find, Dots, Save, Copy, Trash, File, Folder
     FolderAdd, Export, Import, Play, Stop, Back, Left, Right, Down, Up, Clock
     Environment, Workspace, Show, Hide, Globe, Server, Link, Fit, Cookie
-    Plugin, Text, Warning, Tools, Lock, Unlock
+    Plugin, Text, Warning, Tools, Lock, Unlock, Collapse
+    Expand
 }
 
-pub const ICONS: [Icon; 36] = [
+pub const ICONS: [Icon; 38] = [
     .Plus, .Close, .Settings, .Find, .Dots, .Save, .Copy, .Trash, .File
     .Folder, .FolderAdd, .Export, .Import, .Play, .Stop, .Back, .Left, .Right
     .Down, .Up, .Clock, .Environment, .Workspace, .Show, .Hide, .Globe
     .Server, .Link, .Fit, .Cookie, .Plugin, .Text
-    .Warning, .Tools, .Lock, .Unlock
+    .Warning, .Tools, .Lock, .Unlock, .Collapse, .Expand
 ]
 
 pub fn Icon.path(i: Icon) -> str {
@@ -54,6 +55,8 @@ pub fn Icon.path(i: Icon) -> str {
         .Play => "M7 4.5L19 12L7 19.5Z"
         .Stop => "M6 6H18V18H6Z"
         .Back => "M20 12H4M10.5 5.5L4 12L10.5 18.5"
+        .Collapse => "M3.5 5H20.5V19H3.5ZM9 5V19M16.5 9.5L14 12L16.5 14.5"
+        .Expand => "M3.5 5H20.5V19H3.5ZM9 5V19M13.5 9.5L16 12L13.5 14.5"
         .Left => "M15 6L9 12L15 18"
         .Right => "M9 6L15 12L9 18"
         .Down => "M6 9L12 15L18 9"

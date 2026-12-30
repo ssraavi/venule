@@ -70,6 +70,35 @@ fn shortcuts_page(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// How AI tools get to use Venule.
+fn ai_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "AI tools")
+    v.scroll("page", sheet(mut v)) { mut v =>
+        let text = "Claude Code, Cursor and others can use your saved "
+        text.push("requests over MCP: find them, send them and add new ones.")
+        say(mut v, "what", text, SOFT)
+        let text = "They can't see secrets, or send them to another server. "
+        text.push("What they send is in the history.")
+        say(mut v, "safe", text, QUIET)
+        let all: [(str, str, bool); 2] = [
+            ("claude", "For Claude Code, run this in a terminal:", false)
+            ("other", "For other tools, add this to their MCP settings:", true)
+        ]
+        for (key, how, json) in all {
+            v.row(key, setting_line()) { mut v =>
+                say(mut v, "how", how, SOFT)
+                marked(mut v, "copy", .Copy, "Copy", .CopySetup(json))
+            }
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(rgb(INK))
+                bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0
+                radius: 6.0, pad: ui.Insets.all(12.0)
+            })
+            v.text("$key text", ai_setup(s.own_path, json), st)
+        }
+    }
+}
+
 fn workspace_page(s: App, mut v: ui.View<Msg>) {
     let name = ""
     for w in s.workspaces { if w.id == s.workspace { name = w.name.clone() } }

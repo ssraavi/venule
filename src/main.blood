@@ -36,10 +36,12 @@ pub fn main() -> u8 fails { std.sys.IoError, bsqlite.Error } {
         if first == "run" {
             return run_main(words.slice(1, words.len()), folder, own)
         }
+        if first == "mcp" { return mcp_main(folder, own) }
         let db = venule.Store.open(std.path.join(folder, "venule.db"))?
         defer venule.Store.close(move db)
         let s = App.start(mut db, folder)?
         s.browser = venule.page_browser()
+        s.own_path = own.clone()
         run(mut s, mut db, own)
     }
     status
@@ -102,6 +104,8 @@ priv fn run(mut s: App, mut db: venule.Store, own: str)
             }
         }
         first = false
+        let presses = std.mem.replace(mut s.bar_press, 0)
+        if presses > 0 { venule.Native.bar_press(presses) }
         if e.turn(mut s, mut db) { r.invalidate(ui.app.MAIN) }
         if std.mem.replace(mut s.shown.bitmap, .None) is .Some(b) {
             let id = s.shown.id

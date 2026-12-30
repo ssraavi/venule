@@ -5,7 +5,7 @@ namespace venule.app
 priv const RUN_NAME: str = "Venule run"
 
 /// Starts something that sends calls. It takes the place of what was going on.
-priv fn App.begin(mut s: App, task: Task) {
+fn App.begin(mut s: App, task: Task) {
     s.task = task
     // Another tab may use another environment by the time this ends.
     s.used = if s.environment_on() is .Some(at) {
@@ -48,6 +48,7 @@ fn App.send(mut s: App, mut db: venule.Store)
     s.clear_reply()
     s.sent = s.edited_request()
     if s.sent.method == "WS" { s.socket_press(); return }
+    if s.sent.method == "MCP" { s.use_mcp(true, mut db); return }
     if s.sent.method == "GRPC" {
         // While a call is open, this sends one more message on it.
         if s.live_here() && s.socket_open {
@@ -99,8 +100,11 @@ priv fn App.grpc_ready(s: App, method: str, body: Vec<u8>) -> venule.Call
     c
 }
 
-fn App.get_schema(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+fn App.get_schema(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
     s.clear_reply()
+    if s.request.method == "MCP" { s.use_mcp(false, mut db); return }
     if s.request.method != "GRPC" {
         let r = venule.Request { ..s.edited_request() }
         r.method = "POST"
@@ -197,6 +201,15 @@ priv fn App.use_schema(mut s: App, schema: proto.gen.Schema) {
 
 /// Chooses a method, with a message to start from.
 fn App.use_method(mut s: App, i: u64) {
+    s.dirty = true
+    if s.request.method == "MCP" {
+        if i >= s.tools_there.len() { return }
+        let t = s.tools_there[i].clone()
+        s.variables = venule.Code.of(t.name, "", true)
+        let text = std.json.format_pretty(t.sample) ?? t.sample
+        s.body = venule.Code.of(text, "json", true)
+        return
+    }
     let .Some(schema) = s.schema else { return }
     if i >= s.methods.len() { return }
     let m = s.methods[i].clone()
@@ -229,6 +242,105 @@ priv fn App.send_grpc(mut s: App) needs { std.sys.Fs } {
     }
 }
 
+/// Saves a method that was chosen because it is the first one.
+priv fn App.keep_method(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault }
+{
+    if !s.dirty || !(s.task is .Idle) { return }
+    if (try s.store(mut db)) is .Err(e) { s.trouble = trouble_of(e) }
+}
+
+// MCP.
+
+/// Whether the tools that were asked for are those of this address.
+pub fn App.knows_tools(s: App) -> bool {
+    !s.tools_there.is_empty() && s.tools_url == s.request.url
+}
+
+/// Calls the tool that is chosen, or asks which tools there are.
+priv fn App.use_mcp(mut s: App, call: bool, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
+    let t = venule.Talking {}
+    if call {
+        t.tool = s.variables.text.trim()
+        if t.tool.is_empty() {
+            s.failure = "Get the server's tools and choose one first."
+            return
+        }
+        let text = venule.fill(s.body.text, s.vars()).trim()
+        if text.is_empty() { text = "{}" }
+        let read: Option<std.json.Value> = try std.json.Value.parse(text)
+        let ok = if read is .Some(v) { v.is_object() } else { false }
+        if !ok {
+            s.failure = "What a tool takes has to be a JSON object."
+            return
+        }
+        t.args = text
+    }
+    s.load_tokens([s.plan()], mut db)
+    s.talking = t
+    s.begin(.Mcp)
+    s.talk_on(mut db)
+}
+
+/// Makes the next call of a conversation, or ends it.
+priv fn App.talk_on(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
+    if s.talking.stage is .Done {
+        s.stop()
+        let t = s.talking.clone()
+        if t.tool.is_empty() && t.error.is_empty() {
+            // The tab may be another one by now.
+            if s.tabs[s.tab].uid != s.task_uid { return }
+            s.tools_there = t.tools.clone()
+            s.tools_url = s.request.url.clone()
+            let known = false
+            for one in t.tools {
+                if one.name == s.variables.text { known = true }
+            }
+            if !known { s.use_method(0) }
+            return
+        }
+        if t.answer.status == 0 || t.tool.is_empty() {
+            if s.tabs[s.tab].uid == s.task_uid {
+                s.show_reply(t.answer)
+                s.failure = t.error
+            }
+            return
+        }
+        let kept: Result<(), bsqlite.Error> =
+            try s.arrived(t.answer, venule.Outcome {}, mut db)
+        if s.tabs[s.tab].uid == s.task_uid { s.failure = t.error.clone() }
+        if kept is .Err(e) { s.trouble = trouble_of(e) }
+        return
+    }
+    let vars = s.vars()
+    let r = venule.Request { ..s.edited_request() }
+    let auth = s.sign_in(r.auth).filled(vars)
+    if auth.kind is .OAuth {
+        if s.tokens.lookup(auth.token_id()) is .Some(k) {
+            auth = venule.Auth { kind: .Bearer, secret: k.access.clone() }
+        }
+    }
+    r.method = "POST"
+    r.body = venule.Body {}
+    let r = r.filled(vars)
+    r.body = venule.Body { kind: .Json, text: s.talking.message() }
+    for kv in s.talking.headers() { r.headers.push(kv.clone()) }
+    let made: Result<venule.Call, venule.Refused> =
+        try r.call(auth, std.sys.Clock.wall())
+    match made {
+        .Ok(c) => {
+            let c = c.clone()
+            c.transport = s.transport.clone()
+            s.single = .Some(c)
+        }
+        .Err(e) => { s.stop(); s.failure = e.why.clone() }
+    }
+}
+
 // Running a folder.
 
 fn App.run_all(mut s: App, mut db: venule.Store)
@@ -239,7 +351,8 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     let own = s.folder
     for at in s.requests_in(id) {
         let row = s.requests[at].clone()
-        if row.method == "WS" || row.method == "GRPC" { continue }
+        if row.method == "WS" || row.method == "GRPC"
+            || row.method == "MCP" { continue }
         s.folder = .Some(row.folder)
         let r = db.request(row.id)?
         // Variables of folders further in go into the request itself.
@@ -501,7 +614,16 @@ pub fn App.replied(mut s: App, r: venule.Reply, mut db: venule.Store)
                 s.reply = venule.Code.of(text, "", false)
             }
         }
-        .Reflect => { s.reflecting.take(r); s.reflect_on() }
+        .Mcp => {
+            s.talking.take(r)
+            s.talk_on(mut db)
+            s.keep_method(mut db)
+        }
+        .Reflect => {
+            s.reflecting.take(r)
+            s.reflect_on()
+            s.keep_method(mut db)
+        }
         .Grpc => {
             s.stop()
             let _ = try std.sys.Fs.remove(s.body_file())

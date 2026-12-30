@@ -7,6 +7,9 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #else
 #include <unistd.h>
 #endif
@@ -108,3 +111,38 @@ uint64_t venule_own_path(uint8_t *out, size_t out_len) {
     return n > 0 && (size_t)n < out_len ? (uint64_t)n : 0;
 #endif
 }
+
+#if defined(__APPLE__)
+static id ask(id to, const char *what) {
+    return ((id (*)(id, SEL))objc_msgSend)(to, sel_registerName(what));
+}
+
+static void tell(id to, const char *what, id with) {
+    ((void (*)(id, SEL, id))objc_msgSend)(to, sel_registerName(what), with);
+}
+
+void venule_bar_press(uint32_t clicks) {
+    id app = ask((id)objc_getClass("NSApplication"), "sharedApplication");
+    id event = ask(app, "currentEvent");
+    id window = ask(app, "keyWindow");
+    if (!window) return;
+    if (clicks != 2) {
+        /* 1 is a press of the left button, which is all a move starts from. */
+        if (event && (long)ask(event, "type") == 1) {
+            tell(window, "performWindowDragWithEvent:", event);
+        }
+        return;
+    }
+    const char *deed = "performZoom:";
+    CFPropertyListRef set = CFPreferencesCopyAppValue(
+        CFSTR("AppleActionOnDoubleClick"), kCFPreferencesCurrentApplication);
+    if (set) {
+        if (CFEqual(set, CFSTR("Minimize"))) deed = "performMiniaturize:";
+        else if (CFEqual(set, CFSTR("None"))) deed = NULL;
+        CFRelease(set);
+    }
+    if (deed) tell(window, deed, NULL);
+}
+#else
+void venule_bar_press(uint32_t clicks) { (void)clicks; }
+#endif

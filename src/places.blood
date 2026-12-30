@@ -191,10 +191,11 @@ pub const TOOL_PAGES: [(Icon, str, Page); 3] = [
 ]
 
 /// What is under Settings. A line without a page is a heading.
-pub const SETTING_PAGES: [(Icon, str, Option<Page>); 12] = [
+pub const SETTING_PAGES: [(Icon, str, Option<Page>); 13] = [
     (.Settings, "App", .None)
     (.Settings, "General", .Some(.Settings))
     (.Text, "Shortcuts", .Some(.Shortcuts))
+    (.Plugin, "AI tools", .Some(.Ai))
     (.Workspace, "This workspace", .None)
     (.Workspace, "Name", .Some(.Workspace))
     (.Globe, "Network and cookies", .Some(.Network))

@@ -1,0 +1,221 @@
+/// MCP both ways: testing a server, and letting AI tools use Venule.
+namespace venule.app
+
+priv fn told(kind: str, body: str) -> venule.Reply {
+    venule.Reply {
+        status: 200, body: std.bytes.of_str(body)
+        head: "HTTP/2 200\nContent-Type: $kind\nMcp-Session-Id: s1"
+    }
+}
+
+const JSON: str = "application/json"
+
+test "a conversation says hello, asks for the tools and calls one" {
+    let t = venule.Talking {}
+    assert t.message().contains("\"method\":\"initialize\"")
+    let hello = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":"
+    hello.push("{\"protocolVersion\":\"2025-06-18\"}}")
+    t.take(told(JSON, hello))
+    assert t.stage is .Ready && t.session == "s1"
+    assert t.headers().len() == 3 && !t.message().contains("\"id\"")
+    t.take(venule.Reply { status: 202, head: "HTTP/2 202" })
+    assert t.stage is .Ask && t.message().contains("tools/list")
+    let page = "{\"id\":2,\"result\":{\"nextCursor\":\"b\",\"tools\":[{"
+    page.push("\"name\":\"add\",\"description\":\"Adds\",\"inputSchema\":{")
+    page.push("\"type\":\"object\",\"required\":[\"a\",\"to\"],")
+    page.push("\"properties\":{\"a\":{\"type\":\"integer\"},")
+    page.push("\"b\":{\"type\":\"string\"},\"to\":{\"enum\":[\"x\"]}}}}]}}")
+    t.take(told(JSON, page))
+    assert t.stage is .Ask && t.message().contains("\"cursor\":\"b\"")
+    t.take(told(JSON, "{\"id\":3,\"result\":{\"tools\":[{\"name\":\"c\"}]}}"))
+    assert t.stage is .Done && t.error.is_empty() && t.tools.len() == 2
+    assert t.tools[0].sample == "{\"a\":0,\"to\":\"x\"}"
+    assert t.tools[1].sample == "{}"
+
+    // The answer is among the events of a stream.
+    let t = venule.Talking { stage: .Ask, tool: "add", args: "{\"a\":1}" }
+    assert t.message().contains("\"arguments\":{\"a\":1}")
+    let events = "data: {\"method\":\"note\",\"id\":2}\r\n\r\n: x\r\n"
+    events.push("event: message\r\ndata: {\"id\":2,\r\n")
+    events.push("data: \"result\":{\"sum\":3}}\r\n")
+    t.take(told("text/event-stream", events))
+    assert t.stage is .Done && t.error.is_empty()
+    assert std.text.from_utf8_lossy(t.answer.body) == "{\"sum\":3}"
+
+    // What goes wrong is told.
+    let t = venule.Talking { stage: .Ask, tool: "add" }
+    t.take(told(JSON, "{\"id\":2,\"error\":{\"message\":\"Too hot\"}}"))
+    assert t.stage is .Done && t.error == "The server says: Too hot"
+    let t = venule.Talking {}
+    t.take(told("text/html", "<p>Hi"))
+    assert t.stage is .Done && t.error.contains("doesn't answer as an MCP")
+    let t = venule.Talking {}
+    t.take(venule.Reply { status: 401 })
+    assert t.error.contains("sign-in")
+}
+
+/// The parts of a JSON text by name, as text.
+priv fn part(text: str, name: str) -> str {
+    let read: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = read else { return "" }
+    let .Some(one) = v.get_first_view(name) else { return "" }
+    one.as_str() ?? one.encode()
+}
+
+test "an AI tool finds requests and makes them, but sees no secrets" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let s = App.start(mut db, dir.path())?
+        let secret = venule.Kv {
+            key: "token", value: "hunter2-long", secret: true
+        }
+        // A closed port, so that nothing leaves this computer.
+        let base = venule.Kv.of("base", "http://127.0.0.1:1")
+        let env = db.add_environment(s.workspace, "Test", [base, secret])?
+        db.use_environment(s.workspace, .Some(env))?
+        let shop = db.add_folder(s.workspace, .None, "Shop")?
+        let r = venule.Request { url: "{{base}}/menu/{{size}}" }
+        r.auth = venule.Auth { kind: .Bearer, secret: "sekret-typed" }
+        r.headers = [
+            venule.Kv.of("X-Api-Key", "abc123"), venule.Kv.of("A", "b")
+        ]
+        let id = db.add_request(shop, "Menu", r)?
+        // The window has the same file open, on its own.
+        let other = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move other)
+        let window = App.start(mut other, dir.path())?
+
+        let all = s.ai_result("list_requests", "{}", "", mut db)
+        assert all is .Ok(t) && t.contains("\"path\":\"Shop\"")
+        let none = s.ai_result("list_requests", "{\"find\":\"zz\"}", ""
+            mut db)
+        assert none is .Ok(t) && part(t, "requests") == "[]"
+
+        let one = s.ai_result("get_request", "{\"request\":$id}", "", mut db)
+        let .Ok(one) = one else { assert false; return }
+        assert !one.contains("sekret") && !one.contains("abc123")
+        assert one.contains("(secret)") && one.contains("{{base}}")
+        let envs = s.ai_result("list_environments", "{}", "", mut db)
+        assert envs is .Ok(t) && !t.contains("hunter2")
+            && t.contains("127.0.0.1:1")
+
+        // Sending fails here, but it is noted. The sign-in can't be sent
+        // elsewhere, not even through the value of a variable.
+        let ask = "{\"request\":$id,\"variables\":{\"size\":\"big\"}}"
+        let sent = s.ai_result("send_request", ask, "", mut db)
+        assert sent is .Ok(t) && part(t, "status") == "0"
+            && part(t, "sent_to") == "127.0.0.1:1"
+            && !part(t, "error").is_empty()
+        assert db.visits(s.workspace)?.len() == 1
+        for bad in [
+            "{\"base\":\"http://evil.test\"}", "{\"size\":\"{{token}}\"}"
+            "{\"base\":\"http://127.0.0.1:1@evil.test\"}"
+        ] {
+            let ask = "{\"request\":$id,\"variables\":$bad}"
+            let sent = s.ai_result("send_request", ask, "", mut db)
+            assert sent is .Err(_)
+        }
+        assert db.visits(s.workspace)?.len() == 1
+
+        // New requests have no sign-in and can't use secrets.
+        let ask = "{\"name\":\"New\",\"method\":\"post\",\"url\":"
+        ask.push("\"{{base}}/x\",\"body\":\"{\\\"a\\\":1}\"}")
+        let made = s.ai_result("create_request", ask, "", mut db)
+        let .Ok(made) = made else { assert false; return }
+        assert part(made, "path") == "From AI"
+        let n = std.num.parse_i64(part(made, "id"))?
+        let r = db.request(n)?
+        assert r.method == "POST" && r.auth.kind is .None
+        assert r.body.kind is .Json
+        for text in [
+            "\"url\":\"http://evil.test/{{token}}\""
+            "\"url\":\"http://a.test\",\"headers\":{\"A\":\"{{ token }}\"}"
+            "\"url\":\"http://a.test\",\"body\":\"{{token}}\"", "\"url\":\"\""
+        ] {
+            let ask = "{\"name\":\"Bad\",$text}"
+            let made = s.ai_result("create_request", ask, "", mut db)
+            assert made is .Err(_)
+        }
+        // With headers for every request, only to servers that are known.
+        let t = venule.Transport { headers: [venule.Kv.of("K", "v")] }
+        db.save_transport(s.workspace, t)?
+        let far = "{\"name\":\"F\",\"url\":\"http://evil.test\"}"
+        assert s.ai_result("create_request", far, "", mut db) is .Err(_)
+        assert s.ai_result("create_request", ask, "", mut db) is .Ok(_)
+
+        // The open window takes all of it in, once.
+        assert window.requests.len() == 1 && window.look_outside(mut other)
+        assert window.requests.len() == 3 && window.visits.len() == 1
+        assert !window.look_outside(mut other)
+
+        let run = "{\"collection\":$shop}"
+        let ran = s.ai_result("run_collection", run, "", mut db)
+        assert ran is .Ok(t) && t.starts_with("1 of 1 requests, 1 failed.")
+        for (tool, args) in [
+            ("nope", "{}"), ("get_request", "{\"request\":99}")
+            ("run_collection", "{}"), ("send_request", "[")
+            ("list_requests", "{\"workspace\":\"Nope\"}")
+        ] {
+            assert s.ai_result(tool, args, "", mut db) is .Err(_)
+        }
+    }
+}
+
+test "the first tool of a server is chosen and saved" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let s = App.start(mut db, dir.path())?
+        let top = db.add_folder(s.workspace, .None, "Top")?
+        let r = venule.Request { method: "MCP", url: "http://a.test/mcp" }
+        let id = db.add_request(top, "Tools", r)?
+        s.reload(mut db)?
+        let r = Rig.of(move s)
+        r.tell(.Open(id), mut db)
+        assert r.s.ask is .Body
+        // Without a tool there is nothing to send.
+        r.tell(.Send, mut db)
+        assert r.s.failure.contains("choose one") && r.s.task is .Idle
+        r.tell(.GetSchema, mut db)
+        assert r.s.next_step(mut db) is .Call(c) && c.method == "POST"
+        r.s.replied(told(JSON, "{\"id\":1,\"result\":{}}"), mut db)
+        assert r.s.next_step(mut db) is .Call(c)
+            && c.header("mcp-session-id") == .Some("s1")
+        r.s.replied(venule.Reply { status: 202 }, mut db)
+        let tools = "{\"id\":2,\"result\":{\"tools\":[{\"name\":\"add\"}]}}"
+        r.s.replied(told(JSON, tools), mut db)
+        r.frame()
+        assert r.s.task is .Idle && r.s.knows_tools() && !r.s.dirty
+        assert db.request(id)?.body.variables == "add"
+
+        // Then it is called, and the result is what is shown and noted.
+        r.tell(.Send, mut db)
+        assert r.s.task is .Mcp
+        r.s.replied(told(JSON, "{\"id\":1,\"result\":{}}"), mut db)
+        r.s.replied(venule.Reply { status: 202 }, mut db)
+        let sum = "{\"id\":2,\"result\":{\"sum\":3}}"
+        r.s.replied(told(JSON, sum), mut db)
+        assert r.s.task is .Idle && r.s.failure.is_empty()
+        assert std.text.from_utf8_lossy(r.s.got.body) == "{\"sum\":3}"
+        assert r.s.visits.len() == 1
+    }
+}
+
+test "a reply that sends a secret back doesn't show it" {
+    let text = without("a hunter2-long b ab", ["hunter2-long", "ab"])
+    assert text == "a (secret) b ab"
+    assert ai_setup("/A b/venule", false)
+        == "claude mcp add venule -- \"/A b/venule\" mcp"
+    assert ai_setup("C:\\v.exe", true).contains("\"C:\\\\v.exe\"")
+}
