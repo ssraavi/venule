@@ -545,6 +545,22 @@ test "requests, folders and collections move, also to another workspace" {
         let paths: Vec<str> = []
         for (_, p) in r.s.move_places() { paths.push(p.clone()) }
         assert paths == ["Pets", "Shop", "Shop / Users"]
+        // Cancel, or Escape, goes back with nothing moved.
+        let back = ui.key("root").child("under").child("main").child("title")
+            .child("back")
+        assert r.w.rect_of(back) is .Some(_)
+        r.tell(.MoveCancel, mut db)
+        assert r.s.page == .Request && r.s.open == .Some(req)
+        for row in r.s.requests {
+            if row.id == req { assert row.folder == users }
+        }
+        r.tell(.Page(.Folder(shop)), mut db)
+        r.tell(.MoveOpen, mut db)
+        r.tell(.Cancel, mut db)
+        assert r.s.page == .Folder(shop)
+        assert r.s.folder_at(shop) is .Some(_)
+        r.tell(.Open(req), mut db)
+        r.tell(.MoveOpen, mut db)
         r.tell(.MoveHere(.Some(pets)), mut db)
         for row in r.s.requests {
             if row.id == req { assert row.folder == pets }
