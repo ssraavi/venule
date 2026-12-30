@@ -118,6 +118,12 @@ pub enum Msg {
     /// Opens row `i` of the side list, and its menu or its name to type.
     RowMenu(u64)
     RenameRow(u64)
+    /// A new request in the folder of row `i`.
+    RowAdd(u64)
+    /// Folds or unfolds a folder and every folder below it.
+    FoldBelow(i64)
+    /// Folds every folder, or unfolds them all.
+    FoldAll(bool)
     Visit(i64)
     ClearHistory
     NewRequest

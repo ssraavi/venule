@@ -407,3 +407,41 @@ test "a row's menu opens on it, and acts on that row" {
         assert r.s.menu == .None
     }
 }
+
+test "folders fold all at once, or everything below one" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let users = db.add_folder(1, .Some(shop), "Users")?
+        let one = venule.Request { url: "a.test" }
+        let _ = db.add_request(users, "List", one)?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        assert r.s.nodes.len() == 3
+
+        r.tell(.FoldAll(true), mut db)
+        assert r.s.nodes.len() == 1
+        r.tell(.FoldAll(false), mut db)
+        assert r.s.nodes.len() == 3
+        // Alt on the arrow of Shop: Users goes with it, both ways.
+        r.tell(.FoldBelow(shop), mut db)
+        assert r.s.folded.contains(shop) && r.s.folded.contains(users)
+        r.tell(.FoldBelow(shop), mut db)
+        assert r.s.folded.is_empty() && r.s.nodes.len() == 3
+
+        // The + on a folder row starts a request that is saved there.
+        r.tell(.RowAdd(1), mut db)
+        assert r.s.page is .Request && r.s.open is .None
+        r.s.request.url = "b.test"
+        r.tell(.Save, mut db)
+        assert r.s.folder == .Some(users)
+        let n: u64 = 0
+        for row in r.s.requests { if row.folder == users { n += 1 } }
+        assert n == 2
+    }
+}
