@@ -24,6 +24,7 @@ Package {
         }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood, caps: [] }
         Dep { name: "image", source: .Blood }
         Dep { name: "mcp", source: .Blood }
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }

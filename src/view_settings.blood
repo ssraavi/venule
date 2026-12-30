@@ -30,6 +30,15 @@ fn app_page(s: App, mut v: ui.View<Msg>) {
             let at = venule.index_in(TEXT_LABELS, s.size_label())
             choice(mut v, "size", 170.0, TEXT_LABELS, .Some(at), s, .TextSize)
         }
+        v.row("theme", setting_line()) { mut v =>
+            setting_name(mut v, "Theme")
+            let at = s.theme_at()
+            choice(mut v, "theme", 170.0, THEME_LABELS, .Some(at), s, .Theme)
+            if s.theme == .System {
+                let how = "as it was when Venule started or this was chosen"
+                say(mut v, "how", how, QUIET)
+            }
+        }
         v.row("history", setting_line()) { mut v =>
             setting_name(mut v, "History keeps")
             let at = venule.index_in(venule.KEEP, s.kept)
@@ -48,7 +57,7 @@ fn app_page(s: App, mut v: ui.View<Msg>) {
         }
         let label = "Look at each start. This asks GitHub, and sends "
         label.push("nothing about you.")
-        check_line(mut v, "start", label, s.news_on, .Flag(.News))
+        check_line(s, mut v, "start", label, s.news_on, .Flag(.News))
     }
 }
 
@@ -136,7 +145,7 @@ fn network_page(s: App, mut v: ui.View<Msg>) {
         labelled(s, mut v, "Its key", "Path of the key", t.key, .Key)
         labelled(s, mut v, "Key password", "Password", t.pass, .Pass)
         let keep = "Keep cookies and send them back"
-        check_line(mut v, "cookies", keep, t.cookies, .Flag(.Cookies))
+        check_line(s, mut v, "cookies", keep, t.cookies, .Flag(.Cookies))
     }
 }
 
@@ -159,7 +168,7 @@ fn sync_page(s: App, mut v: ui.View<Msg>) {
         let hint = "A folder, such as one in a Git repository"
         labelled(s, mut v, "Folder", hint, s.sync, .Sync)
         let live = "Write after every change"
-        check_line(mut v, "live", live, s.sync_live, .Flag(.SyncLive))
+        check_line(s, mut v, "live", live, s.sync_live, .Flag(.SyncLive))
     }
 }
 

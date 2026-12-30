@@ -1,0 +1,121 @@
+/// Light and dark. The views are written with the dark palette. A light
+/// window gives each of its colours the light one beside it in `pairs`, so
+/// the dark look stays exactly as it was.
+namespace venule.app
+
+/// How the window looks.
+@derive(Copy, Eq)
+pub enum Theme { Dark, Light, System }
+
+pub const THEMES: [Theme; 3] = [.Dark, .Light, .System]
+pub const THEME_LABELS: [str; 3] = ["Dark", "Light", "As the system"]
+
+/// Each colour of the dark palette, and what it is in a light window. The
+/// quiet ones keep 4.5 to 1 or more on what they are written on there too.
+priv fn pairs() -> Vec<(u32, u32)> {
+    [
+        (INK, 0x1d2129), (SOFT, 0x3b414e), (QUIET, 0x575e6c)
+        (FAINT, 0x5e6574), (BACK, 0xffffff), (PANEL, 0xf5f6f8)
+        (RAISED, 0xe6e8ed), (EDGE, 0xdcdfe6), (ACCENT, 0xd42a2a)
+        (GOOD, 0x12703a), (WARN, 0x8a5800), (BAD, 0xc42b38)
+        (LINK, 0x1f5fc4), (PURPLE, 0x7240c0), (GREY, 0x5b6271)
+        (KEY_INK, 0x1b5ba8), (TEXT_INK, 0x2b7130), (NUMBER_INK, 0x9c4810)
+        (WORD_INK, 0x7d33aa), (MARK_INK, 0x67635f), (MARKED, 0xf6d5da)
+        (MARKED_IDLE, 0xdde2ea)
+    ]
+}
+
+/// The palette, ready to look colours up in.
+pub struct Relight { dark: Vec<ui.Color>, light: Vec<ui.Color> }
+
+pub fn Relight.new() -> Relight {
+    let out = Relight { dark: [], light: [] }
+    for (d, l) in pairs() {
+        out.dark.push(rgb(d))
+        out.light.push(rgb(l))
+    }
+    out
+}
+
+/// The light colour for `c`, with its own see-through, or `c` itself if
+/// the palette doesn't have it.
+fn Relight.color(r: Relight, c: ui.Color) -> ui.Color {
+    for i in 0..r.dark.len() {
+        let d = r.dark[i]
+        if d.r == c.r && d.g == c.g && d.b == c.b {
+            return r.light[i].with_alpha(c.a)
+        }
+    }
+    c
+}
+
+priv fn Relight.maybe(r: Relight, c: Option<ui.Color>) -> Option<ui.Color> {
+    let .Some(ink) = c else { return .None }
+    .Some(r.color(ink))
+}
+
+/// Gives everything drawn so far its light colours.
+pub fn Relight.paint(r: Relight, mut v: ui.View<Msg>) {
+    for i in 0..v.decl.styles.len() {
+        let st = v.decl.styles[i]
+        st.bg = r.maybe(st.bg)
+        st.hover_bg = r.maybe(st.hover_bg)
+        st.pressed_bg = r.maybe(st.pressed_bg)
+        st.border = r.maybe(st.border)
+        st.hover_border = r.maybe(st.hover_border)
+        st.pressed_border = r.maybe(st.pressed_border)
+        st.color = r.maybe(st.color)
+        st.hover_color = r.maybe(st.hover_color)
+        st.pressed_color = r.maybe(st.pressed_color)
+        st.caret_ink = r.maybe(st.caret_ink)
+        v.decl.styles[i] = move st
+    }
+}
+
+/// What the UI library's own pieces, as check boxes, are drawn for.
+pub fn App.look(s: App) -> ui.tokens.Theme {
+    if s.light { .Light } else { .Dark }
+}
+
+/// Whether the window is light, after the setting and, if it says to, what
+/// the system is set to.
+pub fn App.see_theme(mut s: App) needs { std.sys.Process } {
+    s.theme_seen = .Some(s.theme)
+    s.light = match s.theme {
+        .Dark => false
+        .Light => true
+        .System => system_light()
+    }
+}
+
+/// Whether the system is set to light. Dark when it can't be told, as
+/// Venule always was.
+fn system_light() -> bool needs { std.sys.Process } {
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\"
+    key.push("Themes\\Personalize")
+    let words: Vec<str> = match std.os.target() {
+        .MacOs => ["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"]
+        .Windows => [
+            "reg", "query", key, "/v", "AppsUseLightTheme"
+        ]
+        _ => [
+            "gsettings", "get", "org.gnome.desktop.interface", "color-scheme"
+        ]
+    }
+    let got: Option<std.sys.BytesOutput> =
+        try std.sys.run_bytes(std.sys.argv_command(words), 4096)
+    let .Some(out) = got else { return false }
+    let said = std.text.from_utf8_lossy(out.stdout).trim()
+    let ok = out.status is .Code { code: 0 } && out.spawn is .None
+    reads_light(std.os.target(), ok, said)
+}
+
+/// What the system's answer means. A Mac has no dark setting at all when it
+/// is light, so there the question fails.
+fn reads_light(os: std.os.Os, ok: bool, said: str) -> bool {
+    match os {
+        .MacOs => !(ok && said.contains("Dark"))
+        .Windows => ok && said.contains("0x1")
+        _ => ok && (said.contains("light") || said.contains("default"))
+    }
+}

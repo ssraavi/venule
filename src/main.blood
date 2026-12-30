@@ -89,6 +89,8 @@ priv fn run(mut s: App, mut db: venule.Store, own: str)
     let first = true
     let running = true
     while running {
+        if s.theme_seen != .Some(s.theme) { s.see_theme() }
+        spec.theme = s.look()
         let host = r.window_handle(ui.app.MAIN)
         r.set_idle_wait_ms(e.wait_ms(s, ui.app.DEFAULT_IDLE_WAIT_MS))
         running = r.next(

@@ -51,6 +51,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
     }
     shortcuts(s, mut v)
     grow(mut v, s.text_size)
+    if s.light { Relight.new().paint(mut v) }
 }
 
 priv fn open_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {

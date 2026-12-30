@@ -359,7 +359,8 @@ fn App.keep_look(s: App, mut db: venule.Store)
     let part = std.f32.round(s.split * 100.0).to_u64()
     let size = venule.index_in(TEXT_LABELS, s.size_label())
     let rail = if s.narrow { "1" } else { "0" }
-    db.set_setting("look", "$part $size $rail")?
+    let theme = s.theme_at()
+    db.set_setting("look", "$part $size $rail $theme")?
 }
 
 pub fn App.size_label(s: App) -> str {
@@ -377,6 +378,15 @@ fn App.read_look(mut s: App, saved: str) {
     if part is .Some(p) && p <= 100 { s.split = held(p.to_f32() / 100.0) }
     let size: Option<u64> = try std.num.parse_u64(parts[1])
     if size is .Some(i) && i < TEXT_SIZES.len() { s.text_size = TEXT_SIZES[i] }
+    if parts.len() < 4 { return }
+    let theme: Option<u64> = try std.num.parse_u64(parts[3])
+    if theme is .Some(i) && i < THEMES.len() { s.theme = THEMES[i] }
+}
+
+/// Where the theme is in `THEMES`.
+fn App.theme_at(s: App) -> u64 {
+    for i in 0..THEMES.len() { if THEMES[i] == s.theme { return i } }
+    0
 }
 
 /// What is under Tools, before the plugins.

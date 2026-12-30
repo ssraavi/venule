@@ -68,7 +68,7 @@ fn runner_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         let hint = "CSV or JSON file, one run for each row"
         entry(mut v, "data", hint, .Fill, s.data, .Data)
         marked(mut v, "pick", .File, "Choose", .PickFile(.Data))
-        check_line(mut v, "bail", "Stop at a failure", s.bail, .Flag(.Bail))
+        check_line(s, mut v, "bail", "Stop at a failure", s.bail, .Flag(.Bail))
     }
     rule(mut v, "edge2")
     if s.results.is_empty() {
@@ -254,7 +254,7 @@ fn mock_page(s: App, mut v: ui.View<Msg>, h: f32) {
         mut v =>
         for i in 0..m.rules.len() {
             v.col_ix(i, ui.Box { gap: 5.0 }) { mut v =>
-                rule_rows(mut v, i, m.rules[i])
+                rule_rows(s, mut v, i, m.rules[i])
             }
         }
         marked(mut v, "add", .Plus, "Answer", .RuleAdd)
@@ -289,11 +289,13 @@ priv fn rule_field(
     })
 }
 
-priv fn rule_rows(mut v: ui.View<Msg>, i: u64, r: venule.MockRule) {
+priv fn rule_rows(
+    s: App, mut v: ui.View<Msg>, i: u64, r: venule.MockRule,
+) {
     let line = ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }
     v.row("one", line) { mut v =>
         v.col("on", ui.Box { w: .Fixed(24.0) }) { mut v =>
-            check_line(mut v, "box", "", r.on, .RuleOn(i))
+            check_line(s, mut v, "box", "", r.on, .RuleOn(i))
         }
         rule_field(mut v, "method", "Any", .Fixed(84.0), r.method, i, .Method)
         rule_field(mut v, "path", "/users/:id", .Fill, r.path, i, .Path)
@@ -345,7 +347,7 @@ fn plugin_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let p = venule.Plugin.read(s.plugins[i].data)
     v.row("title", page_line(mut v)) { mut v =>
         name_field(mut v, s.plugins[i].name, "Plugin")
-        check_line(mut v, "on", "On", p.on, .PluginOn)
+        check_line(s, mut v, "on", "On", p.on, .PluginOn)
         page_menu(s, mut v)
     }
     rule(mut v, "edge")
