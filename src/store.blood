@@ -3,7 +3,7 @@
 namespace venule
 
 /// Each entry moves the schema up by one version. Only ever add to the end.
-priv const MIGRATIONS: [str; 4] = [
+priv const MIGRATIONS: [str; 5] = [
     """
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE workspaces (
@@ -66,6 +66,10 @@ priv const MIGRATIONS: [str; 4] = [
     """
     """
     ALTER TABLE history ADD COLUMN times TEXT NOT NULL DEFAULT '';
+    """
+    """
+    ALTER TABLE requests ADD COLUMN key TEXT NOT NULL DEFAULT '';
+    CREATE INDEX requests_key ON requests(key) WHERE key <> '';
     """,
 ]
 
@@ -613,15 +617,59 @@ priv fn Store.write_request(
     mut s: Store, id: i64, name: str, r: Request, had: bool,
 ) needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
     let plain = r.clone()
+    // A copy, or the same one brought in again, doesn't take another's key.
+    if !plain.key.is_empty() && s.keyed(id, plain.key)? is .Some(_) {
+        plain.key = ""
+    }
     let none: Vec<Kv> = []
     let bag = seal(mut plain.auth, mut none)
     let sealed = s.put("request/$id", bag, had)
     let sql = "UPDATE requests SET name = ?, method = ?, url = ?, "
-    sql.push("data = ?, sealed = ?, tags = ? WHERE id = ?")
+    sql.push("data = ?, sealed = ?, tags = ?, key = ? WHERE id = ?")
     s.run(sql, [
         txt(name), txt(r.method), txt(r.url), txt(std.json.encode(plain))
-        bsqlite.OwnedVal.bool(sealed), txt(r.tags), num(id)
+        bsqlite.OwnedVal.bool(sealed), txt(r.tags), txt(plain.key), num(id)
     ])?
+}
+
+/// The other request of the workspace of request `id` with this key.
+priv fn Store.keyed(mut s: Store, id: i64, key: str) -> Option<i64>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let sql = "SELECT r.id FROM requests r JOIN folders f ON f.id = "
+    sql.push("r.folder_id WHERE r.key = ? AND r.id <> ? AND f.workspace_id ")
+    sql.push("= (SELECT g.workspace_id FROM requests q JOIN folders g ON ")
+    sql.push("g.id = q.folder_id WHERE q.id = ?) LIMIT 1")
+    let rows = s.db.query_params(sql, [txt(key), num(id), num(id)])?
+    if rows.is_empty() { .None } else { .Some(int_at(rows, 0, 0)) }
+}
+
+/// The request of a workspace with this key, if one has it.
+pub fn Store.request_keyed(mut s: Store, workspace: i64, key: str)
+    -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if key.is_empty() { return .None }
+    let sql = "SELECT r.id FROM requests r JOIN folders f ON f.id = "
+    sql.push("r.folder_id WHERE r.key = ? AND f.workspace_id = ? LIMIT 1")
+    let rows = s.db.query_params(sql, [txt(key), num(workspace)])?
+    if rows.is_empty() { .None } else { .Some(int_at(rows, 0, 0)) }
+}
+
+/// Saves new requests and changes to others, all of them or none. Each
+/// item is the id of one to change, or 0 for a new one in the folder.
+pub fn Store.put_requests(
+    mut s: Store, items: Vec<(i64, i64, str, Request)>,
+) -> Vec<i64> needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
+    s.begin()?
+    let ids: Vec<i64> = []
+    let done: Result<(), bsqlite.Error> = try {
+        for (id, folder, name, r) in items {
+            if id == 0 { ids.push(s.add_request(folder, name, r)?) }
+            else { s.save_request(id, name, r)?; ids.push(id) }
+        }
+    }
+    s.finish(done)?
+    ids
 }
 
 pub fn Store.remove_request(mut s: Store, id: i64)

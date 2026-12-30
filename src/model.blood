@@ -106,6 +106,9 @@ pub struct Request {
     saves: Vec<Kv> = []
     /// Notes on what it is for.
     description: str = ""
+    /// A name that a tool gave it, to find it again, such as its id where it
+    /// came from. No two requests of a workspace have the same one.
+    key: str = ""
 }
 
 /// How a workspace reaches the network.
