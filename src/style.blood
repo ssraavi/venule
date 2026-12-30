@@ -6,6 +6,9 @@ const NARROW_W: f32 = 48.0
 const SIDE_W: f32 = 230.0
 const BAR_H: f32 = 48.0
 const TABS_H: f32 = 38.0
+/// How wide and how large the folder of a search result is, at most.
+const PATH_W: f32 = 92.0
+const PATH_PT: f32 = 10.5
 
 const INK: u32 = 0xe6e8ee
 const SOFT: u32 = 0xb4b9c6

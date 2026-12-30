@@ -732,6 +732,11 @@ pub fn extra_at(list: Vec<venule.Extra>, id: i64) -> Option<u64> {
 /// Every request in a folder and below it, in the order of the list.
 /// The names of a folder and those around it.
 pub fn App.path_of(s: App, id: i64) -> str {
+    std.text.join(s.path_names(id), " / ")
+}
+
+/// The names of folder `id` and the folders it is in, top first.
+pub fn App.path_names(s: App, id: i64) -> Vec<str> {
     let names: Vec<str> = []
     let next: Option<i64> = .Some(id)
     while next is .Some(id) {
@@ -741,7 +746,7 @@ pub fn App.path_of(s: App, id: i64) -> str {
         next = s.folders[at].parent
     }
     names.reverse()
-    std.text.join(names, " / ")
+    names
 }
 
 pub fn App.requests_in(s: App, id: i64) -> Vec<u64> {

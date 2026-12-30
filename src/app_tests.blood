@@ -730,3 +730,47 @@ test "what is deleted can come back" {
         assert r.s.undo is .None
     }
 }
+
+test "search results say which folder they are in, and show it" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let users = db.add_folder(1, .Some(shop), "Users")?
+        let one = venule.Request { url: "a.test" }
+        let deep = db.add_request(users, "List", one.clone())?
+        let _ = db.add_request(shop, "List", one)?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        assert r.s.path_of(users) == "Shop / Users"
+        r.tell(.Fold(shop), mut db)
+
+        // Two of the same name are told apart by where they are.
+        r.tell(.Search("list"), mut db)
+        assert r.s.nodes.len() == 2
+        let list = ui.key("root").child("under").child("side").child("list")
+        let where0 = list.child("rows").index(0).child("path")
+        assert r.w.rect_of(where0) is .Some(_)
+        let at: u64 = 0
+        for i in 0..r.s.nodes.len() {
+            if r.s.requests[r.s.nodes[i].at].id == deep { at = i }
+        }
+
+        // Show in folder ends the search and opens the folders down to it.
+        r.tell(.RowMenu(at), mut db)
+        let lines = r.s.row_deeds()
+        assert lines[1].label == "Copy as cURL"
+        assert lines[2].label == "Show in folder"
+        r.tell(.Pick(2), mut db)
+        assert r.s.search == "" && !r.s.folded.contains(shop)
+        assert r.s.nodes.len() == 4 && r.s.open == .Some(deep)
+        assert r.w.rect_of(where0) is .None
+        // Without a search, the menu has no such line.
+        r.tell(.RowMenu(2), mut db)
+        for d in r.s.row_deeds() { assert d.label != "Show in folder" }
+    }
+}
