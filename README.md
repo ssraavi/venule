@@ -18,14 +18,19 @@ works offline, needs no account and keeps your requests on your computer.
 ## What it does
 
 - **Requests:** query, headers and JSON, text, form, multipart, file and
-  GraphQL bodies, with a timeout, redirects and certificate checks per request
+  GraphQL bodies, with a timeout, redirects and certificate checks per
+  request, and any method you type
 - **Other protocols:** WebSocket, live event streams, and gRPC with the
   schema from the server's reflection
 - **Tabs** that are still there after a restart, and a command palette
-- **Folders:** nested, with a sign-in and variables for everything inside
-- **Variables:** `{{name}}` from the workspace, folders or an environment.
-  The nearest one wins: environment, then inner to outer folders, then
-  workspace.
+- **Folders:** nested, with a sign-in and variables for everything inside.
+  Drag requests and folders to put them in order, or duplicate them.
+- **Search** in names, addresses, headers, bodies and scripts, or for a tag
+  with `#name`
+- **Variables:** `{{name}}` from an environment, folders, the workspace or
+  the globals of every workspace. The nearest one wins: environment, then
+  inner to outer folders, then workspace, then globals.
+- **Environments** in groups, for every collection or for only one
 - **Sign-ins:** bearer, basic, API key, AWS Signature V4 and OAuth 2.0 with
   client credentials, a password, a refresh token or the browser (PKCE)
 - **Scripts** in JavaScript before a request and after its reply, with the
@@ -36,8 +41,8 @@ works offline, needs no account and keeps your requests on your computer.
 - **Mock servers** on your computer, from a folder or from scratch
 - **Workspace settings:** a proxy, a client certificate, headers for every
   request and cookies
-- **History:** the last 500 requests of each workspace, with their replies.
-  Pick two to see what changed.
+- **History:** the last 500 requests of each workspace, or as many as you
+  choose, with their replies. Search it, or pick two to see what changed.
 - **Import:** Postman, OpenAPI 3 and Swagger 2, HAR, Insomnia, Bruno, `.http`
   files, curl commands and Restman's database
 - **Export:** Postman v2.1, OpenAPI, HAR and curl, without secrets
@@ -138,7 +143,7 @@ xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
 | `codegen`, `tools` | Code in nine languages, and the text tools |
 | `store*`, `vault`, `backup` | The database, the keychain, sync and backup |
 | `code` | The text editor |
-| `app`, `update`, `more`, `tabs`, `tasks`, `engine` | What the window does |
+| `app`, `update`, `more`, `organize`, `tabs`, `tasks`, `engine` | What the window does |
 | `view*`, `style`, `pick` | What it shows |
 | `cli`, `main` | The command line, and the start |
 

@@ -163,8 +163,12 @@ priv fn run_wishes(
                 })
             }
         }
-        for e in s.environments {
-            if e.name == w.environment { s.environment = .Some(e.id) }
+        for at in s.environments_for(.Some(id)) {
+            let e = s.environments[at].clone()
+            let full = environment_name(e)
+            if e.name == w.environment || full == w.environment {
+                s.environment = .Some(e.id)
+            }
         }
         if s.environment is .None {
             let why = "No environment is named ${w.environment}"

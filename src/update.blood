@@ -17,7 +17,9 @@ pub fn App.reload(mut s: App, mut db: venule.Store)
     s.workspace_vars = vars
     s.environment = on
     s.environments = db.environments(s.workspace)?
-    s.visits = db.visits(s.workspace)?
+    s.globals = db.globals()?
+    s.kept = db.kept
+    s.set_visits(db.visits(s.workspace)?)
     s.transport = db.transport(s.workspace)?
     s.mocks = db.extras(s.workspace, "mock")?
     s.plugins = db.extras(s.workspace, "plugin")?
@@ -32,6 +34,9 @@ fn App.relist(mut s: App, mut db: venule.Store)
 {
     s.folders = db.folders(s.workspace)?
     s.requests = db.requests(s.workspace)?
+    // Rows have new places now.
+    s.drag = .None
+    s.look_inside(mut db)?
     s.arrange()
 }
 
@@ -93,6 +98,7 @@ fn App.store(mut s: App, mut db: venule.Store)
                 row.name = name.clone()
                 row.method = r.method.clone()
                 row.url = r.url.clone()
+                row.tags = r.tags.clone()
             }
         }
         .Folder(id) => if s.folder_at(id) is .Some(at) {
@@ -100,7 +106,10 @@ fn App.store(mut s: App, mut db: venule.Store)
         }
         .Environment(id) => if s.environment_at(id) is .Some(at) {
             db.save_environment(s.environments[at])?
+            let e = s.environments[at].clone()
+            db.place_environment(id, e.folder, e.team)?
         }
+        .Globals => db.save_globals(s.globals)?
         .Workspace => {
             db.save_workspace_vars(s.workspace, s.workspace_vars)?
             db.save_transport(s.workspace, s.transport)?
@@ -158,6 +167,7 @@ fn App.show(mut s: App, r: venule.Request) {
     s.variables = venule.Code.of(r.body.variables, "json", true)
     s.timeout = "${r.options.timeout_s}"
     s.request = r.clone()
+    s.typing = false
     s.pre = venule.Code.of(r.pre, "js", true)
     s.post = venule.Code.of(r.post, "js", true)
     s.color_body()
@@ -248,7 +258,7 @@ pub fn App.arrived(
     }
     let at = std.sys.Clock.wall().ns / 1_000_000_000
     if !o.skipped { db.add_visit(s.workspace, s.sent, shown, at)? }
-    s.visits = db.visits(s.workspace)?
+    s.set_visits(db.visits(s.workspace)?)
 }
 
 priv fn App.handle(
@@ -265,26 +275,24 @@ priv fn App.handle(
         .Page(p) => s.go(p, mut db)?
         .Menu(m) => s.menu = if menu == m { .None } else { m }
         .Pick(i) => s.pick(menu, i, mut cmds, mut db)?
-        .Search(t) => { s.search = move t; s.side_top = 0.0; s.arrange() }
+        .Search(t) => {
+            s.search = move t
+            s.side_top = 0.0
+            s.look_inside(mut db)?
+            s.arrange()
+        }
         .SideWheel(dy) => s.side_top = std.num.max(s.side_top + dy, 0.0)
         .Fold(id) => {
             if !s.folded.remove(id) { let _ = s.folded.insert(id) }
             s.arrange()
         }
-        .Open(id) => {
-            s.go(.Request, mut db)?
-            s.palette = .None
-            if s.tab_with(id) is .Some(i) { s.use_tab(i); return }
-            s.fresh_tab()
-            let r = db.request(id)?
-            for row in s.requests {
-                if row.id != id { continue }
-                s.name = row.name.clone()
-                s.folder = .Some(row.folder)
-            }
-            s.open = .Some(id)
-            s.show(r)
-            s.stash()
+        .Open(id) => s.open_request(id, mut db)?
+        .DragRow { row, kind, y, dy } => s.drag_row(row, kind, y, dy, mut db)?
+        .Duplicate => s.duplicate(mut db)?
+        .ListMethods => {
+            s.request.method = "GET"
+            s.typing = false
+            s.touched(mut cmds)
         }
         .Visit(id) => {
             s.go(.Request, mut db)?
@@ -299,7 +307,7 @@ priv fn App.handle(
         .ClearHistory => {
             if !s.sure { s.sure = true; return }
             db.clear_history(s.workspace)?
-            s.visits = []
+            s.set_visits([])
             s.sure = false
         }
         .NewRequest => {
@@ -402,6 +410,24 @@ priv fn App.handle(
     }
 }
 
+fn App.open_request(mut s: App, id: i64, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.go(.Request, mut db)?
+    s.palette = .None
+    if s.tab_with(id) is .Some(i) { s.use_tab(i); return }
+    s.fresh_tab()
+    let r = db.request(id)?
+    for row in s.requests {
+        if row.id != id { continue }
+        s.name = row.name.clone()
+        s.folder = .Some(row.folder)
+    }
+    s.open = .Some(id)
+    s.show(r)
+    s.stash()
+}
+
 /// Goes to another workspace.
 fn App.enter(mut s: App, id: i64, mut db: venule.Store)
     needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
@@ -433,12 +459,17 @@ fn App.pick(
         }
         .Environment => {
             // The first choice is to use none.
-            s.environment = if i == 0 { .None }
-                else { .Some(s.environments[i - 1].id) }
+            let all = s.environments_for(s.place())
+            s.environment = if i == 0 || i > all.len() { .None }
+                else { .Some(s.environments[all[i - 1]].id) }
             db.use_environment(s.workspace, s.environment)?
         }
         .Method => {
-            s.request.method = CHOICES[i].clone()
+            // After the last one comes a method to type.
+            s.request.method =
+                if i < CHOICES.len() { CHOICES[i].clone() } else { "" }
+            s.typing = i >= CHOICES.len()
+            if s.typing { cmds.focus(method_id()) }
             s.color_body()
             s.touched(mut cmds)
         }
@@ -461,6 +492,11 @@ fn App.pick(
             s.touched(mut cmds)
         }
         .More => s.go(MORE_PAGES[i], mut db)?
+        .UsedFor => s.use_for(i, mut db)?
+        .Keep => if i < venule.KEEP.len() {
+            db.keep_history(venule.KEEP[i])?
+            s.kept = venule.KEEP[i]
+        }
         .Rpc => { s.use_method(i); s.touched(mut cmds) }
         .Export => {
             s.export_how = i
@@ -574,6 +610,7 @@ fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {
             .Environment(id) => if s.environment_at(id) is .Some(k) {
                 change_row(mut s.environments[k].vars, at, move edit)
             }
+            .Globals => change_row(mut s.globals, at, move edit)
             _ => change_row(mut s.workspace_vars, at, move edit)
         }
     }
@@ -635,6 +672,7 @@ fn App.delete(mut s: App, mut db: venule.Store)
         .Folder(id) => {
             let inside = s.below(id)
             db.remove_folder(id, inside)?
+            s.environments = db.environments(s.workspace)?
             for t in mut s.tabs {
                 if t.folder is .Some(f) && inside.contains(f) {
                     t.open = .None

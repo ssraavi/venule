@@ -115,6 +115,7 @@ priv fn title_line(s: App, mut v: ui.View<Msg>) {
         name_field(mut v, s.name, "Untitled request")
         small(mut v, "save", if s.open is .None { "Save" }
             else if s.dirty { "Saving" } else { "Saved" }, .Save)
+        small(mut v, "copy", "Duplicate", .Duplicate)
         if s.open is .Some(_) { delete_button(s, mut v) }
     }
 }
@@ -137,8 +138,15 @@ fn delete_button(s: App, mut v: ui.View<Msg>) {
 priv fn address(s: App, mut v: ui.View<Msg>) {
     let whole = line_box(mut v, HEAD_H - 44.0, BACK)
     v.row("address", whole) { mut v =>
-        let at = venule.index_in(CHOICES, s.request.method)
-        choice(mut v, "method", 112.0, CHOICES, .Some(at), s, .Method)
+        if !s.typing && known_method(s.request.method) {
+            let at = venule.index_in(CHOICES, s.request.method)
+            let labels = CHOICE_LABELS
+            choice(mut v, "method", 112.0, labels, .Some(at), s, .Method)
+        } else {
+            let own = s.request.method.clone()
+            entry(mut v, "typed", "PURGE", .Fixed(84.0), own, .Method)
+            tab(mut v, "list", "x", false, .ListMethods)
+        }
         let st = field_style(mut v, s.request.url.is_empty(), ui.FACE_MONO)
         let hint = "api.example.com/users, or paste a curl command"
         v.field("url", hint, s.request.url, ui.FieldSpec { style: st }, {
@@ -407,6 +415,11 @@ priv fn options(s: App, mut v: ui.View<Msg>) {
                 move t => Msg.Timeout(move t)
             })
             say(mut v, "unit", "seconds. 0 waits for ever.", SOFT)
+        }
+        v.row("tags", line) { mut v =>
+            say(mut v, "label", "Tags", SOFT)
+            let hint = "slow, admin. Search for #slow to find it."
+            entry(mut v, "field", hint, .Fill, s.request.tags, .Tags)
         }
     }
 }

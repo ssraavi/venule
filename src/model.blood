@@ -100,6 +100,8 @@ pub struct Request {
     /// JavaScript to run before the request is sent, and after the reply.
     pre: str = ""
     post: str = ""
+    /// Words to find it by, with commas between them.
+    tags: str = ""
 }
 
 /// How a workspace reaches the network.

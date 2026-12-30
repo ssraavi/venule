@@ -121,6 +121,9 @@ pub fn Request.call(r: Request, auth: Auth, now: std.time.Timestamp) -> Call
 {
     let url = full_address(r.url)
     if url.is_empty() { fail Refused { why: "Type an address first" } }
+    if !method_ok(r.method) {
+        fail Refused { why: "Type a method, such as GET or PURGE" }
+    }
     let rows = r.query.clone()
     if auth.kind is .ApiKey && auth.in_query {
         rows.push(Kv.of(auth.name, auth.secret))
@@ -141,6 +144,19 @@ pub fn Request.call(r: Request, auth: Auth, now: std.time.Timestamp) -> Call
     }
     c.sign(auth, now)?
     c
+}
+
+/// Whether a method has only the characters that HTTP allows in one.
+pub fn method_ok(method: str) -> bool {
+    for i in 0..method.len() {
+        let b = method.byte(i)
+        let letter = b >= 65 && b <= 90 || b >= 97 && b <= 122
+        let digit = b >= 48 && b <= 57
+        if !letter && !digit && !"!#$%&'*+-.^_`|~".contains(method[i..i + 1]) {
+            return false
+        }
+    }
+    !method.is_empty()
 }
 
 priv fn one_line(text: str) -> str {

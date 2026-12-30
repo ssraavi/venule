@@ -17,6 +17,8 @@ pub struct Imported {
     folders: Vec<Folder> = []
     environments: Vec<(str, Vec<Kv>)> = []
     notes: Vec<str> = []
+    /// The folders stay in this order, not in that of their names.
+    ordered: bool = false
 }
 
 pub fn Imported.count(got: Imported) -> u64 {

@@ -28,7 +28,11 @@ fn folder_page(s: App, mut v: ui.View<Msg>, _w: f32, h: f32) {
     }
     rule(mut v, "edge1")
     let upper = std.num.min(250.0, h * 0.45)
-    heading(mut v, "h1", "Sign-in for everything in this folder")
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        heading(mut v, "h1", "Sign-in for everything in this folder")
+        v.space()
+        small(mut v, "copy", "Duplicate", .Duplicate)
+    }
     v.col("sign", ui.Box { h: .Fixed(upper) }) { mut v => sign_in(s, mut v) }
     rule(mut v, "edge2")
     heading(mut v, "h2", "Variables for everything in this folder")
@@ -46,14 +50,17 @@ fn vars_page(s: App, mut v: ui.View<Msg>, h: f32) {
             hint = "Environment"
             text = "Variables while this environment is in use"
         }
+        .Globals => text = "Variables for every workspace"
         _ => for each in s.workspaces {
             if each.id == s.workspace { name = each.name.clone() }
         }
     }
     v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
-        name_field(mut v, name, hint)
+        if s.page is .Globals { page_title(mut v, "Global variables") }
+        else { name_field(mut v, name, hint) }
+        if s.page is .Environment(_) { used_for(s, mut v) }
         reveal_button(s, mut v)
-        delete_button(s, mut v)
+        if !(s.page is .Globals) { delete_button(s, mut v) }
     }
     rule(mut v, "edge")
     heading(mut v, "h", text)
@@ -72,6 +79,43 @@ fn vars_page(s: App, mut v: ui.View<Msg>, h: f32) {
     rule(mut v, "edge2")
     heading(mut v, "h2", "Network and files")
     network(s, mut v)
+}
+
+/// The group an environment is in, and the collection it is for.
+priv fn used_for(s: App, mut v: ui.View<Msg>) {
+    let .Environment(id) = s.page else { return }
+    let .Some(at) = s.environment_at(id) else { return }
+    let e = s.environments[at].clone()
+    entry(mut v, "team", "Group", .Fixed(120.0), e.team, .Team)
+    let names: Vec<str> = []
+    let on: u64 = 0
+    for (own, name) in s.collections() {
+        if e.folder == .Some(own) { on = names.len() }
+        names.push(name.clone())
+    }
+    choice(mut v, "for", 190.0, names, .Some(on), s, .UsedFor)
+    small(mut v, "copy", "Duplicate", .Duplicate)
+}
+
+/// What holds for the whole app.
+fn settings_page(s: App, mut v: ui.View<Msg>) {
+    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+        page_title(mut v, "App settings")
+    }
+    rule(mut v, "edge")
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
+    v.col("page", ui.Box { h: .Fill, gap: 8.0, style: pad }) { mut v =>
+        let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
+        v.row("history", line) { mut v =>
+            let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+            v.text_box("label", "History keeps", .Fixed(120.0), .Hug, st)
+            let at = venule.index_in(venule.KEEP, s.kept)
+            let labels = venule.KEEP_LABELS
+            choice(mut v, "keep", 170.0, labels, .Some(at), s, .Keep)
+            let how = "in each workspace. Sending removes what is over that."
+            say(mut v, "how", how, QUIET)
+        }
+    }
 }
 
 fn import_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {

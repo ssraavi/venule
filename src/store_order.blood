@@ -1,0 +1,134 @@
+/// Where things are in the list, what is found inside them, and variables
+/// for every workspace.
+namespace venule
+
+priv const GLOBALS: str = "globals"
+
+/// The place after the last of its kind, or none if nobody has put them in
+/// an order of their own.
+fn Store.next_place(mut s: Store, sql: str, id: i64) -> i64
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let last = int_at(s.db.query_params(sql, [num(id)])?, 0, 0)
+    if last > 0 { last + 1 } else { 0 }
+}
+
+/// Puts a request in a folder, with everything there in the order of `ids`.
+pub fn Store.place_request(
+    mut s: Store, id: i64, folder: i64, ids: Vec<i64>,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.begin()?
+    let done: Result<(), bsqlite.Error> = try {
+        let sql = "UPDATE requests SET folder_id = ? WHERE id = ?"
+        s.run(sql, [num(folder), num(id)])?
+        s.number("requests", ids)?
+    }
+    s.finish(done)?
+}
+
+/// Puts a folder in another one, or at the top, in the order of `ids`.
+pub fn Store.place_folder(
+    mut s: Store, id: i64, parent: Option<i64>, ids: Vec<i64>,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.begin()?
+    let done: Result<(), bsqlite.Error> = try {
+        let sql = "UPDATE folders SET parent_id = ? WHERE id = ?"
+        s.run(sql, [maybe(parent), num(id)])?
+        s.number("folders", ids)?
+    }
+    s.finish(done)?
+}
+
+fn Store.number(mut s: Store, table: str, ids: Vec<i64>)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    for i in 0..ids.len() {
+        let sql = "UPDATE $table SET place = ? WHERE id = ?"
+        s.run(sql, [num(i.to_i64() + 1), num(ids[i])])?
+    }
+}
+
+/// Says which collection an environment is for, or none for all of them,
+/// and the group it is listed in.
+pub fn Store.place_environment(
+    mut s: Store, id: i64, folder: Option<i64>, team: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = "UPDATE environments SET folder_id = ?, team = ? WHERE id = ?"
+    s.run(sql, [maybe(folder), txt(team.trim()), num(id)])?
+}
+
+/// Everything in a request that a person typed and could look for.
+pub fn Request.words(r: Request) -> str {
+    let out = "${r.url}\n${r.body.text}\n${r.body.path}\n"
+    out.push("${r.body.variables}\n${r.pre}\n${r.post}\n${r.tags}")
+    for list in [r.headers.clone(), r.query.clone(), r.body.fields.clone()] {
+        for kv in list { out.push("\n${kv.key}\n${kv.value}") }
+    }
+    out
+}
+
+/// The requests with `words` somewhere inside them.
+pub fn Store.search(mut s: Store, workspace: i64, words: str) -> Set<i64>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let found = Set.new<i64>()
+    let wanted = lowercase(words.trim())
+    if wanted.is_empty() { return found }
+    let quoted = json_text(wanted)
+    // The database narrows it down. Names of fields in the JSON also fit
+    // there, so what is left is looked at again.
+    let sql = "SELECT r.id, r.data FROM requests r "
+    sql.push("JOIN folders f ON f.id = r.folder_id WHERE f.workspace_id = ? ")
+    sql.push("AND instr(lower(r.data), ?) > 0")
+    let inner = quoted[1..quoted.len() - 1].clone()
+    let rows = s.db.query_params(sql, [num(workspace), txt(inner)])?
+    for i in 0..rows.len() {
+        let read: Option<Request> =
+            try std.json.decode<Request>(text_at(rows, i, 1))
+        let .Some(r) = read else { continue }
+        if lowercase(r.words()).contains(wanted) {
+            let _ = found.insert(int_at(rows, i, 0))
+        }
+    }
+    found
+}
+
+// Variables for every workspace.
+
+pub fn Store.globals(mut s: Store) -> Vec<Kv>
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let vars = rows_from(s.setting(GLOBALS)?)
+    let secret = false
+    for kv in vars { if kv.secret { secret = true } }
+    if secret {
+        let auth = Auth {}
+        unseal(s.take(GLOBALS), mut auth, mut vars)
+    }
+    vars
+}
+
+pub fn Store.save_globals(mut s: Store, vars: Vec<Kv>)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let auth = Auth {}
+    let plain = vars.clone()
+    let _ = s.put(GLOBALS, seal(mut auth, mut plain), true)
+    s.set_setting(GLOBALS, std.json.encode(plain))?
+}
+
+// How much history to keep.
+
+/// How many requests each workspace keeps. 0 keeps all of them.
+pub const KEEP: [i64; 5] = [100, 500, 2000, 10_000, 0]
+pub const KEEP_LABELS: [str; 5] = [
+    "100 requests", "500 requests", "2,000 requests", "10,000 requests"
+    "Everything",
+]
+
+pub fn Store.keep_history(mut s: Store, n: i64)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    s.set_setting("history", "$n")?
+    s.kept = n
+}

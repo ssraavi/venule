@@ -3,7 +3,7 @@
 namespace venule
 
 /// Each entry moves the schema up by one version. Only ever add to the end.
-priv const MIGRATIONS: [str; 2] = [
+priv const MIGRATIONS: [str; 3] = [
     """
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE workspaces (
@@ -55,6 +55,14 @@ priv const MIGRATIONS: [str; 2] = [
         kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL
     );
     CREATE INDEX extras_workspace ON extras(workspace_id, kind);
+    """
+    """
+    ALTER TABLE folders ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE requests ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE requests ADD COLUMN tags TEXT NOT NULL DEFAULT '';
+    ALTER TABLE environments ADD COLUMN folder_id INTEGER
+        REFERENCES folders(id) ON DELETE CASCADE;
+    ALTER TABLE environments ADD COLUMN team TEXT NOT NULL DEFAULT '';
     """,
 ]
 
@@ -71,6 +79,8 @@ pub linear struct Store {
     prefix: str = ""
     /// The keychain refused a secret, so it will be gone after a restart.
     refused: bool = false
+    /// How many requests the history of a workspace keeps, or 0 for all.
+    kept: i64 = HISTORY_KEPT
 }
 
 @derive(Eq)
@@ -83,11 +93,19 @@ pub struct FolderRow {
 
 @derive(Eq)
 pub struct RequestRow {
-    id: i64, folder: i64, name: str, method: str, url: str
+    id: i64, folder: i64, name: str, method: str, url: str, tags: str = ""
 }
 
 @derive(Eq)
-pub struct Environment { id: i64, name: str, vars: Vec<Kv> }
+pub struct Environment {
+    id: i64
+    name: str
+    vars: Vec<Kv>
+    /// The only collection it is for, if there is one.
+    folder: Option<i64> = .None
+    /// The group it is listed in.
+    team: str = ""
+}
 
 @derive(Eq)
 pub struct Visit {
@@ -147,19 +165,21 @@ priv fn Store.prepare(mut s: Store)
         let _ = s.db.exec(sql)?
     }
     s.prefix = s.setting("keychain")?
+    let kept: Option<i64> = try std.num.parse_i64(s.setting("history")?)
+    s.kept = kept ?? HISTORY_KEPT
     if s.db.query("SELECT id FROM workspaces LIMIT 1")?.is_empty() {
         let _ = s.add_workspace("My workspace")?
     }
 }
 
-priv fn Store.begin(mut s: Store)
+fn Store.begin(mut s: Store)
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
     let _ = s.db.exec("BEGIN IMMEDIATE")?
 }
 
 /// Keeps what a transaction did, or undoes all of it if any part failed.
-priv fn Store.finish(mut s: Store, done: Result<(), bsqlite.Error>)
+fn Store.finish(mut s: Store, done: Result<(), bsqlite.Error>)
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
     if done is .Err(e) {
@@ -169,19 +189,19 @@ priv fn Store.finish(mut s: Store, done: Result<(), bsqlite.Error>)
     let _ = s.db.exec("COMMIT")?
 }
 
-priv fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
     let .Some(cell) = rows.cell(row, col) else { return 0 }
     cell.as_i64() ?? 0
 }
 
-priv fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
     let .Some(cell) = rows.cell(row, col) else { return "" }
     cell.as_str() ?? ""
 }
 
-priv fn num(n: i64) -> bsqlite.OwnedVal { .Int(n) }
-priv fn txt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
-priv fn maybe(id: Option<i64>) -> bsqlite.OwnedVal {
+fn num(n: i64) -> bsqlite.OwnedVal { .Int(n) }
+fn txt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+fn maybe(id: Option<i64>) -> bsqlite.OwnedVal {
     if id is .Some(n) { .Int(n) } else { .Null }
 }
 
@@ -289,7 +309,7 @@ priv fn Store.drop_all(mut s: Store, kind: str, sql: str, id: i64)
     for i in 0..rows.len() { s.drop_secrets("$kind/${int_at(rows, i, 0)}") }
 }
 
-priv fn rows_from(text: str) -> Vec<Kv> {
+fn rows_from(text: str) -> Vec<Kv> {
     let rows: Option<Vec<Kv>> = try std.json.decode<Vec<Kv>>(text)
     rows ?? []
 }
@@ -395,8 +415,9 @@ pub fn Store.use_environment(mut s: Store, workspace: i64, id: Option<i64>)
 pub fn Store.environments(mut s: Store, workspace: i64) -> Vec<Environment>
     needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
-    let sql = "SELECT id, name, vars, sealed FROM environments "
-    sql.push("WHERE workspace_id = ? ORDER BY name COLLATE NOCASE, id")
+    let sql = "SELECT id, name, vars, sealed, folder_id, team "
+    sql.push("FROM environments WHERE workspace_id = ? ")
+    sql.push("ORDER BY team COLLATE NOCASE, name COLLATE NOCASE, id")
     let rows = s.db.query_params(sql, [num(workspace)])?
     let out: Vec<Environment> = []
     for i in 0..rows.len() {
@@ -406,7 +427,11 @@ pub fn Store.environments(mut s: Store, workspace: i64) -> Vec<Environment>
             let auth = Auth {}
             unseal(s.take("environment/$id"), mut auth, mut vars)
         }
-        out.push(Environment { id, name: text_at(rows, i, 1), vars })
+        let own = int_at(rows, i, 4)
+        out.push(Environment {
+            id, name: text_at(rows, i, 1), vars, team: text_at(rows, i, 5)
+            folder: if own == 0 { .None } else { .Some(own) }
+        })
     }
     out
 }
@@ -452,7 +477,7 @@ pub fn Store.folders(mut s: Store, workspace: i64) -> Vec<FolderRow>
     needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
     let sql = "SELECT id, parent_id, name, auth, vars, sealed FROM folders "
-    sql.push("WHERE workspace_id = ? ORDER BY name COLLATE NOCASE, id")
+    sql.push("WHERE workspace_id = ? ORDER BY place, name COLLATE NOCASE, id")
     let rows = s.db.query_params(sql, [num(workspace)])?
     let out: Vec<FolderRow> = []
     for i in 0..rows.len() {
@@ -474,9 +499,13 @@ pub fn Store.folders(mut s: Store, workspace: i64) -> Vec<FolderRow>
 pub fn Store.add_folder(
     mut s: Store, workspace: i64, parent: Option<i64>, name: str,
 ) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let sql = "INSERT INTO folders(workspace_id, parent_id, name) "
-    sql.push("VALUES (?, ?, ?)")
-    s.insert(sql, [num(workspace), maybe(parent), txt(name)])?
+    let last = "SELECT max(place) FROM folders WHERE "
+    last.push(if parent is .None { "parent_id IS NULL AND workspace_id = ?" }
+        else { "parent_id = ?" })
+    let place = s.next_place(last, parent ?? workspace)?
+    let sql = "INSERT INTO folders(workspace_id, parent_id, name, place) "
+    sql.push("VALUES (?, ?, ?, ?)")
+    s.insert(sql, [num(workspace), maybe(parent), txt(name), num(place)])?
 }
 
 pub fn Store.save_folder(mut s: Store, f: FolderRow)
@@ -499,8 +528,11 @@ pub fn Store.remove_folder(mut s: Store, id: i64, inside: Vec<i64>)
     needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
     let sql = "SELECT id FROM requests WHERE sealed = 1 AND folder_id = ?"
+    let own = "SELECT id FROM environments WHERE folder_id = ?"
     for folder in inside {
         s.drop_all("request", sql, folder)?
+        let rows = s.db.query_params(own, [num(folder)])?
+        for i in 0..rows.len() { s.remove_environment(int_at(rows, i, 0))? }
         s.drop_secrets("folder/$folder")
     }
     s.run("DELETE FROM folders WHERE id = ?", [num(id)])?
@@ -509,16 +541,16 @@ pub fn Store.remove_folder(mut s: Store, id: i64, inside: Vec<i64>)
 pub fn Store.requests(mut s: Store, workspace: i64) -> Vec<RequestRow>
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let sql = "SELECT r.id, r.folder_id, r.name, r.method, r.url "
+    let sql = "SELECT r.id, r.folder_id, r.name, r.method, r.url, r.tags "
     sql.push("FROM requests r JOIN folders f ON f.id = r.folder_id ")
-    sql.push("WHERE f.workspace_id = ? ORDER BY r.id")
+    sql.push("WHERE f.workspace_id = ? ORDER BY r.place, r.id")
     let rows = s.db.query_params(sql, [num(workspace)])?
     let out: Vec<RequestRow> = []
     for i in 0..rows.len() {
         out.push(RequestRow {
             id: int_at(rows, i, 0), folder: int_at(rows, i, 1)
             name: text_at(rows, i, 2), method: text_at(rows, i, 3)
-            url: text_at(rows, i, 4)
+            url: text_at(rows, i, 4), tags: text_at(rows, i, 5)
         })
     }
     out
@@ -542,9 +574,11 @@ pub fn Store.request(mut s: Store, id: i64) -> Request
 pub fn Store.add_request(mut s: Store, folder: i64, name: str, r: Request)
     -> i64 needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
-    let sql = "INSERT INTO requests(folder_id, name, method, url, data) "
-    sql.push("VALUES (?, '', '', '', '{}')")
-    let id = s.insert(sql, [num(folder)])?
+    let last = "SELECT max(place) FROM requests WHERE folder_id = ?"
+    let place = s.next_place(last, folder)?
+    let sql = "INSERT INTO requests(folder_id, name, method, url, data, "
+    sql.push("place) VALUES (?, '', '', '', '{}', ?)")
+    let id = s.insert(sql, [num(folder), num(place)])?
     s.write_request(id, name, r, false)?
     id
 }
@@ -563,10 +597,10 @@ priv fn Store.write_request(
     let bag = seal(mut plain.auth, mut none)
     let sealed = s.put("request/$id", bag, had)
     let sql = "UPDATE requests SET name = ?, method = ?, url = ?, "
-    sql.push("data = ?, sealed = ? WHERE id = ?")
+    sql.push("data = ?, sealed = ?, tags = ? WHERE id = ?")
     s.run(sql, [
         txt(name), txt(r.method), txt(r.url), txt(std.json.encode(plain))
-        bsqlite.OwnedVal.bool(sealed), num(id)
+        bsqlite.OwnedVal.bool(sealed), txt(r.tags), num(id)
     ])?
 }
 
@@ -581,18 +615,28 @@ pub fn Store.remove_request(mut s: Store, id: i64)
 pub fn Store.import(mut s: Store, workspace: i64, got: Imported)
     needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
-    s.begin()?
-    let done: Result<(), bsqlite.Error> = try s.import_in(workspace, got)
-    s.finish(done)?
+    let _ = s.import_under(workspace, .None, got)?
 }
 
-priv fn Store.import_in(mut s: Store, workspace: i64, got: Imported)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
-{
+/// The same, with its top folders inside `top`. Gives the new folders.
+pub fn Store.import_under(
+    mut s: Store, workspace: i64, top: Option<i64>, got: Imported,
+) -> Vec<i64> needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
+    s.begin()?
     let ids: Vec<i64> = []
+    let done: Result<(), bsqlite.Error> =
+        try s.import_in(workspace, top, got, mut ids)
+    s.finish(done)?
+    ids
+}
+
+priv fn Store.import_in(
+    mut s: Store, workspace: i64, top: Option<i64>, got: Imported,
+    mut ids: Vec<i64>,
+) needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
     for f in got.folders {
         let parent: Option<i64> =
-            if f.parent is .Some(at) { .Some(ids[at]) } else { .None }
+            if f.parent is .Some(at) { .Some(ids[at]) } else { top }
         let id = s.add_folder(workspace, parent, f.name)?
         ids.push(id)
         s.save_folder(FolderRow {
@@ -603,6 +647,7 @@ priv fn Store.import_in(mut s: Store, workspace: i64, got: Imported)
             let _ = s.add_request(id, item.name, item.request)?
         }
     }
+    if got.ordered { s.number("folders", ids)? }
     for (name, vars) in got.environments {
         let _ = s.add_environment(workspace, name, vars)?
     }
@@ -631,8 +676,8 @@ pub fn Store.add_visit(
     let old = "DELETE FROM history WHERE workspace_id = ? AND id <= "
     old.push("(SELECT id FROM history WHERE workspace_id = ? ")
     old.push("ORDER BY id DESC LIMIT 1 OFFSET ?)")
-    if id > HISTORY_KEPT {
-        s.run(old, [num(workspace), num(workspace), num(HISTORY_KEPT)])?
+    if s.kept > 0 && id > s.kept {
+        s.run(old, [num(workspace), num(workspace), num(s.kept)])?
     }
 }
 

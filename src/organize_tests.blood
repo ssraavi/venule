@@ -1,0 +1,316 @@
+/// Dragging, copies, tags, searching, environments and globals.
+namespace venule.app
+
+/// The names in the list, with folders in capitals and inner ones indented.
+priv fn listed(s: App) -> str {
+    let out: Vec<str> = []
+    for n in s.nodes {
+        let gap = if n.depth == 0 { "" } else if n.depth == 1 { "." }
+            else { ".." }
+        out.push(if n.folder { "$gap[${s.folders[n.at].name}]" }
+            else { "$gap${s.requests[n.at].name}" })
+    }
+    std.text.join(out, " ")
+}
+
+/// Drags row `from_` down by `rows` rows.
+priv fn Rig.drag(mut r: Rig, from_: u64, rows: f32, mut db: venule.Store)
+    needs {
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
+        std.sys.Random
+    }
+{
+    let y = BAR_H + 1.0 + TABS_H + 40.0 + (from_.to_f32() + 0.5) * ROW_H
+    r.does(.Move { x: 150.0, y }, mut db)
+    r.does(.Down { x: 150.0, y }, mut db)
+    r.does(.Move { x: 150.0, y: y + rows * ROW_H * 0.5 }, mut db)
+    r.does(.Move { x: 150.0, y: y + rows * ROW_H }, mut db)
+    r.does(.Up { x: 150.0, y: y + rows * ROW_H }, mut db)
+}
+
+priv fn add(mut r: Rig, folder: i64, name: str, mut db: venule.Store) -> i64
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let id = db.add_request(folder, name, venule.Request {
+        url: "$name.test"
+    })?
+    r.s.relist(mut db)?
+    id
+}
+
+test "rows are dragged to another place, and stay there" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let ws = r.s.workspace
+        let a = db.add_folder(ws, .None, "A")?
+        let b = db.add_folder(ws, .None, "B")?
+        let one = add(mut r, a, "one", mut db)?
+        let _ = add(mut r, a, "two", mut db)?
+        let _ = add(mut r, b, "three", mut db)?
+        r.frame()
+        assert listed(r.s) == "[A] .one .two [B] .three"
+
+        // A press that goes nowhere is a click.
+        r.drag(1, 0.0, mut db)
+        assert r.s.open == .Some(one) && r.s.drag is .None
+        r.drag(0, 0.0, mut db)
+        assert r.s.page == .Folder(a)
+
+        r.drag(1, 1.4, mut db)
+        assert listed(r.s) == "[A] .two .one [B] .three"
+        // Into another folder. The open tab goes on in the new place.
+        r.drag(2, 1.0, mut db)
+        assert listed(r.s) == "[A] .two [B] .three .one"
+        r.tell(.Open(one), mut db)
+        assert r.s.folder == .Some(b)
+        // A folder before another, then inside it, then out of it again.
+        r.drag(2, -2.4, mut db)
+        assert listed(r.s) == "[B] .three .one [A] .two"
+        r.drag(3, -3.0, mut db)
+        assert listed(r.s) == "[B] .[A] ..two .three .one"
+        // A folder can't go into itself, and nothing goes above the list.
+        r.drag(0, 1.0, mut db)
+        r.drag(0, -3.0, mut db)
+        assert listed(r.s) == "[B] .[A] ..two .three .one"
+        r.drag(1, 9.0, mut db)
+        assert listed(r.s) == "[B] .three .one [A] .two"
+
+        // It is all the same after a restart, and new things go last.
+        r.tell(.NewFolder(.None), mut db)
+        let again = App.start(mut db, dir.path())?
+        assert listed(again) == "[B] .three .one [A] .two [New collection]"
+        r.tell(.Search("one"), mut db)
+        assert !r.s.can_drag()
+    }
+}
+
+test "copies come right after, with what is inside" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let ws = r.s.workspace
+        let a = db.add_folder(ws, .None, "A")?
+        let _ = db.add_folder(ws, .None, "B")?
+        let one = add(mut r, a, "one", mut db)?
+        let _ = add(mut r, a, "two", mut db)?
+        r.tell(.Open(one), mut db)
+        r.s.request.auth = venule.Auth { kind: .Bearer, secret: "s3cr3t" }
+        r.tell(.Name("uno"), mut db)
+        r.tell(.Duplicate, mut db)
+        assert listed(r.s) == "[A] .uno .uno copy .two [B]"
+        assert r.s.name == "uno copy" && r.s.open != .Some(one)
+        assert r.s.request.auth.secret == "s3cr3t"
+
+        let e = db.add_environment(ws, "Dev", [venule.Kv.of("k", "v")])?
+        db.place_environment(e, .Some(a), "")?
+        r.s.environments = db.environments(ws)?
+        r.tell(.Page(.Folder(a)), mut db)
+        r.tell(.Duplicate, mut db)
+        let want = "[A] .uno .uno copy .two "
+        want.push("[A copy] .uno .uno copy .two [B]")
+        assert listed(r.s) == want
+        assert r.s.environments.len() == 2
+        let .Folder(copy) = r.s.page else { assert false; return }
+        assert r.s.environments[1].folder == .Some(copy)
+        // What is only for a collection goes with it.
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.environments.len() == 1 && r.s.trouble == ""
+    }
+}
+
+test "searching looks inside requests and at tags" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let a = db.add_folder(r.s.workspace, .None, "A")?
+        let _ = db.add_request(a, "one", venule.Request {
+            body: venule.Body { kind: .Json, text: "{\"Käse\": \"a/b\"}" }
+        })?
+        let _ = db.add_request(a, "two", venule.Request {
+            headers: [venule.Kv.of("X-Way", "Back")], tags: "slow, Admin"
+        })?
+        r.s.relist(mut db)?
+        for (words, want) in [
+            ("\"Käse\": \"a/", "one"), ("x-way", "two"), ("back", "two")
+            ("admin", "two"), ("#adm", "two"), ("#back", ""), ("headers", "")
+            ("nowhere", "")
+        ] {
+            r.tell(.Search(words.clone()), mut db)
+            assert listed(r.s) == want
+        }
+        r.tell(.Search(""), mut db)
+        r.tell(.Open(r.s.requests[0].id), mut db)
+        r.tell(.Field { field: .Tags, text: "new" }, mut db)
+        r.tell(.Autosave, mut db)
+        r.tell(.Search("#new"), mut db)
+        assert listed(r.s) == "one"
+    }
+}
+
+test "environments can be for one collection, and globals for all" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let ws = r.s.workspace
+        let a = db.add_folder(ws, .None, "A")?
+        let inner = db.add_folder(ws, .Some(a), "In")?
+        let b = db.add_folder(ws, .None, "B")?
+        let one = add(mut r, inner, "one", mut db)?
+        let two = add(mut r, b, "two", mut db)?
+
+        r.tell(.Page(.Globals), mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Key("k") }, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Value("glob") }, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Secret }, mut db)
+        r.tell(.Autosave, mut db)
+        assert !db.setting("globals")?.contains("glob\"")
+        assert db.globals()?[0].value == "glob"
+
+        r.tell(.NewEnvironment, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Key("k") }, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Value("env") }, mut db)
+        r.tell(.Field { field: .Team, text: "Shop" }, mut db)
+        r.tell(.Menu(.UsedFor), mut db)
+        r.tell(.Pick(1), mut db)
+        assert db.environments(ws)?[0].folder == .Some(a)
+        assert db.environments(ws)?[0].team == "Shop"
+        r.tell(.Open(one), mut db)
+        r.tell(.Menu(.Environment), mut db)
+        r.tell(.Pick(1), mut db)
+        assert r.s.vars().lookup("k") == .Some("env")
+        // It doesn't count elsewhere, and is still on back here.
+        r.tell(.Open(two), mut db)
+        assert r.s.environments_for(r.s.place()).is_empty()
+        assert r.s.vars().lookup("k") == .Some("glob")
+        r.tell(.Open(one), mut db)
+        assert r.s.vars().lookup("k") == .Some("env")
+        r.tell(.Page(.Runner(b)), mut db)
+        assert r.s.environment_on() is .None
+
+        // A script's globals stay global.
+        r.tell(.Open(one), mut db)
+        r.s.pre = venule.Code.of(
+            "pm.globals.set('g', 1); pm.environment.set('e', 2)", "js", true,
+        )
+        r.tell(.Send, mut db)
+        let .Script(job) = r.s.next_step(mut db) else { assert false; return }
+        r.s.run.scripted(venule.run_job(job))
+        let .Call(_) = r.s.next_step(mut db) else { assert false; return }
+        r.s.replied(venule.Reply { status: 200 }, mut db)
+        assert r.s.next_step(mut db) is .Done
+        assert db.globals()?.len() == 2 && db.globals()?[1].key == "g"
+        assert db.environments(ws)?[0].vars.len() == 2
+
+        // Another workspace has the globals, and not the environment.
+        r.tell(.NewWorkspace, mut db)
+        assert r.s.vars().lookup("k") == .Some("glob")
+        assert r.s.environments.is_empty()
+
+        let file = std.path.join(dir.path(), "b")
+        db.back_up(file, "long enough")?
+        let other = venule.Store.open(std.path.join(dir.path(), "b.db"))?
+        defer venule.Store.close(move other)
+        assert other.restore(file, "long enough")? == 2
+        assert other.globals()?.len() == 2
+        let made = other.workspaces()?[1].id
+        let e = other.environments(made)?[0].clone()
+        assert e.team == "Shop" && e.folder == .Some(other.folders(made)?[0].id)
+    }
+}
+
+test "the history is searched, and keeps as much as it is told" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.db")
+        let db = venule.Store.open(path)?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let ws = r.s.workspace
+        for i in 0..103i64 {
+            db.add_visit(ws, venule.Request { url: "u$i.test" },
+                venule.Reply { status: if i == 7 { 404 } else { 200 } }, i)?
+        }
+        r.s.reload(mut db)?
+        r.tell(.Panel(.History), mut db)
+        r.tell(.Field { field: .Visits, text: "404" }, mut db)
+        assert r.s.sifted.len() == 1
+        assert r.s.visits[r.s.sifted[0]].url == "u7.test"
+        r.tell(.Field { field: .Visits, text: "zz" }, mut db)
+        assert r.s.sifted.is_empty()
+        r.tell(.Page(.Settings), mut db)
+        r.tell(.Menu(.Keep), mut db)
+        r.tell(.Pick(0), mut db)
+        // Nothing is gone until something is sent.
+        assert db.visits(ws)?.len() == 103
+        db.add_visit(ws, venule.Request {}, venule.Reply {}, 200)?
+        assert db.visits(ws)?.len() == 100
+        r.tell(.Menu(.Keep), mut db)
+        r.tell(.Pick(4), mut db)
+        for i in 0..3i64 {
+            db.add_visit(ws, venule.Request {}, venule.Reply {}, i)?
+        }
+        assert db.visits(ws)?.len() == 103
+        let again = venule.Store.open(path)?
+        defer venule.Store.close(move again)
+        assert again.kept == 0
+    }
+}
+
+test "a method can be typed" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.Url("a.test"), mut db)
+        r.tell(.Menu(.Method), mut db)
+        r.tell(.Pick(CHOICES.len()), mut db)
+        assert r.s.typing
+        let none: Option<venule.Call> = try r.s.make_call()
+        assert none is .None
+        r.click(340.0, 153.0, mut db)
+        r.does(.Commit { text: "GET" }, mut db)
+        r.does(.Commit { text: "X" }, mut db)
+        assert r.s.request.method == "GETX"
+        assert r.s.make_call()?.curl_config().contains("request = \"GETX\"")
+        r.s.request.method = "A B"
+        let none: Option<venule.Call> = try r.s.make_call()
+        assert none is .None
+        r.tell(.ListMethods, mut db)
+        assert r.s.request.method == "GET" && !r.s.typing
+    }
+}
