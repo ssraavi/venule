@@ -1,0 +1,580 @@
+/// The MCP tools that make, change, move and delete things: collections,
+/// requests, environments and variables, and imports and exports. None of
+/// them lets a secret go to a server it doesn't go to already.
+namespace venule.app
+
+/// More requests than this in one `create_requests` are refused.
+priv const MANY_MAX: u64 = 1000
+
+@derive(std.Json)
+priv struct AiFolderMade { id: i64, path: str }
+@derive(std.Json)
+priv struct AiMany { ids: Vec<i64>, collection: str, notes: Vec<str> }
+@derive(std.Json)
+priv struct AiDone { done: str }
+@derive(std.Json)
+priv struct AiImported {
+    collections: Vec<AiFolderMade>, requests: u64, environments: u64
+    notes: Vec<str>
+}
+
+/// The rows of a list of `{name, value, on}` objects.
+priv fn rows_in(v: std.json.Value, key: str) -> Vec<venule.Kv> {
+    let out: Vec<venule.Kv> = []
+    let .Some(list) = v.get_first_view(key) else { return out }
+    let i: u64 = 0
+    while list.at_view(i) is .Some(one) {
+        i += 1
+        let kv = venule.Kv.of(venule.json_str(one, "name").trim(), "")
+        if one.get_first_view("value") is .Some(value) {
+            kv.value = value.as_str() ?? value.encode()
+        }
+        if one.get_first_view("on") is .Some(on) {
+            kv.on = on.as_bool() ?? true
+        }
+        if one.get_first_view("file") is .Some(file) {
+            kv.file = file.as_bool() ?? false
+        }
+        if one.get_first_view("secret") is .Some(secret) {
+            kv.secret = secret.as_bool() ?? false
+        }
+        if !kv.key.is_empty() { out.push(kv) }
+    }
+    out
+}
+
+/// The sign-in an AI tool asks for. Its values can be `{{variables}}`.
+priv fn auth_in(v: std.json.Value) -> venule.Auth fails { venule.Refused } {
+    let kind = venule.json_str(v, "type")
+    let a = venule.Auth {}
+    match kind {
+        "inherit" => {}
+        "none" => a.kind = .None
+        "bearer" => {
+            a.kind = .Bearer
+            a.secret = venule.json_str(v, "token")
+        }
+        "basic" => {
+            a.kind = .Basic
+            a.name = venule.json_str(v, "user")
+            a.secret = venule.json_str(v, "password")
+        }
+        "api_key" => {
+            a.kind = .ApiKey
+            a.name = venule.json_str(v, "name")
+            a.secret = venule.json_str(v, "value")
+            a.in_query = venule.json_str(v, "in") == "query"
+        }
+        _ => no("A sign-in's type is inherit, none, bearer, basic or api_key")?
+    }
+    a
+}
+
+/// A request with what the arguments of a tool change in it. Gives the
+/// names of file fields that still need a file.
+priv fn edited(v: std.json.Value, mut r: venule.Request) -> Vec<str>
+    fails { venule.Refused }
+{
+    let method = venule.json_str(v, "method").trim()
+    if !method.is_empty() { r.method = std.text.ascii_upper_str(method) }
+    if v.get_first_view("url") is .Some(_) {
+        r.url = venule.json_str(v, "url").trim()
+    }
+    if v.get_first_view("description") is .Some(_) {
+        r.description = venule.json_str(v, "description")
+    }
+    if v.get_first_view("headers") is .Some(all) {
+        r.headers = []
+        for key in venule.keys_of(all) {
+            r.headers.push(venule.Kv.of(key, venule.json_str(all, key)))
+        }
+    }
+    if v.get_first_view("query") is .Some(_) { r.query = rows_in(v, "query") }
+    if v.get_first_view("body") is .Some(_) {
+        r.body.text = venule.json_str(v, "body")
+        let read: Option<std.json.Value> =
+            try std.json.Value.parse(r.body.text)
+        r.body.kind = if r.body.text.is_empty() { .None }
+            else if read is .Some(_) { .Json } else { .Text }
+    }
+    let waiting: Vec<str> = []
+    if v.get_first_view("form") is .Some(_) {
+        r.body.fields = rows_in(v, "form")
+        let files = false
+        for kv in mut r.body.fields {
+            kv.secret = false
+            if !kv.file { continue }
+            files = true
+            // The person picks the file. An AI tool doesn't get to send
+            // what is on the disk.
+            kv.value = ""
+            waiting.push(kv.key.clone())
+        }
+        r.body.kind = if files { .Multipart } else { .Form }
+    }
+    match venule.json_str(v, "body_type") {
+        "" => {}
+        "json" => r.body.kind = .Json
+        "text" => r.body.kind = .Text
+        "form" => r.body.kind = .Form
+        "multipart" => r.body.kind = .Multipart
+        "none" => r.body.kind = .None
+        _ => no("body_type is json, text, form, multipart or none")?
+    }
+    if v.get_first_view("auth") is .Some(a) { r.auth = auth_in(a)? }
+    waiting
+}
+
+/// Whether a sign-in carries something secret of its own.
+priv fn holds_own_secret(a: venule.Auth) -> bool {
+    for text in [
+        a.secret.clone(), a.password.clone(), a.session.clone()
+        a.refresh.clone()
+    ] {
+        let t = text.trim()
+        let named = t.starts_with("{{") && t.ends_with("}}")
+        if !t.is_empty() && !named { return true }
+    }
+    false
+}
+
+/// The top collection a folder is in.
+priv fn App.top_of(s: App, id: i64) -> i64 {
+    let top = id
+    let next: Option<i64> = .Some(id)
+    let steps: u64 = 0
+    while next is .Some(at) && steps <= s.folders.len() {
+        steps += 1
+        top = at
+        let .Some(row) = s.folder_at(at) else { break }
+        next = s.folders[row].parent
+    }
+    top
+}
+
+/// The hosts that requests of a collection go to now.
+priv fn App.hosts_in(s: App, top: i64) -> Vec<str> {
+    let vars = s.vars()
+    let inside = s.below(top)
+    let out: Vec<str> = []
+    for r in s.requests {
+        if !inside.contains(r.folder) { continue }
+        let url = venule.full_address(venule.fill(r.url, vars))
+        let host = venule.lowercase(venule.host_of(url))
+        if !host.is_empty() && !out.contains(host) { out.push(host) }
+    }
+    out
+}
+
+/// Refuses a request that would take a secret to a server that its
+/// collection doesn't send to yet, or that a workspace's shared headers
+/// would go to for the first time.
+fn App.ai_may_save(mut s: App, r: venule.Request, folder: i64)
+    fails { venule.Refused }
+{
+    let own = s.folder
+    s.folder = .Some(folder)
+    let auth = s.sign_in(r.auth)
+    let vars = s.vars()
+    s.folder = own
+    let carries = s.holds_secret(std.json.encode(r))
+        || s.holds_secret(std.json.encode(auth)) || holds_own_secret(auth)
+    let url = venule.full_address(venule.fill(r.url, vars))
+    let host = venule.lowercase(venule.host_of(url))
+    if carries {
+        let near = host == "localhost" || host.starts_with("localhost:")
+            || host.starts_with("127.")
+        let safe = url.starts_with("https://") || near
+        let known = s.hosts_in(s.top_of(folder)).contains(host)
+        if !safe || !known {
+            let why = "This would send a secret to $host, which no other "
+            why.push("request of this collection goes to over HTTPS. Only ")
+            why.push("the person can do that, in Venule.")
+            no(why)?
+        }
+    }
+    let shared = false
+    for kv in s.transport.headers { if kv.live() { shared = true } }
+    if shared && !s.knows_host(r.url) {
+        let why = "This workspace adds headers to every request, so new "
+        why.push("ones can only go to servers it already uses.")
+        no(why)?
+    }
+}
+
+/// The collection a tool names, or the one for AI tools, made if need be.
+priv fn App.ai_folder(mut s: App, v: std.json.Value, mut db: venule.Store)
+    -> i64
+    needs { std.sys.Fs, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let id = whole(v, "collection")
+    if id != 0 {
+        let _ = s.find_place(id, true, mut db)?
+        return id
+    }
+    for f in s.folders {
+        if f.parent is .None && f.name == OWN_COLLECTION { return f.id }
+    }
+    let made = db.add_folder(s.workspace, .None, OWN_COLLECTION)?
+    s.folders = db.folders(s.workspace)?
+    made
+}
+
+fn App.ai_create(mut s: App, v: std.json.Value, mut db: venule.Store)
+    -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let (name, r, waiting) = new_request(v)?
+    let id = s.ai_folder(v, mut db)?
+    s.ai_may_save(r, id)?
+    let made = db.add_request(id, name, r)?
+    note_outside(mut db)?
+    let note = if r.auth.kind is .None {
+        "It has no sign-in. If it needs one, set it under Auth in Venule."
+    } else { "" }
+    if !waiting.is_empty() {
+        note = "Choose a file in Venule for ${std.text.join(waiting, ", ")}."
+    }
+    std.json.encode(AiMade {
+        id: made, name: name.clone(), path: s.path_of(id), note
+    })
+}
+
+/// A new request from the arguments of a tool, with its name.
+priv fn new_request(v: std.json.Value)
+    -> (str, venule.Request, Vec<str>) fails { venule.Refused }
+{
+    let name = venule.json_str(v, "name").trim()
+    let r = venule.Request { auth: venule.Auth { kind: .None } }
+    let waiting = edited(v, mut r)?
+    if name.is_empty() || r.url.is_empty() {
+        no("A request needs a name and a url")?
+    }
+    (name, r, waiting)
+}
+
+fn App.ai_create_many(mut s: App, v: std.json.Value, mut db: venule.Store)
+    -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let .Some(list) = v.get_first_view("requests") else {
+        no("requests is a list of requests")?
+        return ""
+    }
+    let id = s.ai_folder(v, mut db)?
+    let items: Vec<(i64, str, venule.Request)> = []
+    let notes: Vec<str> = []
+    let i: u64 = 0
+    while list.at_view(i) is .Some(one) {
+        i += 1
+        if i > MANY_MAX { no("Send at most $MANY_MAX requests at a time")? }
+        let got: Result<(str, venule.Request, Vec<str>), venule.Refused> =
+            try new_request(one)
+        let (name, r, waiting) = match got {
+            .Ok(made) => made
+            .Err(e) => { no("Request $i: ${e.why}")?; return "" }
+        }
+        let folder = whole(one, "collection")
+        if folder == 0 { folder = id }
+        else if s.folder_at(folder) is .None {
+            let why = "Request $i: no collection in this workspace has the "
+            why.push("number $folder")
+            no(why)?
+        }
+        let checked: Result<(), venule.Refused> =
+            try s.ai_may_save(r, folder)
+        if checked is .Err(e) { no("Request $i: ${e.why}")? }
+        if !waiting.is_empty() {
+            let names = std.text.join(waiting, ", ")
+            notes.push("$name: choose a file in Venule for $names")
+        }
+        items.push((folder, name, r))
+    }
+    let ids = db.add_requests(items)?
+    note_outside(mut db)?
+    std.json.encode(AiMany { ids, collection: s.path_of(id), notes })
+}
+
+fn App.ai_make_folder(mut s: App, v: std.json.Value, mut db: venule.Store)
+    -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let name = venule.json_str(v, "name").trim()
+    if name.is_empty() { no("A collection or folder needs a name")? }
+    let parent: Option<i64> = .None
+    let up = whole(v, "parent")
+    if up != 0 {
+        let _ = s.find_place(up, true, mut db)?
+        parent = .Some(up)
+    }
+    let id = db.add_folder(s.workspace, parent, name)?
+    s.folders = db.folders(s.workspace)?
+    note_outside(mut db)?
+    std.json.encode(AiFolderMade { id, path: s.path_of(id) })
+}
+
+fn App.ai_update(mut s: App, v: std.json.Value, mut db: venule.Store)
+    -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let id = whole(v, "request")
+    let row = s.requests[s.find_place(id, false, mut db)?].clone()
+    let r = db.request(id)?
+    let waiting = edited(v, mut r)?
+    let name = venule.json_str(v, "name").trim()
+    if name.is_empty() { name = row.name.clone() }
+    if r.url.is_empty() { no("A request needs a url")? }
+    s.ai_may_save(r, row.folder)?
+    db.save_request(id, name, r)?
+    note_outside(mut db)?
+    let note = if waiting.is_empty() { "" }
+        else { "Choose a file in Venule for ${std.text.join(waiting, ", ")}" }
+    std.json.encode(AiMade {
+        id, name: name.clone(), path: s.path_of(row.folder), note
+    })
+}
+
+fn App.ai_move(mut s: App, v: std.json.Value, mut db: venule.Store) -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let id = whole(v, "request")
+    let row = s.requests[s.find_place(id, false, mut db)?].clone()
+    let to = whole(v, "collection")
+    if s.folder_at(to) is .None {
+        no("No collection in its workspace has the number $to")?
+    }
+    s.ai_may_save(db.request(id)?, to)?
+    let order: Vec<i64> = []
+    for r in s.requests {
+        if r.folder == to && r.id != id { order.push(r.id) }
+    }
+    order.push(id)
+    db.place_request(id, to, order)?
+    note_outside(mut db)?
+    std.json.encode(AiMade {
+        id, name: row.name.clone(), path: s.path_of(to), note: ""
+    })
+}
+
+fn App.ai_delete(mut s: App, v: std.json.Value, mut db: venule.Store) -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let id = whole(v, "request")
+    let row = s.requests[s.find_place(id, false, mut db)?].clone()
+    db.remove_request(id)?
+    note_outside(mut db)?
+    std.json.encode(AiDone { done: "Deleted ${row.name}" })
+}
+
+/// Names of variables that say where a request with a secret goes. An AI
+/// tool can't change them, or it could send the secret somewhere else.
+priv fn App.guarded(s: App, mut db: venule.Store) -> Vec<str>
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let folders = db.collect(s.workspace, .None)?
+    let carries: Vec<bool> = []
+    let out: Vec<str> = []
+    for f in folders {
+        let near = holds_own_secret(f.auth)
+            || s.holds_secret(std.json.encode(f.auth))
+        let inherited = f.auth.kind is .Inherit
+            && f.parent is .Some(up) && carries[up]
+        let secret = near || inherited
+        carries.push(secret)
+        let urls: Vec<str> = [
+            f.auth.token_url.clone(), f.auth.auth_url.clone()
+        ]
+        for item in f.items {
+            let r = item.request
+            let own = holds_own_secret(r.auth)
+                || s.holds_secret(std.json.encode(r))
+            let inherits = r.auth.kind is .Inherit && secret
+            if !own && !inherits { continue }
+            let all = urls.clone()
+            for u in [r.url.clone(), r.auth.token_url.clone()
+                r.auth.auth_url.clone()] { all.push(u.clone()) }
+            for u in all {
+                for name in venule.names_in(u) {
+                    if !out.contains(name) { out.push(name.clone()) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Takes in variables for an environment or the workspace, as a tool asks.
+priv fn changed_vars(
+    old: Vec<venule.Kv>, given: Vec<venule.Kv>, guarded: Vec<str>,
+) -> Vec<venule.Kv> fails { venule.Refused } {
+    let out = old.clone()
+    for kv in given {
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].key == kv.key { at = .Some(i) } }
+        let same = if at is .Some(i) { out[i].value == kv.value }
+            else { false }
+        if guarded.contains(kv.key) && !same {
+            let why = "${kv.key} says where a request with a secret goes. "
+            why.push("Only the person can change it, in Venule.")
+            no(why)?
+        }
+        match at {
+            .Some(i) => {
+                if out[i].secret && !kv.secret {
+                    let why = "${kv.key} is secret. Only the person can "
+                    why.push("change that.")
+                    no(why)?
+                }
+                out[i] = kv.clone()
+            }
+            .None => out.push(kv.clone())
+        }
+    }
+    out
+}
+
+fn App.ai_new_environment(
+    mut s: App, v: std.json.Value, mut db: venule.Store,
+) -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let name = venule.json_str(v, "name").trim()
+    if name.is_empty() { no("An environment needs a name")? }
+    for e in s.environments {
+        if e.name == name { no("An environment is named $name already")? }
+    }
+    let vars = changed_vars([], rows_in(v, "variables"), s.guarded(mut db)?)?
+    let id = db.add_environment(s.workspace, name, vars)?
+    let folder = whole(v, "collection")
+    if folder != 0 {
+        if s.folder_at(folder) is .None {
+            no("No collection in this workspace has the number $folder")?
+        }
+        db.place_environment(id, .Some(s.top_of(folder)), "")?
+    }
+    note_outside(mut db)?
+    std.json.encode(AiDone { done: "Made the environment $name" })
+}
+
+fn App.ai_set_variable(mut s: App, v: std.json.Value, mut db: venule.Store)
+    -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let one = venule.Kv.of(venule.json_str(v, "name").trim(), "")
+    if one.key.is_empty() { no("A variable needs a name")? }
+    if v.get_first_view("value") is .Some(value) {
+        one.value = value.as_str() ?? value.encode()
+    }
+    if v.get_first_view("secret") is .Some(b) {
+        one.secret = b.as_bool() ?? false
+    }
+    if v.get_first_view("on") is .Some(b) { one.on = b.as_bool() ?? true }
+    let guarded = s.guarded(mut db)?
+    let place = venule.json_str(v, "environment").trim()
+    if place.is_empty() {
+        let vars = changed_vars(s.workspace_vars, [one.clone()], guarded)?
+        db.save_workspace_vars(s.workspace, vars)?
+        note_outside(mut db)?
+        return std.json.encode(AiDone {
+            done: "Set ${one.key} for the workspace"
+        })
+    }
+    for e in s.environments.clone() {
+        if e.name != place && environment_name(e) != place { continue }
+        let vars = changed_vars(e.vars, [one.clone()], guarded)?
+        db.save_environment(venule.Environment { vars, ..e.clone() })?
+        note_outside(mut db)?
+        return std.json.encode(AiDone { done: "Set ${one.key} in $place" })
+    }
+    no("No environment is named $place")?
+    ""
+}
+
+fn App.ai_import(mut s: App, v: std.json.Value, mut db: venule.Store) -> str
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let path = venule.json_str(v, "path").trim()
+    if path.is_empty() { no("Give the path of the file")? }
+    let text = ""
+    try { text = std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, path: at } => {
+            no(venule.file_trouble(std.sys.io(kind, at), path))?
+        }
+        std.Malformed { .. } => no("$path isn't text")?
+    }
+    let .Some(got) = venule.import_any(text) else {
+        let why = "Venule can't read that file. It reads Postman, Insomnia, "
+        why.push("Bruno, HAR, OpenAPI, .http and curl.")
+        no(why)?
+        return ""
+    }
+    // A file can name the secret variables that are here already.
+    for f in got.folders {
+        let uses = s.holds_secret(std.json.encode(f.auth))
+        for item in f.items {
+            if s.holds_secret(std.json.encode(item.request)) { uses = true }
+        }
+        if uses {
+            let why = "This file uses secret variables of this workspace. "
+            why.push("Only the person can import it, in Venule.")
+            no(why)?
+        }
+    }
+    let top: Option<i64> = .None
+    let under = whole(v, "collection")
+    if under != 0 {
+        let _ = s.find_place(under, true, mut db)?
+        top = .Some(under)
+    }
+    let count = got.count()
+    let made = db.import_under(s.workspace, top, got)?
+    s.folders = db.folders(s.workspace)?
+    note_outside(mut db)?
+    let out = AiImported {
+        collections: [], requests: count
+        environments: got.environments.len(), notes: got.notes.clone()
+    }
+    for id in made {
+        let at = s.folder_at(id) ?? 0
+        if s.folders[at].parent == top {
+            out.collections.push(AiFolderMade { id, path: s.path_of(id) })
+        }
+    }
+    std.json.encode(out)
+}
+
+fn App.ai_export(mut s: App, v: std.json.Value, mut db: venule.Store) -> str
+    needs { std.sys.Fs, venule.Vault }
+    fails { venule.Refused, bsqlite.Error }
+{
+    let id = whole(v, "collection")
+    let _ = s.find_place(id, true, mut db)?
+    let path = venule.json_str(v, "path").trim()
+    if path.is_empty() { no("Give the path of the file to write")? }
+    let there: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(path)
+    if there is .Ok(true) {
+        no("$path is there already. Venule doesn't write over files.")?
+    }
+    let how: venule.Export = match venule.json_str(v, "format") {
+        "" | "postman" => venule.Export.Postman
+        "openapi" => .OpenApi
+        "har" => .Har
+        "curl" => .Curl
+        _ => { no("format is postman, openapi, har or curl")?; .Postman }
+    }
+    let text = venule.export_as(how, db.collect(s.workspace, .Some(id))?)
+    let wrote: Result<(), std.sys.IoError> =
+        try venule.put_file(path, std.bytes.of_str(text))
+    if wrote is .Err(e) { no(venule.file_trouble(e, path))? }
+    std.json.encode(AiDone { done: "Wrote ${s.path_of(id)} to $path" })
+}

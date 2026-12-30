@@ -14,7 +14,7 @@ priv const MARK: str = "\u{1}"
 
 /// The name of each tool, what it is for, what it takes, and whether it only
 /// looks.
-priv const AI_TOOLS: [(str, str, str, bool); 6] = [
+priv const AI_TOOLS: [(str, str, str, bool); 15] = [
     (
         "list_requests",
         "Lists the saved API requests of a workspace, with their numbers, and its collections and folders.",
@@ -47,8 +47,62 @@ priv const AI_TOOLS: [(str, str, str, bool); 6] = [
     )
     (
         "create_request",
-        "Saves a new request without sending it. It has no sign-in and can't use secret variables. The person can add those in Venule.",
-        r#"{"type":"object","properties":{"name":{"type":"string"},"method":{"type":"string","description":"GET if left out."},"url":{"type":"string","description":"Can have {{variables}}."},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"},"collection":{"type":"integer","description":"The number of a collection or folder. Left out, it goes to one named From AI."},"workspace":{"type":"string"}},"required":["name","url"]}"#,
+        "Saves a new request without sending it. It has no sign-in unless one is given. A file field is left for the person to choose its file in Venule.",
+        r#"{"type":"object","properties":{"name":{"type":"string"},"method":{"type":"string","description":"GET if left out."},"url":{"type":"string","description":"Can have {{variables}}."},"description":{"type":"string","description":"Notes on the request, shown by get_request."},"headers":{"type":"object","additionalProperties":{"type":"string"}},"query":{"type":"array","description":"Query parameters. One that is off is kept but not sent.","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"on":{"type":"boolean"}},"required":["name"]}},"body":{"type":"string"},"body_type":{"type":"string","enum":["json","text","form","multipart","none"]},"form":{"type":"array","description":"Form fields. A file field is saved without a file, for the person to choose one.","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"file":{"type":"boolean"},"on":{"type":"boolean"}},"required":["name"]}},"auth":{"type":"object","description":"The sign-in. Values can name {{variables}}, also secret ones, but a secret only goes to a server that the collection already sends to over HTTPS.","properties":{"type":{"type":"string","enum":["inherit","none","bearer","basic","api_key"]},"token":{"type":"string"},"user":{"type":"string"},"password":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"},"in":{"type":"string","enum":["header","query"]}},"required":["type"]},"collection":{"type":"integer","description":"The number of a collection or folder. Left out, it goes to one named From AI."},"workspace":{"type":"string"}},"required":["name","url"]}"#,
+        false
+    )
+    (
+        "create_requests",
+        "Saves many new requests at once, all or none of them. Each takes what create_request takes, and its own collection if it has one.",
+        r#"{"type":"object","properties":{"requests":{"type":"array","maxItems":1000,"items":{"type":"object","properties":{"name":{"type":"string"},"method":{"type":"string","description":"GET if left out."},"url":{"type":"string","description":"Can have {{variables}}."},"description":{"type":"string","description":"Notes on the request, shown by get_request."},"headers":{"type":"object","additionalProperties":{"type":"string"}},"query":{"type":"array","description":"Query parameters. One that is off is kept but not sent.","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"on":{"type":"boolean"}},"required":["name"]}},"body":{"type":"string"},"body_type":{"type":"string","enum":["json","text","form","multipart","none"]},"form":{"type":"array","description":"Form fields. A file field is saved without a file, for the person to choose one.","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"file":{"type":"boolean"},"on":{"type":"boolean"}},"required":["name"]}},"auth":{"type":"object","description":"The sign-in. Values can name {{variables}}, also secret ones, but a secret only goes to a server that the collection already sends to over HTTPS.","properties":{"type":{"type":"string","enum":["inherit","none","bearer","basic","api_key"]},"token":{"type":"string"},"user":{"type":"string"},"password":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"},"in":{"type":"string","enum":["header","query"]}},"required":["type"]},"collection":{"type":"integer","description":"The number of a collection or folder. Left out, it goes to one named From AI."}},"required":["name","url"]}},"collection":{"type":"integer","description":"Where those without one go. Left out, to one named From AI."},"workspace":{"type":"string"}},"required":["requests"]}"#,
+        false
+    )
+    (
+        "create_folder",
+        "Makes a collection, or a folder inside one.",
+        r#"{"type":"object","properties":{"name":{"type":"string"},"parent":{"type":"integer","description":"The collection or folder it goes in. Left out, it is a new collection."},"workspace":{"type":"string"}},"required":["name"]}"#,
+        false
+    )
+    (
+        "update_request",
+        "Changes a saved request. What is left out stays as it is. Headers, query and form fields, when given, replace those it had.",
+        r#"{"type":"object","properties":{"request":{"type":"integer","description":"Its number from list_requests."},"name":{"type":"string"},"method":{"type":"string","description":"GET if left out."},"url":{"type":"string","description":"Can have {{variables}}."},"description":{"type":"string","description":"Notes on the request, shown by get_request."},"headers":{"type":"object","additionalProperties":{"type":"string"}},"query":{"type":"array","description":"Query parameters. One that is off is kept but not sent.","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"on":{"type":"boolean"}},"required":["name"]}},"body":{"type":"string"},"body_type":{"type":"string","enum":["json","text","form","multipart","none"]},"form":{"type":"array","description":"Form fields. A file field is saved without a file, for the person to choose one.","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"file":{"type":"boolean"},"on":{"type":"boolean"}},"required":["name"]}},"auth":{"type":"object","description":"The sign-in. Values can name {{variables}}, also secret ones, but a secret only goes to a server that the collection already sends to over HTTPS.","properties":{"type":{"type":"string","enum":["inherit","none","bearer","basic","api_key"]},"token":{"type":"string"},"user":{"type":"string"},"password":{"type":"string"},"name":{"type":"string"},"value":{"type":"string"},"in":{"type":"string","enum":["header","query"]}},"required":["type"]},"collection":{"type":"integer","description":"The number of a collection or folder. Left out, it goes to one named From AI."}},"required":["request"]}"#,
+        false
+    )
+    (
+        "move_request",
+        "Moves a saved request into another collection or folder of its workspace.",
+        r#"{"type":"object","properties":{"request":{"type":"integer"},"collection":{"type":"integer"}},"required":["request","collection"]}"#,
+        false
+    )
+    (
+        "delete_request",
+        "Deletes a saved request.",
+        r#"{"type":"object","properties":{"request":{"type":"integer"}},"required":["request"]}"#,
+        false
+    )
+    (
+        "create_environment",
+        "Makes an environment with variables. A secret one is kept in the system's keychain, and AI tools can't read it back.",
+        r#"{"type":"object","properties":{"name":{"type":"string"},"variables":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"secret":{"type":"boolean"},"on":{"type":"boolean"}},"required":["name"]}},"collection":{"type":"integer","description":"The only collection it is for. Left out, it is for all of them."},"workspace":{"type":"string"}},"required":["name"]}"#,
+        false
+    )
+    (
+        "set_variable",
+        "Adds or changes one variable of an environment, or of the workspace. A variable that says where a request with a secret goes can only be changed in Venule.",
+        r#"{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string"},"secret":{"type":"boolean"},"on":{"type":"boolean"},"environment":{"type":"string","description":"Its name. Left out, the variable is the workspace's."},"workspace":{"type":"string"}},"required":["name"]}"#,
+        false
+    )
+    (
+        "import_file",
+        "Imports a Postman, Insomnia, Bruno, HAR, OpenAPI, .http or curl file, with its folders, descriptions and environments.",
+        r#"{"type":"object","properties":{"path":{"type":"string"},"collection":{"type":"integer","description":"The collection to put it in. Left out, it comes in as collections of its own."},"workspace":{"type":"string"}},"required":["path"]}"#,
+        false
+    )
+    (
+        "export_collection",
+        "Writes a collection or folder to a new file, without its secrets.",
+        r#"{"type":"object","properties":{"collection":{"type":"integer"},"path":{"type":"string","description":"A file that isn't there yet."},"format":{"type":"string","enum":["postman","openapi","har","curl"]}},"required":["collection","path"]}"#,
         false
     ),
 ]
@@ -60,7 +114,8 @@ priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
             name.clone(), about.clone(), mcp.Schema.parse(schema)?)
         tools.push(mcp.Tool.with_annotations(move t, mcp.Tool.Annotations {
             read_only_hint: .Some(looks)
-            destructive_hint: .Some(!looks && name != "create_request")
+            destructive_hint: .Some(name == "delete_request"
+                || name == "update_request" || name == "set_variable")
             open_world_hint: .Some(name == "send_request"
                 || name == "run_collection")
         }))
@@ -170,6 +225,15 @@ priv fn App.ai_tool(
         "send_request" => s.ai_send(v, own, mut db)?
         "run_collection" => s.ai_run(v, own, mut db)?
         "create_request" => s.ai_create(v, mut db)?
+        "create_requests" => s.ai_create_many(v, mut db)?
+        "create_folder" => s.ai_make_folder(v, mut db)?
+        "update_request" => s.ai_update(v, mut db)?
+        "move_request" => s.ai_move(v, mut db)?
+        "delete_request" => s.ai_delete(v, mut db)?
+        "create_environment" => s.ai_new_environment(v, mut db)?
+        "set_variable" => s.ai_set_variable(v, mut db)?
+        "import_file" => s.ai_import(v, mut db)?
+        "export_collection" => s.ai_export(v, mut db)?
         _ => fail venule.Refused { why: "There is no tool named $tool" }
     }
 }
@@ -180,7 +244,7 @@ priv fn whole(v: std.json.Value, name: str) -> i64 {
 }
 
 /// Goes to the workspace a request or folder is in. Gives its row.
-priv fn App.find_place(
+fn App.find_place(
     mut s: App, id: i64, folder: bool, mut db: venule.Store,
 ) -> u64
     needs { std.sys.Fs, venule.Vault }
@@ -217,7 +281,7 @@ priv struct AiList {
     left_out: u64
 }
 
-priv fn App.workspace_name(s: App) -> str {
+fn App.workspace_name(s: App) -> str {
     for w in s.workspaces { if w.id == s.workspace { return w.name.clone() } }
     ""
 }
@@ -499,7 +563,7 @@ priv fn App.ai_run(
 }
 
 /// Whether text would have a secret in it, with any of the environments.
-priv fn App.holds_secret(s: App, text: str) -> bool {
+fn App.holds_secret(s: App, text: str) -> bool {
     let sets: Vec<Vec<venule.Kv>> = [[]]
     for e in s.environments { sets.push(e.vars.clone()) }
     for set in sets {
@@ -521,7 +585,7 @@ priv fn marked_secrets(list: Vec<venule.Kv>) -> Vec<venule.Kv> {
 }
 
 /// Whether a saved request goes to this server already.
-priv fn App.knows_host(s: App, url: str) -> bool {
+fn App.knows_host(s: App, url: str) -> bool {
     let vars = s.vars()
     let host = venule.host_of(venule.full_address(venule.fill(url, vars)))
     for r in s.requests {
@@ -533,59 +597,6 @@ priv fn App.knows_host(s: App, url: str) -> bool {
 
 @derive(std.Json)
 priv struct AiMade { id: i64, name: str, path: str, note: str }
-
-priv fn App.ai_create(mut s: App, v: std.json.Value, mut db: venule.Store)
-    -> str
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
-    fails { venule.Refused, bsqlite.Error }
-{
-    let name = venule.json_str(v, "name").trim()
-    let method = venule.json_str(v, "method").trim()
-    let r = venule.Request { url: venule.json_str(v, "url").trim() }
-    if name.is_empty() || r.url.is_empty() {
-        no("A request needs a name and a url")?
-    }
-    if !method.is_empty() { r.method = std.text.ascii_upper_str(method) }
-    r.auth.kind = .None
-    if v.get_first_view("headers") is .Some(all) {
-        for key in venule.keys_of(all) {
-            r.headers.push(venule.Kv.of(key, venule.json_str(all, key)))
-        }
-    }
-    r.body.text = venule.json_str(v, "body")
-    if !r.body.text.is_empty() {
-        let read: Option<std.json.Value> =
-            try std.json.Value.parse(r.body.text)
-        r.body.kind = if read is .Some(_) { .Json } else { .Text }
-    }
-    let id = whole(v, "collection")
-    if id != 0 { let _ = s.find_place(id, true, mut db)? }
-    if s.holds_secret(std.json.encode(r)) {
-        no("This would use a secret variable. Only the person can do that.")?
-    }
-    let shared = false
-    for kv in s.transport.headers { if kv.live() { shared = true } }
-    if shared && !s.knows_host(r.url) {
-        let why = "This workspace adds headers to every request, so new "
-        why.push("ones can only go to servers it already uses.")
-        no(why)?
-    }
-    if id == 0 {
-        for f in s.folders {
-            if f.parent is .None && f.name == OWN_COLLECTION { id = f.id }
-        }
-        if id == 0 {
-            id = db.add_folder(s.workspace, .None, OWN_COLLECTION)?
-        }
-        s.folders = db.folders(s.workspace)?
-    }
-    let made = db.add_request(id, name, r)?
-    note_outside(mut db)?
-    std.json.encode(AiMade {
-        id: made, name: name.clone(), path: s.path_of(id)
-        note: "It has no sign-in. If it needs one, set it under Auth in Venule."
-    })
-}
 
 /// Tells an open window that something changed.
 priv fn note_outside(mut db: venule.Store)

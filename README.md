@@ -120,7 +120,9 @@ and 2 for a mistake. `venule run --help` lists the options.
 ## With AI tools
 
 Claude Code, Cursor and other tools that speak MCP can use your saved requests:
-find them, look at them, send them, run a collection and add new ones.
+find them, look at them, send them and run a collection; make, change, move
+and delete requests, folders, environments and variables; and import and
+export files.
 Settings, AI tools has what to copy. For Claude Code it is:
 
 ```sh
@@ -129,8 +131,11 @@ claude mcp add venule -- /path/to/venule mcp
 
 - They get `(secret)` in place of secrets: variables marked **Secret**, sign-ins
   and headers such as `Authorization`. Requests still use the real ones.
-- They can't send a saved request to another server than its own, and requests
-  they add have no sign-in and can't use secrets.
+- They can't send a saved request to another server than its own. A request
+  they add or change can use a secret only to go over HTTPS to a server that
+  its collection already uses, and they can't change a variable that says
+  where such a request goes.
+- A file field they add has no file. You choose it in Venule.
 - What they send is in the history, and shows in an open window.
 - A reply goes to the AI tool as it came, without the secrets Venule knows. A
   token that a server gives out in a reply is not one of those.

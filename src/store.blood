@@ -588,6 +588,21 @@ pub fn Store.add_request(mut s: Store, folder: i64, name: str, r: Request)
     id
 }
 
+/// Adds requests to their folders, all of them or none. Gives their ids.
+pub fn Store.add_requests(mut s: Store, items: Vec<(i64, str, Request)>)
+    -> Vec<i64> needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    s.begin()?
+    let ids: Vec<i64> = []
+    let done: Result<(), bsqlite.Error> = try {
+        for (folder, name, r) in items {
+            ids.push(s.add_request(folder, name, r)?)
+        }
+    }
+    s.finish(done)?
+    ids
+}
+
 pub fn Store.save_request(mut s: Store, id: i64, name: str, r: Request)
     needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {

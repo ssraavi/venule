@@ -76,7 +76,7 @@ pub fn Request.filled(r: Request, vars: Map<str, str>) -> Request {
         }
         auth: r.auth.filled(vars), options: r.options
         pre: r.pre.clone(), post: r.post.clone(), tags: r.tags.clone()
-        saves: r.saves.clone()
+        saves: r.saves.clone(), description: r.description.clone()
     }
 }
 

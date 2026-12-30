@@ -104,6 +104,8 @@ pub struct Request {
     tags: str = ""
     /// Variables to set from each reply, with where in it their values are.
     saves: Vec<Kv> = []
+    /// Notes on what it is for.
+    description: str = ""
 }
 
 /// How a workspace reaches the network.
