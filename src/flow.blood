@@ -26,7 +26,7 @@ pub enum Step {
 }
 
 @derive(Copy, Eq)
-pub enum Stage { Pre, Token, Send, Post, Done }
+pub enum Stage { Pre, Token, Send, Post, Done, Again }
 
 /// How one request went.
 @derive(Eq)
@@ -84,15 +84,45 @@ pub struct Run {
     refresh: str = ""
     now: Outcome = Outcome {}
     done: Vec<Outcome> = []
+
+    /// Saved requests that scripts can send by name.
+    library: Vec<Plan> = []
+    /// Secret values, and the hosts that may get them over HTTPS.
+    secrets: Vec<str> = []
+    hosts: Vec<str> = []
+    /// A folder is being run, so scripts can choose the next request.
+    runner: bool = false
+    /// How many requests sent by scripts this one is inside of, and the
+    /// script's own words for it.
+    depth: u64 = 0
+    key: str = ""
+    /// Requests a script sent, still to go, and the one on its way.
+    waiting: Vec<Wish> = []
+    inner: Vec<Run> = []
+    /// What came of them, for the script when it runs again with them.
+    sent: Vec<Sent> = []
+    replay: bool = false
+    code: str = ""
+    input: str = ""
+    /// How many times this request was sent again, and may be.
+    attempt: u64 = 0
+    tries: u64 = 0
+    try_after: str = ""
+    try_ms: u64 = 0
+    /// Lines of the tries before, for the next one.
+    carried: Vec<str> = []
+    /// Where a script said the run goes next, and how often it did.
+    jump: Option<str> = .None
+    jumps: u64 = 0
 }
 
 /// The number of this turn among all of them.
-priv fn Run.number(r: Run) -> u64 { r.first + r.turn * r.stride }
+fn Run.number(r: Run) -> u64 { r.first + r.turn * r.stride }
 
 pub fn Run.total(r: Run) -> u64 { r.plans.len() * r.rows.len() }
 
 /// The variables of this turn, with its row of data over them.
-priv fn Run.known(r: Run) -> Map<str, str> {
+fn Run.known(r: Run) -> Map<str, str> {
     let all = r.base.clone()
     if r.at < r.plans.len() {
         r.plans[r.at].near.for_each({
@@ -138,6 +168,7 @@ pub fn Run.next(
 ) -> Step {
     while true {
         if r.at >= r.plans.len() || r.turn >= r.rows.len() { return .Done }
+        if r.sends_next(mut tokens, now) is .Some(step) { return step }
         let p = r.plans[r.at].clone()
         match r.stage {
             .Pre => {
@@ -145,7 +176,10 @@ pub fn Run.next(
                     r.waited = true
                     if r.delay_ms > 0 { return .Wait(r.delay_ms) }
                 }
-                r.now = Outcome { id: p.id, name: p.name, turn: r.number() }
+                r.now = Outcome {
+                    id: p.id, name: p.name, turn: r.number()
+                    logs: std.mem.replace(mut r.carried, [])
+                }
                 r.extra = []
                 r.stage = .Token
                 if p.request.pre.trim().is_empty() { continue }
@@ -153,11 +187,7 @@ pub fn Run.next(
                 // can be what makes it right.
                 let ready: Option<()> = try r.build("", now)
                 if ready is .None { r.call = Call { url: p.request.url } }
-                let row = r.rows[r.turn].clone()
-                let input = script_input(
-                    r.call, r.known(), row, .None, r.number(),
-                )
-                return .Script(script_job(script_code(p.request.pre), input))
+                return r.script(p.request.pre, .None, now)
             }
             .Token => {
                 r.stage = .Send
@@ -183,6 +213,10 @@ pub fn Run.next(
                 let token = tokens.lookup(id) ?? Token {}
                 let made: Result<(), Refused> = try r.build(token.access, now)
                 if made is .Err(e) { r.finish(e.why); continue }
+                if r.depth > 0 && r.leak() is .Some(why) {
+                    r.finish(why)
+                    continue
+                }
                 if r.call.too_large() {
                     r.finish("The body is too large. It can be up to 9 MB.")
                     continue
@@ -204,32 +238,39 @@ pub fn Run.next(
             .Post => {
                 r.stage = .Done
                 if p.request.post.trim().is_empty() { continue }
-                let row = r.rows[r.turn].clone()
                 let reply = r.now.reply.clone()
-                let input = script_input(
-                    r.call, r.known(), row, .Some(reply), r.number(),
-                )
-                return .Script(script_job(script_code(p.request.post), input))
+                return r.script(p.request.post, .Some(reply), now)
             }
-            .Done => r.finish("")
+            .Done => {
+                if r.tries == 0 { r.finish(""); continue }
+                if r.try_again() is .Some(step) { return step }
+            }
+            // The request to send before trying again is on its way.
+            .Again => r.stage = .Pre
         }
     }
     .Done
 }
 
 /// Notes how the request went and goes to the next one.
-priv fn Run.finish(mut r: Run, error: str) {
-    if !error.is_empty() { r.now.error = error.clone() }
+fn Run.finish(mut r: Run, error: str) {
+    if !error.is_empty() && r.now.error.is_empty() {
+        r.now.error = error.clone()
+    }
+    let to = r.go_to()
     let failed = r.now.failed()
     r.done.push(std.mem.replace(mut r.now, Outcome {}))
     r.stage = .Pre
     r.waited = false
-    r.at += 1
-    if r.at >= r.plans.len() { r.at = 0; r.turn += 1 }
+    r.attempt = 0
+    r.tries = 0
+    r.carried = []
+    r.at = to ?? r.at + 1
+    if r.at >= r.plans.len() { r.at = 0; r.turn += 1; r.jumps = 0 }
     if failed && r.stop_early { r.turn = r.rows.len() }
 }
 
-priv fn Run.set_var(mut r: Run, kv: Kv) {
+fn Run.set_var(mut r: Run, kv: Kv) {
     r.vars.insert(kv.key.clone(), kv.value.clone())
     let kept: Vec<Kv> = []
     for old in r.set { if old.key != kv.key { kept.push(old.clone()) } }
@@ -249,28 +290,44 @@ priv fn Run.save_values(mut r: Run) {
     }
 }
 
-/// Takes in what a script did.
-pub fn Run.scripted(mut r: Run, text: str) {
-    let got = ScriptResult.read(text)
-    for kv in got.set { r.set_var(kv) }
-    for name in got.unset {
+/// Keeps what scripts did to the variables.
+fn Run.take_vars(
+    mut r: Run, set: Vec<Kv>, unset: Vec<str>, gset: Vec<Kv>,
+    gunset: Vec<str>,
+) {
+    for kv in set { r.set_var(kv) }
+    for name in unset {
         let _ = r.vars.remove(name)
         r.unset.push(name.clone())
     }
-    for kv in got.gset {
+    for kv in gset {
         r.base.insert(kv.key.clone(), kv.value.clone())
         r.gset.push(kv.clone())
         let kept: Vec<str> = []
         for name in r.gunset { if name != kv.key { kept.push(name.clone()) } }
         r.gunset = move kept
     }
-    for name in got.gunset {
+    for name in gunset {
         let _ = r.base.remove(name)
         let kept: Vec<Kv> = []
         for old in r.gset { if old.key != name { kept.push(old.clone()) } }
         r.gset = move kept
         r.gunset.push(name.clone())
     }
+}
+
+/// Takes in what a script did.
+pub fn Run.scripted(mut r: Run, text: str) {
+    if !r.inner.is_empty() { r.inner[0].scripted(text); return }
+    let got = ScriptResult.read(text)
+    // It runs again once the requests it sent have replies.
+    if got.error.is_empty() && !got.sends.is_empty() {
+        r.send_all(got.sends)
+        return
+    }
+    r.take_vars(got.set, got.unset, got.gset, got.gunset)
+    if got.jump { r.jump = .Some(got.next.clone()) }
+    r.want_again(got)
     for kv in got.headers { r.extra.push(kv.clone()) }
     for t in got.tests { r.now.tests.push(t.clone()) }
     for line in got.logs { r.now.logs.push(line.clone()) }
@@ -286,6 +343,10 @@ pub fn Run.scripted(mut r: Run, text: str) {
 pub fn Run.replied(
     mut r: Run, reply: Reply, mut tokens: Map<str, Token>, now: i64,
 ) {
+    if !r.inner.is_empty() {
+        r.inner[0].replied(reply, mut tokens, now)
+        return
+    }
     if r.stage is .Token {
         let id = r.plans[r.at].auth.filled(r.known()).token_id()
         let got: Result<Token, Refused> =

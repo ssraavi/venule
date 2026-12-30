@@ -1,0 +1,75 @@
+namespace venule.app
+
+priv const TOKENS: str = r#"{
+  "info": {"name": "Tokens", "schema":
+    "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+  "variable": [{"key": "base", "value": "https://api.test"},
+    {"key": "client_secret", "value": "top-secret-1"},
+    {"key": "access_token", "value": "expired"}],
+  "item": [
+    {"name": "Query",
+     "request": {"method": "GET", "url": "{{base}}/query",
+       "header": [{"key": "Authorization",
+         "value": "Bearer {{access_token}}"}]},
+     "event": [{"listen": "test", "script": {"exec": [
+       "if (pm.response.code === 400) {",
+       "  pm.execution.retry({max: 1, after: 'Get token'});",
+       "}"]}}]},
+    {"name": "Get token",
+     "request": {"method": "POST", "url": "{{base}}/token/",
+       "body": {"mode": "urlencoded", "urlencoded": [
+         {"key": "client_secret", "value": "{{client_secret}}"}]}},
+     "event": [{"listen": "test", "script": {"exec": [
+       "pm.environment.set('access_token',",
+       "  pm.response.json().access_token);"]}}]}
+  ]
+}"#
+
+test "sending a request in the window gets a fresh token and tries again" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.import_text(TOKENS, mut db)?
+        r.s.reload(mut db)?
+        let query: i64 = 0
+        for row in r.s.requests { if row.name == "Query" { query = row.id } }
+        r.tell(.Open(query), mut db)
+        r.tell(.Send, mut db)
+        assert r.s.run.library.len() == 2
+        assert r.s.run.hosts == ["api.test"]
+        let seen: Vec<str> = []
+        for _ in 0..50u64 {
+            match r.s.next_step(mut db) {
+                .Done => break
+                .Wait(_) => {}
+                .Script(job) => r.s.run.scripted(venule.run_job(job))
+                .Call(c) => {
+                    let auth = c.header("authorization") ?? "-"
+                    seen.push("${c.method} ${c.url} $auth")
+                    let reply = if c.url.ends_with("/token/") {
+                        venule.Reply {
+                            status: 200
+                            body: std.bytes.of_str("{\"access_token\":\"t2\"}")
+                        }
+                    } else if auth == "Bearer t2" {
+                        venule.Reply { status: 200, body: [52, 50] }
+                    } else { venule.Reply { status: 400 } }
+                    r.s.replied(reply, mut db)
+                }
+            }
+        }
+        assert seen == [
+            "GET https://api.test/query Bearer expired"
+            "POST https://api.test/token/ -"
+            "GET https://api.test/query Bearer t2"
+        ]
+        r.frame()
+        assert r.s.reply.text == "42"
+    }
+}

@@ -1,0 +1,305 @@
+namespace venule
+
+/// Runs a plan with the real script engine and made-up replies. Says how
+/// many calls went out.
+priv fn drive_all(
+    mut r: Run, answer: Call -> Reply, most: u64,
+) -> u64 needs { Native } {
+    let tokens = Map.new<str, Token>()
+    let now = std.time.Timestamp { ns: 1_000_000_000_000 }
+    let calls: u64 = 0
+    for _ in 0..most {
+        match r.next(mut tokens, now) {
+            .Script(job) => r.scripted(run_job(job))
+            .Call(c) => {
+                calls += 1
+                r.replied(answer(c), mut tokens, 1000)
+            }
+            .Wait(_) => {}
+            .Done => return calls
+        }
+    }
+    assert false
+    calls
+}
+
+/// Runs a plan against a local server.
+priv fn drive_server(mut r: Run, mut m: MockServer)
+    needs { std.sys.Host, Native } fails { std.sys.IoError }
+{
+    let tokens = Map.new<str, Token>()
+    for _ in 0..100u64 {
+        match r.next(mut tokens, std.sys.Clock.wall()) {
+            .Script(job) => r.scripted(run_job(job))
+            .Call(c) => {
+                let w = Wire.start(c)?
+                for _ in 0..5000u64 {
+                    m.pump(std.sys.Clock.wall().ns)
+                    if w.pump() { break }
+                    std.time.sleep(std.time.millis(1))
+                }
+                r.replied(Wire.finish(move w), mut tokens, 1000)
+            }
+            .Wait(_) => {}
+            .Done => return
+        }
+    }
+    assert false
+}
+
+/// The token server of the tests: a query needs the fresh token.
+priv fn token_rules() -> Vec<MockRule> {
+    [
+        MockRule {
+            method: "POST", path: "/token/", contains: "client_secret=s3cret9"
+            headers: [Kv.of("Content-Type", "application/json")]
+            body: "{\"access_token\":\"fresh\",\"expires_in\":3600}"
+        }
+        MockRule { method: "POST", path: "/token/", status: "401" }
+        MockRule {
+            method: "GET", path: "/query"
+            needs: [Kv.of("Authorization", "Bearer fresh")], body: "{\"ok\":1}"
+        }
+        MockRule { method: "GET", path: "/query", status: "400" }
+    ]
+}
+
+/// The saved request that asks for a token, and stores it.
+priv fn token_plan() -> Plan {
+    Plan {
+        name: "Get token"
+        request: Request {
+            method: "POST", url: "{{base}}/token/"
+            body: Body {
+                kind: .Form, fields: [
+                    Kv.of("grant_type", "client_credentials")
+                    Kv.of("client_id", "{{client_id}}")
+                    Kv.of("client_secret", "{{client_secret}}")
+                ]
+            }
+            post: """
+                pm.environment.set('access_token',
+                  pm.response.json().access_token);
+                """
+        }
+        auth: Auth { kind: .None }
+    }
+}
+
+priv fn query_run(base: str, post: str) -> Run {
+    let vars = Map.new<str, str>()
+    vars.insert("base", base.clone())
+    vars.insert("client_id", "app")
+    vars.insert("client_secret", "s3cret9")
+    vars.insert("access_token", "old")
+    let query = Plan {
+        name: "Query"
+        request: Request {
+            url: "{{base}}/query", post: post.clone()
+            headers: [Kv.of("Authorization", "Bearer {{access_token}}")]
+        }
+        auth: Auth { kind: .None }
+    }
+    Run {
+        plans: [query], vars, library: [token_plan()]
+        secrets: ["s3cret9"], hosts: [host_of(base)]
+    }
+}
+
+test "a 400 gets a fresh token from a saved request and tries again" {
+    provide { std.sys.Host, Native } {
+        let m = MockServer.start(0, token_rules())?
+        defer MockServer.stop(move m)
+        let base = "http://127.0.0.1:${m.port}"
+        let r = query_run(base, r#"
+            if (pm.response.code === 400) {
+              pm.sendRequest('Get token', function (err, res) {
+                pm.test('token', function () {
+                  pm.expect(err).to.equal(null);
+                  pm.expect(res.code).to.equal(200);
+                  res.to.have.status(200);
+                });
+                pm.test('stored', () => pm.expect(
+                  pm.environment.get('access_token')).to.equal('fresh'));
+                pm.execution.retry({max: 2});
+              });
+            } else {
+              pm.test('query', () => pm.response.to.have.status(200));
+            }"#)
+        drive_server(mut r, mut m)?
+        assert m.hits.len() == 3
+        assert m.hits[1].target == "/token/" && m.hits[2].status == 200
+        assert r.done.len() == 1
+        let o = r.done[0].clone()
+        assert o.reply.status == 200 && !o.failed()
+        assert o.tests.len() == 1 && o.tests[0].name == "query"
+        assert o.logs.contains("Sent Get token: 200")
+        assert o.logs.contains("Sending it again (2 of 3)")
+        assert r.vars.lookup("access_token") == .Some("fresh")
+        assert r.set == [Kv.of("access_token", "fresh")]
+    }
+}
+
+test "retry can send a saved request first, in one line" {
+    provide { std.sys.Host, Native } {
+        let m = MockServer.start(0, token_rules())?
+        defer MockServer.stop(move m)
+        let r = query_run("http://127.0.0.1:${m.port}", r#"
+            if (pm.response.code === 400) {
+              pm.execution.retry({max: 1, after: 'Get token'});
+            }
+            pm.test('try ' + pm.info.attempt, () =>
+              pm.response.to.have.status(200));"#)
+        drive_server(mut r, mut m)?
+        assert m.hits.len() == 3 && r.done.len() == 1
+        let o = r.done[0].clone()
+        assert o.reply.status == 200 && !o.failed()
+        assert o.tests.len() == 1 && o.tests[0].name == "try 2"
+
+        // A token request that fails ends it, with the reply it had.
+        let bad = query_run("http://127.0.0.1:${m.port}", r#"
+            pm.execution.retry({max: 1, after: 'Get token'});"#)
+        bad.vars.insert("client_secret", "wrong")
+        bad.secrets = ["wrong"]
+        drive_server(mut bad, mut m)?
+        let o = bad.done[0].clone()
+        assert o.reply.status == 400
+        assert o.error.contains("Get token went wrong")
+            && o.error.contains("401")
+    }
+}
+
+test "sendRequest takes a written-out request, with await too" {
+    provide { Native } {
+        let seen: Vec<str> = []
+        let r = query_run("https://api.test", r#"
+            const res = await pm.sendRequest({
+              url: '{{base}}/token/', method: 'post',
+              header: {'X-A': 1},
+              body: {mode: 'urlencoded', urlencoded: [
+                {key: 'id', value: pm.environment.get('client_id')},
+                {key: 'off', value: 'x', disabled: true}]}
+            });
+            pm.environment.set('got', res.json().access_token);
+            pm.test('header', () =>
+              pm.expect(res.headers.get('x-kind')).to.equal('t'));
+            pm.sendRequest('https://api.test/plain', (err, r2) =>
+              pm.environment.set('plain', r2.text()));"#)
+        let calls = drive_all(mut r, { c =>
+            let body = if c.payload is .Text { text } { text } else { "" }
+            seen.push("${c.method} ${c.url} ${c.header("x-a") ?? "-"} $body")
+            let text = if c.url.ends_with("/plain") { "hi" }
+                else { "{\"access_token\":\"t1\"}" }
+            Reply {
+                status: 200, head: "HTTP/1.1 200 OK\nX-Kind: t"
+                body: std.bytes.of_str(text)
+            }
+        }, 100)
+        assert calls == 3
+        assert seen[1] == "POST https://api.test/token/ 1 id=app"
+        assert seen[2] == "GET https://api.test/plain - "
+        let o = r.done[0].clone()
+        assert !o.failed() && o.tests.len() == 1
+        assert r.vars.lookup("got") == .Some("t1")
+        assert r.vars.lookup("plain") == .Some("hi")
+    }
+}
+
+test "a secret only goes to hosts of the collection over HTTPS" {
+    provide { Native } {
+        let r = query_run("https://api.test", r#"
+            pm.sendRequest({url: 'http://api.test/x', method: 'POST',
+              body: pm.environment.get('client_secret')}, (err) =>
+              pm.environment.set('why', err.message));
+            pm.sendRequest({url: 'https://other.test/x',
+              header: {Authorization: 'Bearer ' +
+                pm.environment.get('client_secret')}}, (err) =>
+              pm.environment.set('why2', err.message));
+            pm.sendRequest('https://other.test/fine', (err, res) =>
+              pm.environment.set('fine', String(res.code)));"#)
+        let hosts: Vec<str> = []
+        let calls = drive_all(mut r, { c =>
+            hosts.push(host_of(c.url))
+            Reply { status: 200 }
+        }, 100)
+        assert calls == 2 && hosts == ["api.test", "other.test"]
+        let why = r.vars.lookup("why") ?? ""
+        assert why.contains("send a secret to api.test")
+        assert (r.vars.lookup("why2") ?? "").contains("other.test")
+        assert r.vars.lookup("fine") == .Some("200")
+        assert !(why.contains("s3cret"))
+    }
+}
+
+test "loops end: retries, requests inside requests and many sends" {
+    provide { Native } {
+        let r = query_run("https://api.test",
+            "pm.execution.retry({max: 50});")
+        let calls = drive_all(mut r, { _ => Reply { status: 500 } }, 500)
+        assert calls == RETRY_MAX + 1 && r.done.len() == 1
+        let last = "Not sent again: it was sent 11 times already"
+        assert r.done[0].logs.contains(last)
+
+        // A request that sends itself goes three deep, then is refused.
+        let own = token_plan()
+        own.name = "Self"
+        own.request.post = r#"
+            pm.sendRequest('Self', (err) => {
+              if (err) pm.environment.set('why', err.message);
+            });"#
+        let deep = Run { plans: [own.clone()], library: [own] }
+        let calls = drive_all(mut deep, { _ => Reply { status: 200 } }, 500)
+        assert calls == SEND_DEPTH + 1
+        assert (deep.vars.lookup("why") ?? "").contains("3 deep")
+
+        let many = query_run("https://api.test", r#"
+            for (let i = 0; i < 11; i++) pm.sendRequest('https://api.test');"#)
+        let calls = drive_all(mut many, { _ => Reply { status: 200 } }, 500)
+        assert calls == 1
+        assert many.done[0].error.contains("10 requests at most")
+
+        let none = query_run("https://api.test", r#"
+            pm.sendRequest({name: 'Nope'}, (e) => pm.test('e', () =>
+              pm.expect(e.message).to.include('named Nope')));"#)
+        let _ = drive_all(mut none, { _ => Reply { status: 200 } }, 500)
+        assert none.done[0].tests.len() == 1 && none.done[0].tests[0].ok
+    }
+}
+
+test "a run goes where setNextRequest says, and not for ever" {
+    provide { Native } {
+        let a = Plan { name: "A", request: Request {
+            url: "a.test/a", post: "pm.execution.setNextRequest('C');"
+        } }
+        let b = Plan { name: "B", request: Request { url: "a.test/b" } }
+        let c = Plan { name: "C", request: Request {
+            url: "a.test/c", post: "postman.setNextRequest(null);"
+        } }
+        let r = Run {
+            plans: [a.clone(), b.clone(), c.clone()], rows: [[], []]
+            runner: true
+        }
+        let seen: Vec<str> = []
+        let _ = drive_all(mut r, { call =>
+            seen.push(call.url.clone())
+            Reply { status: 200 }
+        }, 500)
+        assert seen == [
+            "https://a.test/a", "https://a.test/c", "https://a.test/a"
+            "https://a.test/c"
+        ]
+
+        let again = Plan { name: "Again", request: Request {
+            url: "a.test/x", post: "pm.execution.setNextRequest('Again');"
+        } }
+        let r = Run { plans: [again], runner: true }
+        let calls = drive_all(mut r, { _ => Reply { status: 200 } }, 10_000)
+        assert calls == JUMP_MAX + 1
+        assert r.done[JUMP_MAX].error.contains("more than 1000")
+
+        // Without a run of a folder it is only noted.
+        let one = Run { plans: [a] }
+        let calls = drive_all(mut one, { _ => Reply { status: 200 } }, 50)
+        assert calls == 1 && one.done[0].logs.len() == 1
+    }
+}
