@@ -109,10 +109,13 @@ edge between a request and its reply, the arrows move it.
 ```sh
 venule run "My collection" --environment Staging --junit results.xml
 venule run collection.json --data users.csv --bail
+venule run collection.json --folder "Users / Admin" --method GET --dry-run
 ```
 
-The exit status is 1 if a request or a test failed, and 2 for a mistake.
-`venule run` alone lists the options.
+A request with a `{{name}}` that has no value fails instead of going out;
+`--allow-unset` sends it as it is. `--dry-run` shows what each request would
+send, and sends nothing. The exit status is 1 if a request or a test failed,
+and 2 for a mistake. `venule run --help` lists the options.
 
 ## With AI tools
 

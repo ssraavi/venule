@@ -36,6 +36,26 @@ test "a call has its query, body and sign-in" {
     assert own.header("authorization") == .Some("mine")
 }
 
+test "a file field without a file says which field it is" {
+    let now = at("2026-01-01T00:00:00Z")?
+    let field = Kv { file: true, ..Kv.of(" upload_file ", "") }
+    let r = Request {
+        method: "POST", url: "a.test"
+        body: Body {
+            kind: .Multipart, fields: [Kv.of("n", "1"), field.clone()]
+        }
+    }
+    let made: Result<Call, Refused> = try r.call(Auth {}, now)
+    assert made is .Err(e) && e.why == "Choose a file for upload_file"
+    let off = Kv { on: false, ..field }
+    let parts = Body { kind: .Multipart, fields: [off] }
+    let r2 = Request { body: parts, ..r.clone() }
+    assert r2.call(Auth {}, now)?.method == "POST"
+    let file = Request { body: Body { kind: .File }, ..r.clone() }
+    let none: Result<Call, Refused> = try file.call(Auth {}, now)
+    assert none is .Err(e) && e.why == "Choose a file to send as the body"
+}
+
 test "AWS signing matches the published get-vanilla vector" {
     let now = at("2015-08-30T12:36:00Z")?
     let a = Auth {

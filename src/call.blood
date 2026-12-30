@@ -114,6 +114,18 @@ priv fn Body.payload(b: Body) -> (Payload, str) {
     }
 }
 
+/// Refuses a body that is to send a file but has none chosen.
+priv fn Body.check_files(b: Body) fails { Refused } {
+    if b.kind is .File && b.path.trim().is_empty() {
+        fail Refused { why: "Choose a file to send as the body" }
+    }
+    if !(b.kind is .Multipart) { return }
+    for kv in b.fields {
+        if !kv.live() || !kv.file || !kv.value.trim().is_empty() { continue }
+        fail Refused { why: "Choose a file for ${kv.key.trim()}" }
+    }
+}
+
 /// Builds the call. `auth` is the sign-in to use, already looked up.
 /// `now` is only used to sign for AWS.
 pub fn Request.call(r: Request, auth: Auth, now: std.time.Timestamp) -> Call
@@ -124,6 +136,7 @@ pub fn Request.call(r: Request, auth: Auth, now: std.time.Timestamp) -> Call
     if !method_ok(r.method) {
         fail Refused { why: "Type a method, such as GET or PURGE" }
     }
+    r.body.check_files()?
     let rows = r.query.clone()
     if auth.kind is .ApiKey && auth.in_query {
         rows.push(Kv.of(auth.name, auth.secret))

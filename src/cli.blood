@@ -1,15 +1,22 @@
 /// The command line: `venule run` sends a collection without a window.
 namespace venule.app
 
-priv const USAGE: str = """
+pub const USAGE: str = """
     Usage: venule run COLLECTION [options]
            venule mcp                  lets AI tools use Venule over MCP
+           venule --version            says which Venule this is
 
     COLLECTION is the name of a collection in Venule, or a file that Venule
     can import.
 
       --workspace NAME     look in this workspace
       --environment NAME   use this environment, or a Postman one in a file
+      --folder NAME        run only this folder, by name or as a path
+                           such as "Users / Admin"
+      --method LIST        run only these methods, such as GET or GET,HEAD
+      --dry-run            show what would be sent, and send nothing
+      --allow-unset        send a {{name}} that has no value as it is,
+                           instead of failing the request
       --iterations N       run it N times
       --data FILE          run it once for each row of a CSV or JSON file
       --delay MS           wait between requests
@@ -18,8 +25,13 @@ priv const USAGE: str = """
       --junit FILE         write the results as JUnit XML
       --json FILE          write the results as JSON
 
+      --help               show this
+
     The exit status is 1 if a request or test failed, and 2 for a mistake.
     """
+
+/// What `--version` prints.
+pub fn version_text() -> str { "Venule ${venule.VERSION}" }
 
 /// Runs the script that comes in, for another Venule.
 pub fn script_main() -> u8 needs { std.sys.Stdio, venule.Native } {
@@ -36,6 +48,9 @@ priv struct Wishes {
     turns: str = "1", data: str = "", delay: str = "0", bail: bool = false
     at_once: str = "1"
     junit: str = "", json: str = ""
+    folder: str = "", methods: str = ""
+    dry: bool = false, loose: bool = false
+    help: bool = false, version: bool = false
 }
 
 priv fn read_words(words: Vec<str>) -> Wishes fails { venule.Refused } {
@@ -44,7 +59,14 @@ priv fn read_words(words: Vec<str>) -> Wishes fails { venule.Refused } {
     while i < words.len() {
         let word = words[i].clone()
         i += 1
-        if word == "--bail" { w.bail = true; continue }
+        match word {
+            "--bail" => { w.bail = true; continue }
+            "--dry-run" => { w.dry = true; continue }
+            "--allow-unset" => { w.loose = true; continue }
+            "--help" | "-h" => { w.help = true; continue }
+            "--version" | "-V" => { w.version = true; continue }
+            _ => {}
+        }
         if !word.starts_with("--") {
             if !w.what.is_empty() {
                 fail venule.Refused { why: "Only one collection at a time" }
@@ -66,10 +88,13 @@ priv fn read_words(words: Vec<str>) -> Wishes fails { venule.Refused } {
             "--at-once" => w.at_once = value
             "--junit" => w.junit = value
             "--json" => w.json = value
+            "--folder" => w.folder = value
+            "--method" => w.methods = value
             _ => fail venule.Refused { why: "$word isn't an option" }
         }
     }
-    if w.what.is_empty() { fail venule.Refused { why: USAGE } }
+    let asked = w.help || w.version
+    if w.what.is_empty() && !asked { fail venule.Refused { why: USAGE } }
     w
 }
 
@@ -102,6 +127,11 @@ priv fn run_words(words: Vec<str>, home: str, own_path: str) -> bool
     fails { venule.Refused, bsqlite.Error, std.sys.IoError }
 {
     let w = read_words(words)?
+    if w.help || w.version {
+        let text = if w.help { USAGE.clone() } else { version_text() }
+        std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+        return true
+    }
     // A file runs in a database and a vault of its own that are gone
     // afterwards, so nothing here changes what the window has.
     if std.sys.Fs.exists(w.what)? {
@@ -113,7 +143,7 @@ priv fn run_words(words: Vec<str>, home: str, own_path: str) -> bool
         }
         return ok
     }
-    let db = venule.Store.open(std.path.join(home, "venule.db"))?
+    let db = open_store(home)?
     defer venule.Store.close(move db)
     run_wishes(w, false, own_path, mut db)?
 }
@@ -155,6 +185,7 @@ priv fn run_wishes(
     if id == 0 {
         fail venule.Refused { why: "No collection is named ${w.what}" }
     }
+    if !w.folder.is_empty() { id = s.folder_named(id, w.folder)? }
     if !w.environment.is_empty() {
         s.environment = .None
         if std.sys.Fs.exists(w.environment)? {
@@ -184,6 +215,9 @@ priv fn run_wishes(
     s.delay = w.delay.clone()
     s.bail = w.bail
     s.at_once = w.at_once.clone()
+    s.only_methods = w.methods.clone()
+    s.strict = !w.loose
+    s.dry = w.dry
     s.page = .Runner(id)
     s.run_all(mut db)?
     if !(s.task is .Runner) { fail venule.Refused { why: s.trouble.clone() } }
@@ -242,12 +276,85 @@ fn finish(move w: venule.Wire) -> venule.Reply
     venule.Wire.finish(move w)
 }
 
+/// The folder in a collection that a name or a path such as "a / b" is for.
+/// A path starts below the collection, or at it.
+pub fn App.folder_named(s: App, top: i64, wish: str) -> i64
+    fails { venule.Refused }
+{
+    let wanted = path_words(wish)
+    let found: Vec<i64> = []
+    for id in s.below(top) {
+        if id == top { continue }
+        let path = path_words(s.path_of(id))
+        let inside = path.slice(1, path.len())
+        let name = path[path.len() - 1].clone()
+        let fits = inside == wanted || path == wanted
+            || wanted.len() == 1 && name == wanted[0]
+        if fits { found.push(id) }
+    }
+    if found.len() == 1 { return found[0] }
+    if found.is_empty() {
+        fail venule.Refused { why: "No folder in it is named $wish" }
+    }
+    let why = "${found.len()} folders are named $wish. "
+    why.push("Give its path, such as \"${s.path_of(found[0])}\".")
+    fail venule.Refused { why }
+}
+
+priv fn path_words(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        if !part.trim().is_empty() { out.push(part.trim()) }
+    }
+    out
+}
+
+/// Opens the database in `home`, or says plainly why it can't be.
+pub fn open_store(home: str) -> venule.Store
+    needs { std.sys.Fs, std.sys.Random } fails { venule.Refused }
+{
+    let path = std.path.join(home, "venule.db")
+    let opened: Result<venule.Store, bsqlite.Error> =
+        try venule.Store.open(path)
+    match opened {
+        .Ok(db) => db
+        .Err(e) => fail venule.Refused { why: store_trouble(home, path, e) }
+    }
+}
+
+/// Why the database could not be opened, from what the folder allows.
+priv fn store_trouble(home: str, path: str, e: bsqlite.Error) -> str
+    needs { std.sys.Fs }
+{
+    if e is .Busy || e is .Full { return trouble_of(e) }
+    let probe = std.path.join(home, ".venule-write-test")
+    let wrote: Result<(), std.sys.IoError> =
+        try std.sys.Fs.write(probe, [])
+    let tail = " Set VENULE_HOME to use another folder."
+    match wrote {
+        .Err(io) => {
+            let out = "Venule can't write its database $path: $home can't "
+            out.push("be written to (${io.kind.message()}).$tail")
+            out
+        }
+        .Ok(_) => {
+            // A test file that stays behind is harmless.
+            let _ = try std.sys.Fs.remove(probe)
+            let out = "Venule can't open its database $path. It may "
+            out.push("be damaged, or the file may not be yours.$tail")
+            out
+        }
+    }
+}
+
 priv fn print_outcome(o: venule.Outcome)
     needs { std.sys.Stdio } fails { std.sys.IoError }
 {
-    let word = if o.skipped { "SKIP" } else if o.failed() { "FAIL" }
-        else { "PASS" }
+    let word = if !o.planned.is_empty() { "DRY " } else if o.skipped {
+        "SKIP"
+    } else if o.failed() { "FAIL" } else { "PASS" }
     let out = "$word  ${o.name}"
+    if !o.planned.is_empty() { out.push("  ${o.planned}") }
     if o.reply.status != 0 {
         let took = venule.time_text(o.reply.micros)
         out.push("  ${o.reply.status}  $took")

@@ -35,8 +35,9 @@ pub fn Run.split(r: Run, n: u64) -> Vec<Run> {
     for k in 0..many {
         let one = Run {
             plans: r.plans.clone(), delay_ms: r.delay_ms
-            stop_early: r.stop_early, base: r.base.clone()
-            vars: r.vars.clone(), first: k, stride: many, rows: []
+            stop_early: r.stop_early, strict: r.strict, dry: r.dry
+            base: r.base.clone(), vars: r.vars.clone(), first: k
+            stride: many, rows: []
         }
         for i in 0..r.rows.len() {
             if i % many == k { one.rows.push(r.rows[i].clone()) }
