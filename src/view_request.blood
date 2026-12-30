@@ -4,6 +4,8 @@ namespace venule.app
 priv const HEAD_H: f32 = 92.0
 priv const OPEN_H: f32 = 34.0
 priv const OPEN_W: f32 = 168.0
+/// How wide the list of all the tabs is.
+priv const TABS_W: f32 = 260.0
 /// The line between the request and its reply, with room to hold it by.
 priv const GRIP_H: f32 = 7.0
 
@@ -92,10 +94,12 @@ priv fn grip(s: App, mut v: ui.View<Msg>, upper: f32, whole: f32) {
 
 /// The requests that are open, or as many around this one as fit.
 priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
+    let fit = std.num.max(((w - 60.0) / OPEN_W).to_u64(), 1)
+    // When some are hidden, the button for all of them takes a place.
+    let over = s.tabs.len() > fit
+    if over { fit = std.num.max(((w - 60.0 - HIT) / OPEN_W).to_u64(), 1) }
+    let (first, end) = s.tabs_shown(fit)
     v.row("open", line_box(mut v, OPEN_H, PANEL)) { mut v =>
-        let fit = std.num.max(((w - 60.0) / OPEN_W).to_u64(), 1)
-        let first = if s.tab >= fit { s.tab + 1 - fit } else { 0 }
-        let end = std.num.min(first + fit, s.tabs.len())
         let row = v.scope_id()
         for i in first..end {
             let on = i == s.tab
@@ -134,7 +138,29 @@ priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
             } })
         }
         bare(mut v, "new", .Plus, "New request", .NewRequest)
+        if over {
+            v.spacer("gap", .Fill, .Fill)
+            let c = Choices {
+                w: TABS_W, labels: s.tab_labels(), at: .Some(s.tab)
+            }
+            icon_choices(s, mut v, "all", .Down, "All tabs", .AllTabs, c)
+        }
     }
+    if over { tabs_wheel(mut v, first, s.tabs.len() - fit) }
+}
+
+/// The wheel goes along the tabs, when not all of them fit.
+priv fn tabs_wheel(mut v: ui.View<Msg>, first: u64, most: u64) {
+    v.on_input({ move e => match e.kind {
+        .Wheel { dx, dy, .. } => {
+            let by = if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }
+            if by == 0.0 { return .Pass }
+            let to = if by > 0.0 { std.num.min(first + 1, most) }
+                else if first > 0 { first - 1 } else { 0 }
+            if to == first { .Take } else { .Send(.TabsFrom(to)) }
+        }
+        _ => .Pass
+    } })
 }
 
 /// The menu of tab `i`, as wide as the tab and right under it. It takes no
