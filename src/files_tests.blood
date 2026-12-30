@@ -1,0 +1,118 @@
+/// Files the user picks, results that are opened, and the icons.
+namespace venule.app
+
+test "a file is written where the folder can't be read" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let shut = std.path.join(dir.path(), "shut")
+        std.sys.Fs.make_dir_all(shut)?
+        let file = std.path.join(shut, "a.json")
+        let cmd = std.sys.argv_command(["/bin/chmod", "300", shut.clone()])
+        let _ = std.sys.Process.run(cmd)?
+        venule.put_file(file, std.bytes.of_str("one"))?
+        venule.put_file(file, std.bytes.of_str("two"))?
+        assert std.sys.Fs.read_text(file)? == "two"
+        let cmd = std.sys.argv_command(["/bin/chmod", "700", shut.clone()])
+        let _ = std.sys.Process.run(cmd)?
+        // Nothing else is left behind.
+        assert std.sys.Fs.list(shut)?.len() == 1
+    }
+}
+
+test "what became of a picked file is told" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+
+        let gone = std.path.join(dir.path(), "gone.json")
+        r.s.picked(.Import, gone, mut db)
+        r.frame()
+        assert r.s.page is .Import && r.s.from_file == gone
+        assert r.s.trouble.contains("No such file") && r.s.incoming is .None
+        r.tell(.Hush, mut db)
+        assert r.s.trouble.is_empty()
+
+        let file = std.path.join(dir.path(), "in.json")
+        std.sys.write_text(file, venule.SAMPLE)?
+        r.s.picked(.Import, file, mut db)
+        r.frame()
+        assert r.s.from_file == file && r.s.incoming is .Some(_)
+        r.tell(.RunImport, mut db)
+        let top = r.s.folders[0].id
+
+        let out = std.path.join(dir.path(), "out.json")
+        r.s.picked(.Export(top), out, mut db)
+        r.frame()
+        assert r.s.said.contains(out) && r.s.trouble.is_empty()
+        let nowhere = std.path.join(dir.path(), "no/such/out.json")
+        r.s.picked(.Export(top), nowhere, mut db)
+        assert r.s.said.is_empty() && r.s.trouble.contains(nowhere)
+
+        r.s.picked(.Body, file, mut db)
+        assert r.s.request.body.path == file
+        let no = std.sys.io(.Denied, file)
+        assert venule.file_trouble(no, file).contains(file)
+    }
+}
+
+test "a result of a run can be opened" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.import_text(venule.SAMPLE, mut db)?
+        r.tell(.Page(.Runner(r.s.folders[0].id)), mut db)
+        r.s.results = [
+            venule.Outcome {
+                name: "One", reply: venule.Reply {
+                    status: 200, head: "X-One: 1"
+                    body: std.bytes.of_str("{\"a\": 1}")
+                }
+                tests: [venule.Check { name: "fine", ok: true }]
+            }
+            venule.Outcome {
+                name: "Two", reply: venule.Reply { error: "No answer" }
+            }
+        ]
+        r.tell(.Look(0), mut db)
+        assert r.s.seen.text.contains("\"a\"")
+        r.tell(.LookAt(.Head), mut db)
+        assert r.s.seen.text.contains("X-One")
+        r.tell(.LookAt(.Checks), mut db)
+        assert r.s.seen.text.contains("PASS  fine")
+        r.tell(.LookAt(.Reply), mut db)
+        r.tell(.Look(1), mut db)
+        assert r.s.seen.text == "No answer"
+        r.tell(.Look(1), mut db)
+        assert r.s.looked is .None
+        r.s.results[1] = venule.Outcome { error: "Not sent" }
+        r.tell(.Look(1), mut db)
+        assert r.s.seen.text == "Not sent"
+    }
+}
+
+test "every icon is drawn whole" {
+    let box = ui.Rect.new(0.0, 0.0, 24.0, 24.0)
+    for i in ICONS {
+        let c = ui.canvas.Ctx.new(box, 0)
+        let st = ui.canvas.StrokeStyle.plain(rgb(INK))
+        assert trace(mut c, i.path(), 1.0, st) && c.len() > 0
+        assert c.dropped() == 0
+    }
+    let c = ui.canvas.Ctx.new(box, 0)
+    let st = ui.canvas.StrokeStyle.plain(rgb(INK))
+    assert !trace(mut c, "M1 1l2 2", 1.0, st)
+}

@@ -1,0 +1,322 @@
+/// The icons: SVG paths in a box of 24 by 24, and what draws them. Drawing
+/// them here makes them look the same on every system.
+namespace venule.app
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    Plus, Close, Settings, Find, More, Save, Copy, Trash, File, Folder
+    FolderAdd, Export, Import, Play, Stop, Back, Right, Down, Up, Clock
+    Environment, Workspace, Show, Hide, Globe, Server, Link, Fit, Cookie
+    Plugin, Text, Warning
+}
+
+pub const ICONS: [Icon; 32] = [
+    .Plus, .Close, .Settings, .Find, .More, .Save, .Copy, .Trash, .File
+    .Folder, .FolderAdd, .Export, .Import, .Play, .Stop, .Back, .Right
+    .Down, .Up, .Clock, .Environment, .Workspace, .Show, .Hide, .Globe
+    .Server, .Link, .Fit, .Cookie, .Plugin, .Text
+    .Warning
+]
+
+pub fn Icon.path(i: Icon) -> str {
+    match i {
+        .Plus => "M12 5V19M5 12H19"
+        .Close => "M6.5 6.5L17.5 17.5M17.5 6.5L6.5 17.5"
+        .Settings => {
+            let p = "M9 12A3 3 0 1 1 15 12A3 3 0 1 1 9 12"
+            p.push("M5 12A7 7 0 1 1 19 12A7 7 0 1 1 5 12")
+            p.push("M12 5V2.5M12 19V21.5M5 12H2.5M19 12H21.5")
+            p.push("M7.1 7.1L5.3 5.3M16.9 16.9L18.7 18.7")
+            p.push("M16.9 7.1L18.7 5.3M7.1 16.9L5.3 18.7")
+            p
+        }
+        .Find => "M4 10.5A6.5 6.5 0 1 1 17 10.5A6.5 6.5 0 1 1 4 10.5M15.2 15.2L20 20"
+        .More => "M4 7H20M4 12H20M4 17H20"
+        .Save => "M4 4H16L20 8V20H4ZM8 4V9H15V4M8 20V14H16V20"
+        .Copy => "M9 9H20V20H9ZM5.5 15H4V4H15V5.5"
+        .Trash => "M4 7H20M9 7V4H15V7M6 7L7 20H17L18 7M10 11V16M14 11V16"
+        .File => "M6 3H14L19 8V21H6ZM14 3V8H19"
+        .Folder => "M3 5H9L11 8H21V19H3Z"
+        .FolderAdd => "M3 5H9L11 8H21V19H3ZM12 10.5V16.5M9 13.5H15"
+        .Export => "M12 15.5V4M7.5 8.5L12 4L16.5 8.5M4 15V20H20V15"
+        .Import => "M12 4V15.5M7.5 11L12 15.5L16.5 11M4 15V20H20V15"
+        .Play => "M7 4.5L19 12L7 19.5Z"
+        .Stop => "M6 6H18V18H6Z"
+        .Back => "M20 12H4M10.5 5.5L4 12L10.5 18.5"
+        .Right => "M9 6L15 12L9 18"
+        .Down => "M6 9L12 15L18 9"
+        .Up => "M6 15L12 9L18 15"
+        .Clock => "M3.5 12A8.5 8.5 0 1 1 20.5 12A8.5 8.5 0 1 1 3.5 12M12 7V12L15.5 14"
+        .Environment => "M12 3.5L21 8.5L12 13.5L3 8.5ZM3 13.5L12 18.5L21 13.5"
+        .Workspace => "M4 4H10.5V10.5H4ZM13.5 4H20V10.5H13.5ZM4 13.5H10.5V20H4ZM13.5 13.5H20V20H13.5Z"
+        .Show => {
+            let p = "M2 12C4.5 7.8 8 5.5 12 5.5C16 5.5 19.5 7.8 22 12"
+            p.push("C19.5 16.2 16 18.5 12 18.5C8 18.5 4.5 16.2 2 12Z")
+            p.push("M9 12A3 3 0 1 1 15 12A3 3 0 1 1 9 12")
+            p
+        }
+        .Hide => "M2 12C4.5 7.8 8 5.5 12 5.5C16 5.5 19.5 7.8 22 12C19.5 16.2 16 18.5 12 18.5C8 18.5 4.5 16.2 2 12ZM4 20L20 4"
+        .Globe => {
+            let p = "M3.5 12A8.5 8.5 0 1 1 20.5 12A8.5 8.5 0 1 1 3.5 12"
+            p.push("M3.5 12H20.5M12 3.5C7.5 8 7.5 16 12 20.5")
+            p.push("C16.5 16 16.5 8 12 3.5")
+            p
+        }
+        .Server => "M4 4.5H20V10.5H4ZM4 13.5H20V19.5H4ZM7.5 7.5H8M7.5 16.5H8"
+        .Link => "M10 5H5V19H19V14M13.5 4H20V10.5M20 4L11 13"
+        .Fit => "M5 12.5L10 17.5L19 7"
+        .Cookie => {
+            let p = "M3.5 12A8.5 8.5 0 1 1 20.5 12A8.5 8.5 0 1 1 3.5 12"
+            p.push("M9 9H9.3M14.5 8.5H14.8M8.5 14.5H8.8M14 14H14.3")
+            p
+        }
+        .Plugin => "M8 4V9M16 4V9M5 9H19V12L15 16H9L5 12ZM12 16V21"
+        .Warning => "M12 4L21 20H3ZM12 10V14.5M12 17H12.2"
+        .Text => "M5 7V5H19V7M12 5V19M9 19H15"
+    }
+}
+
+/// Reads the numbers and letters of an SVG path.
+priv struct Reader { d: str, at: u64 = 0 }
+
+priv fn Reader.skip(mut r: Reader) {
+    while r.at < r.d.len() && (r.d.byte(r.at) == ' ' || r.d.byte(r.at) == ',') {
+        r.at += 1
+    }
+}
+
+/// The next letter, or nothing if a number or the end comes first.
+priv fn Reader.letter(mut r: Reader) -> Option<u8> {
+    r.skip()
+    if r.at >= r.d.len() { return .None }
+    let c = r.d.byte(r.at)
+    if c < 'A' || c > 'Z' { return .None }
+    r.at += 1
+    .Some(c)
+}
+
+priv fn Reader.number(mut r: Reader) -> f32 {
+    r.skip()
+    let from_ = r.at
+    while r.at < r.d.len() {
+        let c = r.d.byte(r.at)
+        let more = c >= '0' && c <= '9' || c == '.' || c == '-' && r.at == from_
+        if !more { break }
+        r.at += 1
+    }
+    let n: Option<f64> = try std.num.parse_f64(r.d[from_..r.at])
+    (n ?? 0.0).to_f32()
+}
+
+priv fn Reader.point(mut r: Reader, k: f32) -> ui.canvas.Pt {
+    let x = r.number() * k
+    ui.canvas.Pt.new(x, r.number() * k)
+}
+
+/// Draws a path `k` times its size. It knows the absolute commands M, L, H,
+/// V, C, Z, and A for parts of a circle. Says whether that was all of it.
+pub fn trace(
+    mut c: ui.canvas.Ctx, d: str, k: f32, st: ui.canvas.StrokeStyle,
+) -> bool {
+    let r = Reader { d: d.clone() }
+    let start = ui.canvas.Pt.new(0.0, 0.0)
+    let at = start
+    while r.letter() is .Some(what) {
+        let to = at
+        match what {
+            'M' => { to = r.point(k); start = to }
+            'L' => { to = r.point(k); c.line(at, to, st) }
+            'H' => { to.x = r.number() * k; c.line(at, to, st) }
+            'V' => { to.y = r.number() * k; c.line(at, to, st) }
+            'Z' => { to = start; c.line(at, to, st) }
+            'C' => {
+                let one = r.point(k)
+                let two = r.point(k)
+                to = r.point(k)
+                c.cubic_bezier(at, one, two, to, st)
+            }
+            'A' => {
+                let radius = r.number() * k
+                let _ = r.number()
+                let _ = r.number()
+                let large = r.number() > 0.5
+                let sweep = r.number() > 0.5
+                to = r.point(k)
+                round(mut c, at, to, radius, large == sweep, sweep, st)
+            }
+            _ => return false
+        }
+        at = to
+    }
+    r.at == d.len()
+}
+
+/// The part of a circle from `a` to `b`.
+priv fn round(
+    mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, radius: f32,
+    left: bool, sweep: bool, st: ui.canvas.StrokeStyle,
+) {
+    let x = (a.x - b.x) / 2.0
+    let y = (a.y - b.y) / 2.0
+    let half = x * x + y * y
+    if half <= 0.0 { return }
+    let far = std.f32.sqrt(
+        std.num.max((radius * radius - half) / half, 0.0),
+    )
+    if left { far = -far }
+    let mid = ui.canvas.Pt.new(
+        (a.x + b.x) / 2.0 + far * y, (a.y + b.y) / 2.0 - far * x,
+    )
+    let from_ = std.f32.atan2(a.y - mid.y, a.x - mid.x)
+    let to = std.f32.atan2(b.y - mid.y, b.x - mid.x)
+    let turn: f32 = 6.2831855
+    if sweep && to < from_ { to += turn }
+    if !sweep && to > from_ { to -= turn }
+    c.arc(mid, radius, from_, to, st)
+}
+
+fn icon(mut v: ui.View<Msg>, key: str, i: Icon, size: f32, ink: u32) {
+    let st = ui.canvas.StrokeStyle {
+        width: std.num.max(size / 24.0 * 2.0, 1.3), ink: rgb(ink)
+        caps: ui.CAP_ROUND
+    }
+    v.canvas_static(key, ui.Size { w: size, h: size }, { mut c =>
+        let _ = trace(mut c, i.path(), size / 24.0, st)
+    })
+    v.decorative()
+}
+
+/// Lays an icon over a control, `left` from its edge.
+priv fn icon_over(
+    mut v: ui.View<Msg>, i: Icon, size: f32, left: f32, ink: u32,
+) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 }
+    })
+    let whole = ui.Box { h: .Fill, align: .Center, style: st }
+    v.row("over", whole) { mut v =>
+        v.decorative()
+        icon(mut v, "icon", i, size, ink)
+    }
+}
+
+/// A button with an icon before its label.
+fn marked(mut v: ui.View<Msg>, key: str, i: Icon, label: str, move msg: Msg) {
+    let font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let w = v.measure_text(label, font) + 37.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(26.0) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style {
+            font, color: .Some(rgb(INK)), bg: .Some(ui.Color.clear())
+            hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(EDGE))
+            radius: 6.0, focus_for: id
+            pad: ui.Insets { left: 28.0, top: 4.0, right: 6.0, bottom: 4.0 }
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        icon_over(mut v, i, 14.0, 8.0, SOFT)
+    }
+}
+
+/// A button that is only an icon. Screen readers get the label.
+fn bare(mut v: ui.View<Msg>, key: str, i: Icon, label: str, move msg: Msg) {
+    bare_sized(mut v, key, i, label, 28.0, 15.0, move msg)
+}
+
+fn bare_sized(
+    mut v: ui.View<Msg>, key: str, i: Icon, label: str, side: f32,
+    size: f32, move msg: Msg,
+) {
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISED))
+            pressed_bg: .Some(rgb(EDGE)), radius: 6.0, focus_for: id
+        })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        icon_over(mut v, i, size, (side - size) * 0.5, SOFT)
+    }
+}
+
+/// A menu that opens under a button, with an icon in front if there is one.
+fn drop_menu(
+    mut v: ui.View<Msg>, key: str, w: f32, mark: Option<Icon>, empty: str,
+    labels: [str], at: Option<u64>, open: bool, move toggle: Msg,
+) {
+    drop_marked(mut v, key, w, mark, empty, labels, [], at, open, move toggle)
+}
+
+/// A menu with an icon for each line, or for none.
+fn drop_marked(
+    mut v: ui.View<Msg>, key: str, w: f32, mark: Option<Icon>, empty: str,
+    labels: [str], marks: [Icon], at: Option<u64>, open: bool,
+    move toggle: Msg,
+) {
+    // A fixed height keeps the button still when its menu opens.
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(34.0), gap: 4.0 }) { mut v =>
+        v.stack("trigger", ui.Box { h: .Fixed(34.0) }) { mut v =>
+            let id = v.scope_id().child("action")
+            let label = if at is .Some(i) && i < labels.len() {
+                labels[i].clone()
+            } else { empty.clone() }
+            let left: f32 = if mark is .Some(_) { 32.0 } else { 11.0 }
+            let st = v.style(ui.Style {
+                pad: ui.Insets { left, top: 8.0, right: 28.0, bottom: 8.0 }
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR), radius: 6.0
+                bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED))
+                border: .Some(rgb(EDGE)), border_w: 1.0
+                color: .Some(rgb(INK)), focus_for: id
+            })
+            v.button_box("action", label, .Fill, .Fill, st, move toggle)
+            v.describe(if open { ui.EXPANDED } else { 0 }, "")
+            if mark is .Some(i) { icon_over(mut v, i, 14.0, 10.0, QUIET) }
+            let end = v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 }
+            })
+            let whole = ui.Box { h: .Fill, align: .Center, style: end }
+            v.row("end", whole) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fill, .Fill)
+                icon(mut v, "way", if open { .Up } else { .Down }, 13.0, QUIET)
+            }
+        }
+        if open { menu_items(mut v, labels, marks, at) }
+    }
+}
+
+priv fn menu_items(
+    mut v: ui.View<Msg>, labels: [str], marks: [Icon], at: Option<u64>,
+) {
+    if labels.is_empty() { return }
+    let look = v.style(ui.Style {
+        pad: ui.Insets.all(4.0), radius: 7.0, border_w: 1.0
+        bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), shadow_blur: 14.0
+        shadow_dy: 5.0, shadow_alpha: 0.35, overlay: true
+        blocks_input: false
+    })
+    v.col("menu", ui.Box { h: .Hug, gap: 2.0, style: look }) { mut v =>
+        for i in 0..labels.len() {
+            let on = at == .Some(i)
+            v.stack_ix(i, ui.Box { h: .Fixed(28.0) }) { mut v =>
+                let id = v.scope_id().child("item")
+                let st = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                    radius: 5.0, pad: ui.Insets {
+                        left: if i < marks.len() { 30.0 } else { 8.0 }
+                        top: 5.0, right: 8.0, bottom: 5.0
+                    }
+                    bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
+                    hover_bg: .Some(rgb(RAISED)), focus_for: id
+                    color: .Some(rgb(if on { INK } else { SOFT }))
+                })
+                v.button_box("item", labels[i], .Fill, .Fill, st, .Pick(i))
+                let told = if on { ui.SELECTABLE | ui.SELECTED }
+                    else { ui.SELECTABLE }
+                v.describe(told, "")
+                if i < marks.len() {
+                    icon_over(mut v, marks[i], 14.0, 8.0, QUIET)
+                }
+            }
+        }
+    }
+}

@@ -3,7 +3,8 @@ namespace venule.app
 
 priv fn reveal_button(s: App, mut v: ui.View<Msg>) {
     let label = if s.reveal { "Hide secrets" } else { "Show secrets" }
-    small(mut v, "reveal", label, .Reveal)
+    marked(mut v, "reveal", if s.reveal { .Hide } else { .Show }, label
+        .Reveal)
 }
 
 fn folder_page(s: App, mut v: ui.View<Msg>, _w: f32, h: f32) {
@@ -11,18 +12,15 @@ fn folder_page(s: App, mut v: ui.View<Msg>, _w: f32, h: f32) {
     let .Some(at) = s.folder_at(id) else { return }
     v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
         name_field(mut v, s.folders[at].name, "Folder")
-        small(mut v, "request", "+ Request", .NewRequest)
-        small(mut v, "folder", "+ Folder", .NewFolder(.Some(id)))
-        small(mut v, "run", "Run", .Page(.Runner(id)))
-        small(mut v, "mock", "Mock", .MocksFrom(id))
-        v.col("export", ui.Box { w: .Fixed(110.0),
-            h: .Fixed(34.0) }) { mut v =>
-            let open = s.menu is .Export
-            ui.kit.select(
-                mut v, "menu", "Export", s.export_names(), .None, open, .Dark
-                .Export(id), { i => Msg.Pick(i) },
-            )
-        }
+        marked(mut v, "request", .Plus, "Request", .NewRequest)
+        marked(mut v, "folder", .FolderAdd, "Folder", .NewFolder(.Some(id)))
+        marked(mut v, "run", .Play, "Run", .Page(.Runner(id)))
+        marked(mut v, "mock", .Server, "Mock", .MocksFrom(id))
+        let open = s.menu is .Export
+        drop_menu(
+            mut v, "export", 124.0, .Some(.Export), "Export", s.export_names()
+            .None, open, .Export(id),
+        )
         reveal_button(s, mut v)
         delete_button(s, mut v)
     }
@@ -31,7 +29,8 @@ fn folder_page(s: App, mut v: ui.View<Msg>, _w: f32, h: f32) {
     v.row("head", ui.Box { align: .Center }) { mut v =>
         heading(mut v, "h1", "Sign-in for everything in this folder")
         v.space()
-        small(mut v, "copy", "Duplicate", .Duplicate)
+        marked(mut v, "copy", .Copy, "Duplicate", .Duplicate)
+        v.spacer("end", .Fixed(6.0), .Fixed(1.0))
     }
     v.col("sign", ui.Box { h: .Fixed(upper) }) { mut v => sign_in(s, mut v) }
     rule(mut v, "edge2")
@@ -94,7 +93,7 @@ priv fn used_for(s: App, mut v: ui.View<Msg>) {
         names.push(name.clone())
     }
     choice(mut v, "for", 190.0, names, .Some(on), s, .UsedFor)
-    small(mut v, "copy", "Duplicate", .Duplicate)
+    marked(mut v, "copy", .Copy, "Duplicate", .Duplicate)
 }
 
 /// What holds for the whole app.
@@ -104,7 +103,7 @@ fn settings_page(s: App, mut v: ui.View<Msg>) {
     }
     rule(mut v, "edge")
     let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
-    v.col("page", ui.Box { h: .Fill, gap: 8.0, style: pad }) { mut v =>
+    v.scroll("page", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
         let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
         v.row("history", line) { mut v =>
             let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
@@ -115,6 +114,29 @@ fn settings_page(s: App, mut v: ui.View<Msg>) {
             let how = "in each workspace. Sending removes what is over that."
             say(mut v, "how", how, QUIET)
         }
+        say(mut v, "keys", "Shortcuts", INK)
+        for i in 0..s.keys.len() {
+            v.row_ix(i, line) { mut v =>
+                let (_, label, usual) = DEEDS[i].clone()
+                let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+                v.text_box("label", label, .Fixed(120.0), .Hug, st)
+                let hint = if usual.is_empty() { "None" } else { usual }
+                let w: ui.Sizing = .Fixed(170.0)
+                entry(mut v, "keys", hint, w, s.keys[i], .Shortcut(i))
+                say(mut v, "trouble", s.key_trouble(i), BAD)
+            }
+        }
+        say(mut v, "about", "Venule ${venule.VERSION}", INK)
+        v.row("news", line) { mut v =>
+            small(mut v, "ask", "Look for a newer version", .AskNews)
+            say(mut v, "text", s.news.text, SOFT)
+            if !s.news.page.is_empty() {
+                marked(mut v, "open", .Link, "Open its page", .OpenNews)
+            }
+        }
+        let label = "Look at each start. This asks GitHub, and sends "
+        label.push("nothing about you.")
+        check_line(mut v, "start", label, s.news_on, .Flag(.News))
     }
 }
 
@@ -182,18 +204,27 @@ priv fn coming_row(
 fn import_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
         page_title(mut v, "Import")
-        small(mut v, "pick", "Choose a file", .PickImport)
+        marked(mut v, "pick", .File, "Choose a file", .PickImport)
         if s.incoming is .Some(_) {
-            small(mut v, "back", "Back", .ImportCancel)
+            marked(mut v, "back", .Back, "Back", .ImportCancel)
             main_button(mut v, "run", "Import these", .RunImport)
         } else { main_button(mut v, "run", "Look at the text", .RunImport) }
     }
     rule(mut v, "edge")
+    if !s.from_file.is_empty() {
+        v.row("file", line_box(mut v, 34.0, PANEL)) { mut v =>
+            icon(mut v, "mark", .File, 14.0, QUIET)
+            let st = word(mut v, 12.0, ui.FACE_MONO, SOFT)
+            v.text_box("path", s.from_file, .Fill, .Fixed(17.0), st)
+        }
+        rule(mut v, "edge3")
+    }
     if s.incoming is .Some(all) { incoming(all, mut v); return }
     let hint = "Postman, OpenAPI, HAR, Insomnia, Bruno, .http files, curl "
     hint.push("commands and Restman's database. Choose a file, or paste.")
     v.col("hint", ui.Box { h: .Fixed(46.0) }) { mut v => note(mut v, hint) }
-    let half = std.f32.round((h - 92.0) * 0.5)
+    let used: f32 = if s.from_file.is_empty() { 92.0 } else { 127.0 }
+    let half = std.f32.round((h - used) * 0.5)
     pane(mut v, "code", s, .Paste, w, half)
     rule(mut v, "edge2")
     if !s.report.is_empty() {

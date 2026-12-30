@@ -60,6 +60,11 @@ def main():
             """Always fails."""
             context.abort(grpc.StatusCode.NOT_FOUND, "no such item")
 
+        def Chat(self, request_iterator, context):
+            """Answers each item as soon as it comes, and counts them."""
+            for number, item in enumerate(request_iterator, 1):
+                yield messages.Item(item_name=item.item_name + "!", id=number)
+
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
     services.add_ShopServicer_to_server(Shop(), server)
     names = (

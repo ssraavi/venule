@@ -48,7 +48,18 @@ fn App.send(mut s: App, mut db: venule.Store)
     s.clear_reply()
     s.sent = s.edited_request()
     if s.sent.method == "WS" { s.socket_press(); return }
-    if s.sent.method == "GRPC" { s.send_grpc(); return }
+    if s.sent.method == "GRPC" {
+        // While a call is open, this sends one more message on it.
+        if s.live_here() && s.socket_open {
+            let text = venule.fill(s.sent.body.text, s.vars())
+            s.socket = .Some(.Send(text))
+            s.show_lines()
+            return
+        }
+        s.live_uid = 0
+        s.send_grpc()
+        return
+    }
     let plan = s.plan()
     s.load_tokens([plan.clone()], mut db)
     s.run = venule.Run { plans: [plan], vars: s.vars() }
@@ -116,10 +127,45 @@ fn App.get_schema(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
         s.reflect_on()
         return
     }
+    s.load_proto_file()
+}
+
+/// Reads the schema from the file of this request.
+fn App.load_proto_file(mut s: App) needs { std.sys.Fs } {
+    let path = venule.fill(s.request.body.path, s.vars()).trim()
     let made: Result<proto.gen.Schema, venule.Refused> =
         try venule.load_proto(path)
     match made {
         .Ok(schema) => s.use_schema(schema)
+        .Err(e) => s.failure = e.why.clone()
+    }
+}
+
+/// Whether the lines of a gRPC call belong to this tab.
+pub fn App.live_here(s: App) -> bool {
+    s.request.method == "GRPC" && s.live_uid != 0
+        && s.tabs[s.tab].uid == s.live_uid
+}
+
+/// Opens a gRPC call that messages can be sent on one by one.
+fn App.live_open(mut s: App) needs { std.sys.Fs } {
+    let .Some(m) = s.method_open() else {
+        s.failure = "Get the schema and choose a method first."
+        return
+    }
+    let .Some(schema) = s.schema else { return }
+    let made: Result<venule.Call, venule.Refused> =
+        try s.grpc_ready(m.path, [])
+    // The messages go through curl's input, not through this file.
+    let _ = try std.sys.Fs.remove(s.body_file())
+    match made {
+        .Ok(c) => {
+            s.socket_lines = []
+            s.live_uid = s.tabs[s.tab].uid
+            s.socket = .Some(.Live(venule.LiveCall {
+                call: c.clone(), schema: schema.clone(), method: m
+            }))
+        }
         .Err(e) => s.failure = e.why.clone()
     }
 }
@@ -233,6 +279,7 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     }
     s.total = s.run.total()
     s.results = []
+    s.looked = .None
     let many: Option<u64> = try std.num.parse_u64(s.at_once.trim())
     s.lanes = []
     if s.total == 0 {
@@ -268,7 +315,7 @@ fn App.get_token(mut s: App) {
     s.token_auth = auth.clone()
     if auth.grant is .Code {
         s.browse = .Some(auth)
-        s.trouble = "Go on in the browser."
+        s.said = "Go on in the browser."
         return
     }
     let made: Result<venule.Call, venule.Refused> = try auth.token_call("")
@@ -285,6 +332,7 @@ pub fn App.token_step(
             c.transport = s.transport.clone()
             s.single = .Some(c)
             s.trouble = ""
+            s.said = ""
             s.begin(.Token)
         }
         .Err(e) => s.trouble = e.why.clone()
@@ -444,6 +492,10 @@ pub fn App.replied(mut s: App, r: venule.Reply, mut db: venule.Store)
         .Graphql => {
             s.stop()
             let text = venule.graphql_schema(r.body)
+            s.gql = venule.Gql.read(r.body)
+            s.gql_url = s.request.url.clone()
+            s.gql_trail = []
+            s.gql_find = ""
             s.show_reply(r)
             if text is .Some(text) {
                 s.reply = venule.Code.of(text, "", false)
@@ -483,6 +535,11 @@ pub fn App.show_lines(mut s: App) {
         out.push("$mark${l.text}\n")
     }
     s.reply = venule.Code.of(out, "", false)
+}
+
+/// The same for a gRPC call, if its tab is the one on the screen.
+pub fn App.show_live(mut s: App) {
+    if s.live_here() { s.show_lines() }
 }
 
 /// The results of a run as a file.

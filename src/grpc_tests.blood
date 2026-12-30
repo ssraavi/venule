@@ -9,7 +9,7 @@ test "messages go to bytes and back" {
     provide { std.sys.Host } {
         let s = load_proto("tests/hello.proto")?
         let all = methods_of(s)
-        assert all.len() == 4 && all[0].path == "shop.v1.Shop/Echo"
+        assert all.len() == 5 && all[0].path == "shop.v1.Shop/Echo"
         let v = std.json.decode_value_bytes(std.bytes.of_str(ITEM), 20)?
         let bytes = encode_message(s, "shop.v1.Item", v)?
         assert decode_message(s, "shop.v1.Item", bytes, 0)?
@@ -48,7 +48,7 @@ test "a server describes itself and answers every kind of call" {
         assert g.error == ""
         let .Some(s) = g.schema else { assert false; return }
         let all = methods_of(s)
-        assert all.len() == 4
+        assert all.len() == 5
         let want = [
             "{\"itemName\":\"aBearer T\",\"id\":\"9\"}"
             "[{\"itemName\":\"a\",\"id\":\"0\"}", "a+b",
@@ -70,5 +70,53 @@ test "a server describes itself and answers every kind of call" {
             if !fits { dbg(shown); dbg(got.head) }
             assert fits
         }
+
+        // One that stays open: each answer comes before the next question.
+        let l = Live.open(LiveCall {
+            call: grpc_call(r, auth, all[4].path, "")?, schema: s.clone()
+            method: all[4].clone()
+        })?
+        defer Live.drop(move l)
+        for i in 1..=3u64 {
+            l.send("{\n \"itemName\": \"m$i\"}")
+            let want = "{\"itemName\":\"m$i!\",\"id\":\"$i\"}"
+            assert waits_for(mut l, .Got, want)
+        }
+        l.send("nonsense")
+        assert l.lines[l.lines.len() - 1].text.contains("isn't JSON")
+        l.finish()
+        assert waits_for(mut l, .Note, "Ended well") && l.over
+    }
+}
+
+/// Waits up to five seconds for a line.
+priv fn waits_for(mut l: Live, way: Way, text: str) -> bool
+    needs { std.sys.Clock }
+{
+    for _ in 0..1000u64 {
+        let _ = l.pump()
+        for line in l.lines {
+            if line.way == way && line.text == text { return true }
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    for line in l.lines { dbg(line.text.clone()) }
+    false
+}
+
+test "the settings of an open call end with a dot of their own" {
+    provide { std.sys.Host } {
+        let s = load_proto("tests/hello.proto")?
+        let m = methods_of(s)[4].clone()
+        let r = Request { url: "http://a.test", headers: [Kv.of("X", "1\n.")] }
+        let c = LiveCall {
+            call: grpc_call(r, Auth {}, m.path, "gone")?, schema: s, method: m
+        }
+        let text = c.config()
+        let dots: u64 = 0
+        for line in text.split("\n") { if line == "." { dots += 1 } }
+        assert dots == 1 && text.ends_with("\n.\n")
+        assert !text.contains("gone") && !text.contains("max-time")
+        assert text.contains("http2-prior-knowledge")
     }
 }

@@ -35,7 +35,13 @@ priv fn Asking.mac(a: Asking) -> str {
             "choose file name with prompt \"Export\" default name $file"
         }
     }
-    "POSIX path of ($what)"
+    // Without the lines before the last, the keyboard stays with Venule.
+    let app = "current application's NSApplication's sharedApplication()"
+    let out = "use framework \"AppKit\"\nuse scripting additions\n"
+    out.push("$app's setActivationPolicy:1\n")
+    out.push("$app's activateIgnoringOtherApps:true\n")
+    out.push("POSIX path of ($what)")
+    out
 }
 
 priv fn Asking.windows(a: Asking) -> str {

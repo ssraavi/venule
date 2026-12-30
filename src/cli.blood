@@ -224,8 +224,12 @@ priv fn run_wishes(
     }
     s.results = s.run.done.clone()
     std.sys.Stdio.write_out(std.bytes.of_str("\n${s.run_text()}\n"))?
-    if !w.junit.is_empty() { std.sys.write_text(w.junit, s.run_file(true))? }
-    if !w.json.is_empty() { std.sys.write_text(w.json, s.run_file(false))? }
+    if !w.junit.is_empty() {
+        venule.put_file(w.junit, std.bytes.of_str(s.run_file(true)))?
+    }
+    if !w.json.is_empty() {
+        venule.put_file(w.json, std.bytes.of_str(s.run_file(false)))?
+    }
     for o in s.results { if o.failed() { return false } }
     true
 }

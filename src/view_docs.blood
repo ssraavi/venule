@@ -1,0 +1,113 @@
+/// Looking around in a GraphQL schema.
+namespace venule.app
+
+/// A schema can have thousands of names. More than this is slow to draw.
+priv const DOCS_MAX: u64 = 200
+
+fn App.has_docs(s: App) -> bool {
+    s.gql is .Some(_) && s.request.body.kind is .Graphql
+        && s.gql_url == s.request.url
+}
+
+fn docs_bar(s: App, mut v: ui.View<Msg>) {
+    entry(
+        mut v, "find", "Find a type or field", .Fixed(200.0), s.gql_find
+        .GqlFind,
+    )
+}
+
+fn docs(s: App, mut v: ui.View<Msg>) {
+    let .Some(g) = s.gql else { return }
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
+    let whole = ui.Box { h: .Fill, gap: 2.0, style: pad }
+    v.scroll("docs", whole) { mut v =>
+        if !s.gql_find.trim().is_empty() { found(g, s.gql_find, mut v); return }
+        if !s.gql_trail.is_empty() {
+            let name = s.gql_trail[s.gql_trail.len() - 1].clone()
+            small(mut v, "back", "Back", .GqlBack)
+            if g.type_at(name) is .Some(t) { one_type(t, mut v) }
+            else { say(mut v, "none", "The schema has no $name.", SOFT) }
+            return
+        }
+        for (key, label, name) in [
+            ("q", "Queries", g.query.clone()), ("m", "Mutations", g.mutation.clone())
+            ("s", "Subscriptions", g.subscription.clone())
+        ] {
+            if !name.is_empty() {
+                doc_row(mut v, key, label, name, "", name)
+            }
+        }
+        say(mut v, "all", "All types", QUIET)
+        let n = std.num.min(g.types.len(), DOCS_MAX)
+        for i in 0..n {
+            let t = g.types[i].clone()
+            let kind = venule.lowercase(t.kind).replace("_object", "")
+            doc_row(mut v, "t$i", t.name, kind, t.about, t.name)
+        }
+        if n < g.types.len() {
+            say(mut v, "more", "Search to see the others.", QUIET)
+        }
+    }
+}
+
+priv fn one_type(t: venule.GqlType, mut v: ui.View<Msg>) {
+    let kind = venule.lowercase(t.kind).replace("_object", "")
+    let st = word(mut v, 13.0, ui.FACE_SEMIBOLD, INK)
+    v.text("name", "${t.name} ($kind)", st)
+    if !t.about.is_empty() { say(mut v, "about", t.about, SOFT) }
+    for i in 0..std.num.min(t.fields.len(), DOCS_MAX) {
+        let f = t.fields[i].clone()
+        doc_row(mut v, "f$i", signed(f), f.typ, f.about,
+            venule.bare_type(f.typ))
+    }
+    for i in 0..std.num.min(t.values.len(), DOCS_MAX) {
+        if t.kind == "ENUM" { say(mut v, "v$i", t.values[i], INK) }
+        else { doc_row(mut v, "v$i", t.values[i], "", "", t.values[i]) }
+    }
+}
+
+/// A field with its arguments.
+priv fn signed(f: venule.GqlField) -> str {
+    if f.args.is_empty() { return f.name.clone() }
+    let args: Vec<str> = []
+    for (name, typ) in f.args { args.push("$name: $typ") }
+    "${f.name}(${std.text.join(args, ", ")})"
+}
+
+priv fn found(g: venule.Gql, want: str, mut v: ui.View<Msg>) {
+    let small_ = venule.lowercase(want.trim())
+    let n: u64 = 0
+    for t in g.types {
+        if n >= DOCS_MAX { break }
+        if venule.lowercase(t.name).contains(small_) {
+            doc_row(mut v, "r$n", t.name, "", t.about, t.name)
+            n += 1
+        }
+        for f in t.fields {
+            if n >= DOCS_MAX { break }
+            if !venule.lowercase(f.name).contains(small_) { continue }
+            let name = "${t.name}.${signed(f)}"
+            doc_row(mut v, "r$n", name, f.typ, f.about, t.name)
+            n += 1
+        }
+    }
+    if n == 0 { say(mut v, "none", "Nothing has $want in its name.", SOFT) }
+}
+
+/// A line that opens a type.
+priv fn doc_row(
+    mut v: ui.View<Msg>, key: str, name: str, typ: str, about: str, to: str,
+) {
+    let st = v.style(ui.Style {
+        color: .Some(rgb(INK)), radius: 4.0, hover_bg: .Some(rgb(RAISED))
+        pad: ui.Insets.xy(6.0, 4.0), font: ui.Font.sized(12.0, ui.FACE_MONO)
+    })
+    let line = ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }
+    v.row(key, line) { mut v =>
+        v.button_styled("open", name, st, .GqlOpen(to.clone()))
+        let st = word(mut v, 12.0, ui.FACE_MONO, GOOD)
+        if !typ.is_empty() { v.text("type", typ, st) }
+        let text = about.replace("\n", " ")
+        if !text.is_empty() { say(mut v, "about", text, QUIET) }
+    }
+}

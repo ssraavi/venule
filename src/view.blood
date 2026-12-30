@@ -2,6 +2,7 @@
 namespace venule.app
 
 const ROW_H: f32 = 28.0
+priv const NOTE_H: f32 = 36.0
 
 fn url_id() -> ui.Id {
     ui.key("root").child("under").child("main").child("address")
@@ -16,7 +17,8 @@ fn method_id() -> ui.Id {
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let size = v.vp()
     let w = size.w - SIDE_W - 1.0
-    let h = size.h - BAR_H - 1.0
+    let note = !s.trouble.is_empty() || !s.said.is_empty()
+    let h = size.h - BAR_H - 1.0 - if note { NOTE_H + 1.0 } else { 0.0 }
     let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
     v.col("root", ui.Box { h: .Fill, style: back }) { mut v =>
         bar(s, mut v)
@@ -31,7 +33,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
                     .Request => request_page(s, mut v, w, h)
                     .Folder(_) => folder_page(s, mut v, w, h)
                     .Import => import_page(s, mut v, w, h)
-                    .Runner(_) => runner_page(s, mut v)
+                    .Runner(_) => runner_page(s, mut v, w, h)
                     .Cookies => cookies_page(s, mut v)
                     .Mocks => mocks_page(s, mut v)
                     .Mock(_) => mock_page(s, mut v, h)
@@ -46,15 +48,23 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
+        if note { rule(mut v, "above"); note_line(s, mut v) }
     }
-    let cmd = ui.Mods { cmd: true }
-    v.key(.Enter, cmd, .Send)
-    v.key(.Char { ch: 'n' }, cmd, .NewRequest)
-    v.key(.Char { ch: 't' }, cmd, .NewRequest)
-    v.key(.Char { ch: 'w' }, cmd, .CloseTab(s.tab))
-    v.key(.Char { ch: 'k' }, cmd, .Palette)
-    v.key(.Char { ch: 's' }, cmd, .Save)
-    v.key(.Escape, ui.Mods {}, .Cancel)
+    shortcuts(s, mut v)
+}
+
+/// What went wrong or well, below everything until it is read.
+priv fn note_line(s: App, mut v: ui.View<Msg>) {
+    v.row("note", line_box(mut v, NOTE_H, PANEL)) { mut v =>
+        let bad = !s.trouble.is_empty()
+        icon(mut v, "mark", if bad { .Warning } else { .Fit }, 14.0
+            if bad { BAD } else { GOOD })
+        let st = word(mut v, 12.0, ui.FACE_REGULAR, if bad { BAD }
+            else { SOFT })
+        let text = if bad { s.trouble.clone() } else { s.said.clone() }
+        v.text_box("text", text, .Fill, .Fixed(17.0), st)
+        bare(mut v, "hush", .Close, "Close this message", .Hush)
+    }
 }
 
 priv fn bar(s: App, mut v: ui.View<Msg>) {
@@ -74,11 +84,14 @@ priv fn bar(s: App, mut v: ui.View<Msg>) {
             names.push(s.workspaces[i].name.clone())
             if s.workspaces[i].id == s.workspace { on = .Some(i) }
         }
-        choice(mut v, "workspace", 176.0, names, on, s, .Workspace)
-        small(mut v, "vars", "Settings", .Page(.Workspace))
-        small(mut v, "add", "New workspace", .NewWorkspace)
+        bare(mut v, "add", .Plus, "New workspace", .NewWorkspace)
+        let open = s.menu is .Workspace
+        drop_menu(
+            mut v, "workspace", 190.0, .Some(.Workspace), "None", names, on
+            open, .Menu(.Workspace),
+        )
+        marked(mut v, "vars", .Settings, "Settings", .Page(.Workspace))
         v.space()
-        if !s.trouble.is_empty() { say(mut v, "trouble", s.trouble, BAD) }
         let choices: Vec<str> = ["No environment"]
         let at: u64 = 0
         for i in s.environments_for(s.place()) {
@@ -87,16 +100,18 @@ priv fn bar(s: App, mut v: ui.View<Msg>) {
                 at = choices.len() - 1
             }
         }
-        choice(mut v, "environment", 190.0, choices, .Some(at), s,
-            .Environment)
-        small(mut v, "find", "Find", .Palette)
-        v.col("more", ui.Box { w: .Fixed(150.0), h: .Fixed(34.0) }) { mut v =>
-            let open = s.menu is .More
-            ui.kit.select(
-                mut v, "menu", "More", MORE, .None, open, .Dark, .Menu(.More)
-                { i => Msg.Pick(i) },
-            )
-        }
+        bare(mut v, "new", .Plus, "New environment", .NewEnvironment)
+        let open = s.menu is .Environment
+        drop_menu(
+            mut v, "environment", 200.0, .Some(.Environment), "None", choices
+            .Some(at), open, .Menu(.Environment),
+        )
+        marked(mut v, "find", .Find, "Find", .Palette)
+        let open = s.menu is .More
+        drop_marked(
+            mut v, "more", 168.0, .Some(.More), "More", MORE, MORE_ICONS
+            .None, open, .Menu(.More),
+        )
     }
 }
 
@@ -122,8 +137,9 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
                     v.field("search", "Search", s.search, spec, {
                         move t => Msg.Search(move t)
                     })
-                    small(mut v, "request", "+ Request", .NewRequest)
-                    small(mut v, "folder", "+ Folder", .NewFolder(.None))
+                    marked(mut v, "request", .Plus, "Request", .NewRequest)
+                    bare(mut v, "folder", .FolderAdd, "New folder"
+                        .NewFolder(.None))
                 }
                 .History => {
                     let hint = "Search ${s.visits.len()} sent"
@@ -137,13 +153,15 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
                     if !s.visits.is_empty() {
                         let sure = s.sure
                         let label = if sure { "Click again" } else { "Clear" }
-                        small(mut v, "clear", label, .ClearHistory)
+                        marked(mut v, "clear", .Trash, label, .ClearHistory)
                     }
                 }
                 .Environments => {
-                    small(mut v, "add", "+ Environment", .NewEnvironment)
+                    marked(mut v, "add", .Plus, "Environment"
+                        .NewEnvironment)
                     v.space()
-                    small(mut v, "globals", "Globals", .Page(.Globals))
+                    marked(mut v, "globals", .Globe, "Globals"
+                        .Page(.Globals))
                 }
             }
         }
@@ -292,13 +310,10 @@ priv fn node_cells(s: App, mut v: ui.View<Msg>, i: u64) {
         v.on_click(.Page(.Folder(id)))
         draggable(s, mut v, i)
         let shut = s.folded.contains(id)
-        let st = v.style(ui.Style {
-            color: .Some(rgb(QUIET)), pad: ui.Insets.xy(3.0, 2.0)
-            font: ui.Font.sized(11.0, ui.FACE_MONO)
-            bg: .Some(ui.Color.clear())
-        })
-        let mark = if shut { "+" } else { "-" }
-        v.button_styled("fold", mark, st, .Fold(id))
+        let label = if shut { "Unfold" } else { "Fold" }
+        let way: Icon = if shut { .Right } else { .Down }
+        bare_sized(mut v, "fold", way, label, 18.0, 12.0, .Fold(id))
+        icon(mut v, "mark", .Folder, 14.0, QUIET)
         row_name(mut v, s.folders[n.at].name, s.page == .Folder(id))
         return
     }

@@ -1,0 +1,148 @@
+/// The GraphQL schema, shortcuts and news of a newer version.
+namespace venule.app
+
+priv const SCHEMA: str = r#"{"data":{"__schema":{
+ "queryType":{"name":"Query"},"mutationType":null,"types":[
+ {"kind":"OBJECT","name":"Query","fields":[
+  {"name":"user","description":"One person","args":[
+    {"name":"id","type":{"kind":"NON_NULL","ofType":
+      {"kind":"SCALAR","name":"ID"}}},
+    {"name":"old","type":{"kind":"SCALAR","name":"Boolean"}}],
+   "type":{"kind":"OBJECT","name":"User"}},
+  {"name":"users","args":[],"type":{"kind":"LIST","ofType":
+    {"kind":"OBJECT","name":"User"}}}]},
+ {"kind":"OBJECT","name":"User","fields":[
+  {"name":"name","args":[],"type":{"kind":"SCALAR","name":"String"}},
+  {"name":"nick","args":[],"type":{"kind":"SCALAR","name":"String"}},
+  {"name":"friends","args":[],"type":{"kind":"LIST","ofType":
+    {"kind":"OBJECT","name":"User"}}}]},
+ {"kind":"SCALAR","name":"ID"},{"kind":"SCALAR","name":"Boolean"},
+ {"kind":"ENUM","name":"Mood","enumValues":[{"name":"GOOD"}]},
+ {"kind":"OBJECT","name":"__Type"}]}}}"#
+
+/// What is offered where the bar is.
+priv fn offered(g: venule.Gql, text: str) -> str {
+    let at = text.find("|") ?? 0
+    let whole = text.replace("|", "")
+    if g.offers(whole, at) is .Some((_, names)) {
+        std.text.join(names, " ")
+    } else { "" }
+}
+
+test "a query is offered what fits in each place" {
+    let .Some(g) = venule.Gql.read(std.bytes.of_str(SCHEMA)) else {
+        assert false
+        return
+    }
+    let top = "user users __typename"
+    let user = "name nick friends __typename"
+    assert g.types.len() == 5 && venule.Gql.read(b"{}") is .None
+    assert offered(g, "{ u|") == top && offered(g, "query { u|") == top
+    assert offered(g, "query A($$x: ID) { u|") == top
+    assert offered(g, "{ user(id: \"}{\") { n|") == user
+    assert offered(g, "{ a: users { friends { n|} } }") == user
+    assert offered(g, "{ users { name } u|") == top
+    assert offered(g, "{ user(i|") == "id old"
+    assert offered(g, "{ user(id: 1, o|") == "id old"
+    assert offered(g, "{ user(id: tr|") == ""
+    assert offered(g, "query($$x: I|") == "ID Boolean Mood"
+    assert offered(g, "{ users { ... on U|") == "Query User"
+    assert offered(g, "{ users { ... on User { n|") == user
+    assert offered(g, "fragment F on User { n|") == user
+    assert offered(g, "{ # {{{\n u|") == top
+    // Not in text, comments, names of variables or an unknown type.
+    assert offered(g, "{ # u|") == "" && offered(g, "{ user(id: \"u|") == ""
+    assert offered(g, "{ user(id: $$x|") == ""
+    assert offered(g, "{ nope { n|") == "" && offered(g, "qu|") == ""
+    assert offered(g, "} } u|") == "" && offered(g, "|") == ""
+}
+
+test "the schema is looked around in, and helps with typing" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.request.url = "a.test"
+        r.s.request.body.kind = .Graphql
+        r.s.task = .Graphql
+        assert !r.s.has_docs()
+        r.s.replied(venule.Reply {
+            status: 200, body: std.bytes.of_str(SCHEMA)
+        }, mut db)
+        assert r.s.has_docs()
+        r.tell(.Answer(.Docs), mut db)
+        r.tell(.GqlOpen("User"), mut db)
+        r.tell(.Field { field: .GqlFind, text: "nick" }, mut db)
+        r.tell(.GqlBack, mut db)
+        assert r.s.gql_trail.is_empty()
+
+        r.tell(.Ask(.Body), mut db)
+        let p = venule.Pane {}
+        for t in ["{", " ", "u"] {
+            r.tell(.Act {
+                which: .Body, act: .Insert { text: t.clone() }, pane: p
+            }, mut db)
+        }
+        assert r.s.hint is .Some(h) && h.picks == ["user", "users"]
+        r.tell(.MoveHint(1), mut db)
+        r.tell(.TakeHint(1), mut db)
+        assert r.s.body.text.starts_with("{ users")
+        // The schema of another address says nothing about this one.
+        r.tell(.Url("b.test"), mut db)
+        assert !r.s.has_docs()
+    }
+}
+
+test "shortcuts are read, checked and kept" {
+    assert read_keys("cmd+shift+d")
+        == .Some((.Char { ch: 100 }, ui.Mods { cmd: true, shift: true }))
+    assert read_keys("F5") == .Some((.F { n: 5 }, ui.Mods {}))
+    assert read_keys("d") is .None && read_keys("cmd+") is .None
+    assert read_keys("cmd+f13") is .None && read_keys("hm+d") is .None
+    assert read_keys("shift+d") is .None && read_keys("") is .None
+    assert keys_from("") [1] == "cmd+n" && keys_from("[\"f1\"]")[0] == "f1"
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.Field { field: .Shortcut(7), text: "cmd+shift+g" }, mut db)
+        r.does(.Key {
+            key: .Char { ch: 71 }, mods: ui.Mods { cmd: true, shift: true }
+        }, mut db)
+        assert r.s.page is .Settings
+        // One that is taken, and one that text needs, do nothing.
+        r.tell(.Field { field: .Shortcut(5), text: "cmd+n" }, mut db)
+        assert r.s.key_trouble(5).contains("New request")
+        r.tell(.Field { field: .Shortcut(5), text: "cmd+c" }, mut db)
+        assert !r.s.key_trouble(5).is_empty()
+        let again = App.start(mut db, dir.path())?
+        assert again.keys[7] == "cmd+shift+g" && !again.ask_news
+    }
+}
+
+priv fn news_from(text: str) -> venule.News {
+    venule.News.read(venule.Reply {
+        status: 200, body: std.bytes.of_str(text)
+    })
+}
+
+test "news of a newer version only leads to this project" {
+    assert venule.newer("v0.3.0", "0.2.9") && venule.newer("1.0", "0.9.9")
+    assert !venule.newer("0.2.0", "0.2.0") && !venule.newer("x", "0.2.0")
+    let bad = news_from("{\"tag_name\":\"v9.0\",\"html_url\":\"https://a.test\"}")
+    assert bad.page == "https://github.com/ssraavi/venule/releases/"
+    assert news_from("{\"tag_name\":\"v0.1.0\"}").page.is_empty()
+    let none = venule.News.read(venule.Reply { status: 404 })
+    assert none.text.contains("published") && none.page.is_empty()
+    assert venule.News.read(venule.Reply {}).text.contains("Could not")
+}

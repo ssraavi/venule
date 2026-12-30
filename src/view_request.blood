@@ -44,6 +44,9 @@ fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         let n = s.tested.tests.len()
         tab(mut v, "t", counted("Tests", n), a is .Checks, .Answer(.Checks))
         tab(mut v, "c", "Code", a is .Snippet, .Answer(.Snippet))
+        if s.has_docs() {
+            tab(mut v, "d", "Docs", a is .Docs, .Answer(.Docs))
+        }
         v.space()
         outcome(s, mut v, w)
     }
@@ -75,10 +78,11 @@ priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
                 let ink = if on { INK } else { QUIET }
                 let st = word(mut v, 12.0, ui.FACE_REGULAR, ink)
                 v.text_box("name", s.tab_name(i), .Fill, .Fixed(16.0), st)
-                tab(mut v, "x", "x", false, .CloseTab(i))
+                bare_sized(mut v, "x", .Close, "Close", 20.0, 12.0
+                    .CloseTab(i))
             }
         }
-        tab(mut v, "new", "+", false, .NewRequest)
+        bare(mut v, "new", .Plus, "New request", .NewRequest)
     }
 }
 
@@ -113,9 +117,9 @@ priv fn counted(label: str, n: u64) -> str {
 priv fn title_line(s: App, mut v: ui.View<Msg>) {
     v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
         name_field(mut v, s.name, "Untitled request")
-        small(mut v, "save", if s.open is .None { "Save" }
+        marked(mut v, "save", .Save, if s.open is .None { "Save" }
             else if s.dirty { "Saving" } else { "Saved" }, .Save)
-        small(mut v, "copy", "Duplicate", .Duplicate)
+        marked(mut v, "copy", .Copy, "Duplicate", .Duplicate)
         if s.open is .Some(_) { delete_button(s, mut v) }
     }
 }
@@ -132,7 +136,7 @@ fn name_field(mut v: ui.View<Msg>, name: str, hint: str) {
 
 fn delete_button(s: App, mut v: ui.View<Msg>) {
     let label = if s.sure { "Click again to delete" } else { "Delete" }
-    small(mut v, "delete", label, .Delete)
+    marked(mut v, "delete", .Trash, label, .Delete)
 }
 
 priv fn address(s: App, mut v: ui.View<Msg>) {
@@ -145,7 +149,7 @@ priv fn address(s: App, mut v: ui.View<Msg>) {
         } else {
             let own = s.request.method.clone()
             entry(mut v, "typed", "PURGE", .Fixed(84.0), own, .Method)
-            tab(mut v, "list", "x", false, .ListMethods)
+            bare(mut v, "list", .Down, "All methods", .ListMethods)
         }
         let st = field_style(mut v, s.request.url.is_empty(), ui.FACE_MONO)
         let hint = "api.example.com/users, or paste a curl command"
@@ -236,11 +240,14 @@ priv fn one_row(
         small(mut v, "secret", label, .Row { list, at: i, edit: .Secret })
     }
     if list is .Fields && s.request.body.kind is .Multipart {
-        if kv.file { small(mut v, "pick", "Choose", .PickUpload(.Some(i))) }
+        if kv.file {
+            marked(mut v, "pick", .File, "Choose", .PickUpload(.Some(i)))
+        }
         let label = if kv.file { "File" } else { "Text" }
         small(mut v, "file", label, .Row { list, at: i, edit: .File })
     }
-    small(mut v, "remove", "Remove", .Row { list, at: i, edit: .Remove })
+    bare(mut v, "remove", .Trash, "Remove"
+        .Row { list, at: i, edit: .Remove })
 }
 
 priv fn body(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
@@ -255,7 +262,7 @@ priv fn body(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         choice(mut v, "body", 130.0, venule.BODY_LABELS, .Some(at), s, .Body)
         if kind is .Graphql {
             small(mut v, "schema", "Get schema", .GetSchema)
-            say(mut v, "how", "It shows under Response.", QUIET)
+            say(mut v, "how", "It shows under Response and Docs.", QUIET)
         }
     }
     match kind {
@@ -274,7 +281,7 @@ priv fn body(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
                     hint_keys(s, mut v, .Path)
                     hint_menu(s, mut v, .Path)
                 }
-                small(mut v, "pick", "Choose", .PickUpload(.None))
+                marked(mut v, "pick", .File, "Choose", .PickUpload(.None))
             }
         }
         .Graphql => {
@@ -315,8 +322,30 @@ priv fn message(s: App, mut v: ui.View<Msg>, w: f32, rest: f32) {
         } else {
             choice(mut v, "method", 330.0, names, at, s, .Rpc)
         }
-        small(mut v, "schema", "Ask the server", .GetSchema)
-        say(mut v, "how", "A list sends several messages.", QUIET)
+        if s.live_here() && s.socket_open {
+            v.space()
+            if s.live_sends {
+                main_button(mut v, "say", "Send message", .SocketSend)
+                small(mut v, "done", "No more messages", .LiveFinish)
+            }
+            small(mut v, "stop", "Stop", .LiveStop)
+            return
+        }
+        let path = s.request.body.path.clone()
+        if path.is_empty() {
+            small(mut v, "schema", "Ask the server", .GetSchema)
+            small(mut v, "proto", "Choose a .proto file", .PickFile(.Proto))
+        } else {
+            let name = venule.last_part(path)
+            small(mut v, "schema", "Load $name", .GetSchema)
+            small(mut v, "forget", "Forget it", .ForgetProto)
+        }
+        if at is .Some(i) && s.methods[i].many_in {
+            if !venule.WINDOWS {
+                small(mut v, "live", "Open live", .LiveOpen)
+            }
+            say(mut v, "how", "A list sends several messages.", QUIET)
+        }
     }
     pane(mut v, "code", s, .Body, w, rest)
 }
@@ -458,7 +487,7 @@ priv fn outcome(s: App, mut v: ui.View<Msg>, w: f32) {
     if s.answer is .Snippet {
         let labels = s.lang_names()
         choice(mut v, "lang", 130.0, labels, .Some(s.lang), s, .Lang)
-        small(mut v, "copy", "Copy", .Copy)
+        marked(mut v, "copy", .Copy, "Copy", .Copy)
         return
     }
     if s.request.method == "WS" {
@@ -466,6 +495,12 @@ priv fn outcome(s: App, mut v: ui.View<Msg>, w: f32) {
         else { say(mut v, "state", "Not connected", QUIET) }
         return
     }
+    if s.live_here() && !s.socket_lines.is_empty() {
+        if s.socket_open { say(mut v, "state", "Open", GOOD) }
+        else { say(mut v, "state", "Ended", QUIET) }
+        return
+    }
+    if s.answer is .Docs && s.has_docs() { docs_bar(s, mut v); return }
     if s.sending { return }
     let .Some(o) = s.outcome else { return }
     if o.status == 0 { return }
@@ -482,13 +517,13 @@ priv fn outcome(s: App, mut v: ui.View<Msg>, w: f32) {
         let hint = "Filter: text or $$.a[0]"
         entry(mut v, "filter", hint, .Fixed(170.0), s.filter, .Filter)
         if s.found_value() is .Some(_) {
-            small(mut v, "keep", "Save as variable", .KeepValue)
+            marked(mut v, "keep", .Plus, "Variable", .KeepValue)
         }
-        if s.is_page() { small(mut v, "page", "Preview", .Preview) }
+        if s.is_page() { marked(mut v, "page", .Show, "Preview", .Preview) }
         small(mut v, "hex", if s.hex { "Text" } else { "Hex" }, .Flag(.Hex))
-        small(mut v, "save", "Save", .SaveReply)
+        bare(mut v, "save", .Import, "Save to a file", .SaveReply)
     }
-    if !(s.answer is .Timing) { small(mut v, "copy", "Copy", .Copy) }
+    if !(s.answer is .Timing) { bare(mut v, "copy", .Copy, "Copy", .Copy) }
 }
 
 /// How long each part of the call took, as bars.
@@ -534,6 +569,7 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         pane(mut v, "code", s, .Snippet, w, h)
         return
     }
+    if s.answer is .Docs && s.has_docs() { docs(s, mut v); return }
     let streaming = s.sending && !s.reply.text.is_empty()
     if streaming { pane(mut v, "code", s, s.answer_pane(), w, h); return }
     if s.sending { note(mut v, "Sending..."); return }
@@ -545,7 +581,8 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         v.text("failure", s.failure, st)
         return
     }
-    if s.request.method == "WS" && !s.socket_lines.is_empty() {
+    let talks = s.request.method == "WS" || s.live_here()
+    if talks && !s.socket_lines.is_empty() {
         pane(mut v, "code", s, .Reply, w, h)
         return
     }
@@ -560,9 +597,26 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
             note(mut v, "These variables have no value yet: $list")
             return
         }
-        let key = if venule.MAC { "Command-Return" } else { "Ctrl-Enter" }
-        note(mut v, "Press Send, or $key anywhere.")
+        let key = s.send_keys()
+        note(mut v, if key.is_empty() { "Press Send." }
+            else { "Press Send, or $key anywhere." })
         return
     }
+    if s.answer is .Checks { checks(s, mut v, w, h); return }
     pane(mut v, "code", s, s.answer_pane(), w, h)
+}
+
+/// The tests beside the reply they are about.
+priv fn checks(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let left = std.f32.round(w * 0.55)
+    v.row("checks", ui.Box { h: .Fixed(h) }) { mut v =>
+        v.col("tests", ui.Box { w: .Fixed(left), h: .Fill }) { mut v =>
+            if s.checks.text.is_empty() {
+                note(mut v, "No tests ran. Scripts has a place for them.")
+            } else { pane(mut v, "code", s, .Checks, left, h) }
+        }
+        let st = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
+        pane(mut v, "reply", s, .Reply, w - left - 1.0, h)
+    }
 }

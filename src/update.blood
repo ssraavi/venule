@@ -59,6 +59,9 @@ pub fn App.start(mut db: venule.Store, home: str) -> App
     let s = App { home: home.clone() }
     let last: Option<i64> = try std.num.parse_i64(db.setting("workspace")?)
     s.workspace = last ?? 0
+    s.keys = keys_from(db.setting("keys")?)
+    s.news_on = db.setting("news")? == "1"
+    s.ask_news = s.news_on
     s.reload(mut db)?
     s.open_tabs(mut db)?
     s
@@ -161,7 +164,8 @@ fn App.go(mut s: App, page: Page, mut db: venule.Store)
     s.dirty = false
     s.sure = false
     s.reveal = false
-    if page != s.page { s.report = "" }
+    if page != s.page { s.report = ""; s.from_file = "" }
+    s.said = ""
     s.page = page
     s.menu = .None
     match page {
@@ -237,6 +241,33 @@ fn App.lay_out(mut s: App) {
 
 fn App.show_checks(mut s: App, o: venule.Outcome) {
     s.tested = o.clone()
+    s.checks = venule.Code.of(checks_text(o), "", false)
+}
+
+/// Shows the result of a run that is open.
+fn App.show_look(mut s: App) {
+    let .Some(i) = s.looked else { return }
+    if i >= s.results.len() { s.looked = .None; return }
+    let o = s.results[i].clone()
+    s.seen = match s.look {
+        .Head => venule.Code.of(o.reply.head, "headers", false)
+        .Checks => venule.Code.of(checks_text(o), "", false)
+        _ => {
+            if !o.reply.error.is_empty() {
+                venule.Code.of(o.reply.error, "", false)
+            } else if o.reply.status == 0 && !o.error.is_empty() {
+                venule.Code.of(o.error, "", false)
+            } else if o.reply.readable() is .Some((text, lang)) {
+                venule.Code.of(text, lang, false)
+            } else {
+                let size = venule.size_text(o.reply.body.len())
+                venule.Code.of("This reply isn't text ($size).", "", false)
+            }
+        }
+    }
+}
+
+priv fn checks_text(o: venule.Outcome) -> str {
     let out = ""
     if o.skipped { out.push("A script stopped this request.\n") }
     if !o.error.is_empty() { out.push("${o.error}\n") }
@@ -246,7 +277,7 @@ fn App.show_checks(mut s: App, o: venule.Outcome) {
     }
     if !o.logs.is_empty() { out.push("\nLog\n") }
     for line in o.logs { out.push("  $line\n") }
-    s.checks = venule.Code.of(out, "", false)
+    out
 }
 
 /// Takes in a reply that just arrived, for the tab that asked for it, and
@@ -405,6 +436,11 @@ priv fn App.handle(
                 }
                 .Cookies => s.transport.cookies = !s.transport.cookies
                 .SyncLive => s.sync_live = !s.sync_live
+                .News => {
+                    s.news_on = !s.news_on
+                    db.set_setting("news", if s.news_on { "1" } else { "" })?
+                    return
+                }
                 .Bail => { s.bail = !s.bail; return }
                 .Hex => { s.hex = !s.hex; s.lay_out(); return }
                 .Split => return
@@ -835,10 +871,11 @@ priv fn App.act(
         .ToolIn => change(mut s.tool_in, act, pane)
         .ToolOut => change(mut s.tool_out, act, pane)
         .Compared => change(mut s.compared, act, pane)
+        .Seen => change(mut s.seen, act, pane)
     }
     if !changed { return }
     match which {
-        .Paste => s.incoming = .None
+        .Paste => { s.incoming = .None; s.from_file = "" }
         .ToolIn => s.use_tool()
         _ => {
             s.touched(mut cmds)
@@ -876,6 +913,7 @@ pub fn App.look_at(mut s: App, text: str, mut db: venule.Store)
 {
     s.incoming = .None
     s.report = ""
+    s.trouble = ""
     let known = venule.import_any(text)
     if known is .None { known = s.plugin_import(text) }
     let .Some(got) = known else {

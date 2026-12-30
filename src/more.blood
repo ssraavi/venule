@@ -121,8 +121,8 @@ pub fn App.picked(mut s: App, wanted: Wanted, path: str, mut db: venule.Store)
     let done: Result<(), venule.Refused> = try {
         try { s.use_file(wanted, path, mut db)? } catch {
             venule.Refused { why } => fail venule.Refused { why }
-            std.sys.IoError { .. } => {
-                fail venule.Refused { why: "Could not use $path" }
+            std.sys.IoError { kind, path: at } => fail venule.Refused {
+                why: venule.file_trouble(std.sys.io(kind, at), path)
             }
             e => fail venule.Refused { why: trouble_of(e) }
         }
@@ -136,13 +136,21 @@ priv fn App.use_file(
     fails { bsqlite.Error, venule.Refused, std.sys.IoError }
 {
     s.trouble = ""
+    s.said = ""
     match wanted {
         .Import => {
             if venule.is_database(path) { s.use_file(.Restman, path, mut db)? }
             else {
-                let text: Option<str> = try std.sys.Fs.read_text(path)
                 s.page = .Import
-                s.look_at(text ?? "", mut db)?
+                s.incoming = .None
+                s.report = ""
+                s.from_file = path.clone()
+                let data = std.sys.Fs.read(path)?
+                let text: Option<str> = try data.to_str()
+                let .Some(text) = text else {
+                    fail venule.Refused { why: "$path isn't a text file" }
+                }
+                s.look_at(text, mut db)?
             }
         }
         .Restman => {
@@ -156,6 +164,12 @@ priv fn App.use_file(
             }
         }
         .Body => { s.request.body.path = path.clone(); s.dirty = true }
+        .Proto => {
+            s.request.body.path = path.clone()
+            s.dirty = true
+            s.failure = ""
+            s.load_proto_file()
+        }
         .Field(at) => {
             s.edit_row(.Fields, at, .Value(path.clone()))
             s.dirty = true
@@ -163,10 +177,13 @@ priv fn App.use_file(
         .Cert => { s.transport.cert = path.clone(); s.dirty = true }
         .Key => { s.transport.key = path.clone(); s.dirty = true }
         .Data => s.data = path.clone()
-        .Export(id) => std.sys.write_text(path, s.export_text(id, mut db)?)?
-        .Junit => std.sys.write_text(path, s.run_file(true))?
-        .Json => std.sys.write_text(path, s.run_file(false))?
-        .Reply => std.sys.Fs.write(path, s.got.body)?
+        .Export(id) => s.write_out(path, s.export_text(id, mut db)?)?
+        .Junit => s.write_out(path, s.run_file(true))?
+        .Json => s.write_out(path, s.run_file(false))?
+        .Reply => {
+            venule.put_file(path, s.got.body)?
+            s.said = "Saved $path"
+        }
         .Backup => {
             db.back_up(path, s.backup_password)?
             s.backup_password = ""
@@ -179,6 +196,13 @@ priv fn App.use_file(
             s.report = "Added $n workspaces from the backup."
         }
     }
+}
+
+priv fn App.write_out(mut s: App, path: str, text: str)
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    venule.put_file(path, std.bytes.of_str(text))?
+    s.said = "Saved $path"
 }
 
 priv fn App.set_field(mut s: App, f: Field, text: str) {
@@ -194,6 +218,10 @@ priv fn App.set_field(mut s: App, f: Field, text: str) {
         .Data => s.data = text.clone()
         .AtOnce => s.at_once = text.clone()
         .BackupPassword => s.backup_password = text.clone()
+        .GqlFind => s.gql_find = text.clone()
+        .Shortcut(i) => if i < s.keys.len() {
+            s.keys[i] = text.clone()
+        }
         .Filter => { s.filter = text.clone(); s.lay_out() }
         .Palette => s.palette = .Some(text.clone())
         .Method => s.request.method = text.trim()
@@ -233,6 +261,10 @@ fn App.more(
     match move msg {
         .Field { field, text } => {
             s.set_field(field, text)
+            if field is .Shortcut(_) {
+                db.set_setting("keys", std.json.encode(s.keys))?
+                return
+            }
             let saved = match field {
                 .Proxy | .NoProxy | .Cert | .Key | .Pass | .Sync
                     | .Port | .Method | .Tags | .Team => true
@@ -312,6 +344,27 @@ fn App.more(
             db.drop_token(id)
         }
         .GetSchema => s.get_schema()
+        .ForgetProto => {
+            s.request.body.path = ""
+            s.schema = .None
+            s.methods = []
+            s.touched(mut cmds)
+        }
+        .LiveOpen => { s.store(mut db)?; s.clear_reply(); s.live_open() }
+        .LiveStop => s.socket = .Some(.Close)
+        .LiveFinish => s.socket = .Some(.Finish)
+        .GqlOpen(name) => {
+            s.gql_find = ""
+            s.gql_trail.push(name)
+        }
+        .GqlBack => { let _ = try s.gql_trail.pop() }
+        .AskNews => {
+            s.news = venule.News { text: "Asking GitHub..." }
+            s.ask_news = true
+        }
+        .OpenNews => if !s.news.page.is_empty() {
+            s.show_file = .Some(s.news.page.clone())
+        }
         .RunAll => s.run_all(mut db)?
         .StopRun => s.stop()
         .CookieRemove(i) => {
@@ -344,6 +397,12 @@ fn App.more(
             s.go(.Compare, mut db)?
         }
         .PickFile(w) => s.wanted = .Some(w)
+        .Hush => { s.trouble = ""; s.said = "" }
+        .Look(i) => {
+            s.looked = if s.looked == .Some(i) { .None } else { .Some(i) }
+            s.show_look()
+        }
+        .LookAt(a) => { s.look = a; s.show_look() }
         .BackUp => {
             if s.backup_password.len() < venule.PASSWORD_MIN {
                 s.trouble = "Use a password of at least 8 characters."
@@ -388,10 +447,10 @@ priv fn App.sync_now(mut s: App, back: bool, mut db: venule.Store)
             if back {
                 let n = db.sync_in(s.workspace, folder)?
                 s.reload(mut db)?
-                s.trouble = "Read $n files."
+                s.said = "Read $n files."
             } else {
                 db.sync_out(s.workspace, folder)?
-                s.trouble = "Wrote the files."
+                s.said = "Wrote the files."
             }
         } catch {
             venule.Refused { why } => fail venule.Refused { why }

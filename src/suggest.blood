@@ -23,6 +23,8 @@ pub struct Hint {
     picks: Vec<str>
     /// The one that Enter takes.
     on: u64 = 0
+    /// The names go in as they are, without braces.
+    plain: bool = false
 }
 
 /// Where the caret is after `old` became `new` by typing.
@@ -72,7 +74,10 @@ fn fitting(names: Vec<str>, word: str) -> Vec<str> {
 /// Looks for something to offer after a person typed.
 fn App.suggest(mut s: App, at: HintAt, text: str, caret: u64) {
     s.hint = .None
-    let .Some(start) = open_name(text, caret) else { return }
+    let .Some(start) = open_name(text, caret) else {
+        if at == .Code(.Body) { s.suggest_field(text, caret) }
+        return
+    }
     let names: Vec<str> = []
     s.vars().for_each({ k, _v => names.push(k.clone()) })
     let picks = fitting(names, text[start..caret])
@@ -80,10 +85,28 @@ fn App.suggest(mut s: App, at: HintAt, text: str, caret: u64) {
     s.hint = .Some(Hint { at, start, caret, picks })
 }
 
+/// Offers names from the GraphQL schema of this address.
+priv fn App.suggest_field(mut s: App, text: str, caret: u64) {
+    if !(s.request.body.kind is .Graphql) || s.gql_url != s.request.url {
+        return
+    }
+    let .Some(g) = s.gql else { return }
+    let .Some((start, names)) = g.offers(text, caret) else { return }
+    if start == caret { return }
+    let word = text[start..caret].clone()
+    // Enter should make a new line once a name is whole.
+    if names.contains(word) { return }
+    let picks = fitting(names, word)
+    if picks.is_empty() { return }
+    s.hint = .Some(Hint {
+        at: .Code(.Body), start, caret, picks, plain: true
+    })
+}
+
 /// Puts a suggestion in. Gives the field that should have the caret.
 fn App.take_hint(mut s: App, i: u64, h: Hint) {
     if i >= h.picks.len() { return }
-    let put = "${h.picks[i]}}}"
+    let put = if h.plain { h.picks[i].clone() } else { "${h.picks[i]}}}" }
     match h.at {
         .Url => s.request.url = filled_in(s.request.url, h, put)
         .Path => s.request.body.path = filled_in(s.request.body.path, h, put)
@@ -102,7 +125,9 @@ fn App.take_hint(mut s: App, i: u64, h: Hint) {
         .Code(which) => {
             let end = h.caret
             let text = s.code(which).text.clone()
-            if text[end..text.len()].starts_with("}}") { end += 2 }
+            if !h.plain && text[end..text.len()].starts_with("}}") {
+                end += 2
+            }
             match which {
                 .Body => s.body.splice(h.start, end, put, .None)
                 .Variables => s.variables.splice(h.start, end, put, .None)

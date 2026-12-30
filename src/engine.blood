@@ -27,6 +27,9 @@ pub linear struct Engine {
     browsing: Option<venule.Browsing>
     own_path: str
     lanes: venule.Lanes
+    live: Option<venule.Live>
+    /// The question about a newer version.
+    news: Option<venule.Wire>
 }
 
 pub fn Engine.new(own_path: str) -> Engine {
@@ -35,14 +38,16 @@ pub fn Engine.new(own_path: str) -> Engine {
         wanted: .None, socket: .None, servers: Vec.new_linear<Served>()
         door: .None, door_ends: 0, browsing: .None
         own_path: own_path.clone(), lanes: venule.Lanes.new()
+        live: .None, news: .None
     }
 }
 
 /// How long the window may sleep.
 pub fn Engine.wait_ms(e: Engine, s: App, otherwise: u64) -> u64 {
     if e.wire is .Some(_) || !(s.task is .Idle) { FAST_MS }
+    else if e.live is .Some(_) { FAST_MS }
     else if e.socket is .Some(_) || e.servers.len_linear() > 0 { SLOW_MS }
-    else if e.picker is .Some(_) || e.door is .Some(_) { DIALOG_MS }
+    else if e.news is .Some(_) || e.picker is .Some(_) || e.door is .Some(_) { DIALOG_MS }
     else { otherwise }
 }
 
@@ -75,8 +80,11 @@ priv fn Engine.set_picker(mut e: Engine, move w: Option<venule.Picker>)
 }
 
 pub fn Engine.close(move e: Engine) needs { std.sys.Process, std.sys.Net } {
-    let Engine { wire, picker, socket, servers, door, lanes, .. } = move e
+    let Engine { wire, picker, socket, servers, door, lanes, live, news, .. } =
+        move e
     venule.Lanes.close(move lanes)
+    if move live is .Some(l) { venule.Live.drop(move l) }
+    if move news is .Some(w) { venule.Wire.drop(move w) }
     if move wire is .Some(w) { venule.Wire.drop(move w) }
     if move picker is .Some(p) { venule.Picker.drop(move p) }
     if move socket is .Some(s) { venule.Socket.drop(move s) }
@@ -105,6 +113,8 @@ pub fn Engine.turn(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
     let news = e.calls(mut s, mut db)
     if e.dialogs(mut s, mut db) { news = true }
     if e.sockets(mut s) { news = true }
+    if e.live_calls(mut s) { news = true }
+    if e.updates(mut s) { news = true }
     if e.mocks(mut s) { news = true }
     if e.sign_in(mut s) { news = true }
     if std.mem.replace(mut s.show_file, .None) is .Some(path) {
@@ -217,6 +227,34 @@ priv fn Engine.sockets(mut e: Engine, mut s: App) -> bool
     if std.mem.replace(mut s.socket, .None) is .Some(wish) {
         news = true
         match wish {
+            .Live(c) => {
+                e.set_socket(.None)
+                match try venule.Live.open(c) {
+                    .Ok(l) => e.set_live(.Some(move l))
+                    .Err(_) => s.failure = "Could not start curl"
+                }
+            }
+            .Finish => {
+                if move std.mem.replace(mut e.live, .None) is .Some(l) {
+                    l.finish()
+                    e.set_live(.Some(move l))
+                }
+            }
+            .Send(text) if e.live is .Some(_) => {
+                if move std.mem.replace(mut e.live, .None) is .Some(l) {
+                    l.send(text)
+                    e.set_live(.Some(move l))
+                }
+            }
+            .Close if e.live is .Some(_) => {
+                e.set_live(.None)
+                s.socket_lines.push(venule.SocketLine {
+                    way: .Note, text: "Stopped"
+                })
+                s.socket_open = false
+                s.live_sends = false
+                s.show_live()
+            }
             .Open(c) => match try venule.Socket.open(c) {
                 .Ok(w) => e.set_socket(.Some(move w))
                 .Err(why) => s.failure = why.why.clone()
@@ -245,8 +283,68 @@ priv fn Engine.sockets(mut e: Engine, mut s: App) -> bool
         }
         if w.over { venule.Socket.drop(move w) }
         else { e.set_socket(.Some(move w)) }
-    } else if news { s.socket_open = false }
+    } else if news && e.live is .None { s.socket_open = false }
     news
+}
+
+priv fn Engine.set_live(mut e: Engine, move l: Option<venule.Live>)
+    needs { std.sys.Process }
+{
+    let old = std.mem.replace(mut e.live, move l)
+    if move old is .Some(old) { venule.Live.drop(move old) }
+}
+
+/// Goes on with an open gRPC call.
+priv fn Engine.live_calls(mut e: Engine, mut s: App) -> bool
+    needs { std.sys.Process }
+{
+    if move std.mem.replace(mut e.live, .None) is .Some(l) {
+        // The tab it belongs to is closed.
+        let wanted = false
+        for t in s.tabs { if t.uid == s.live_uid { wanted = true } }
+        if !wanted {
+            venule.Live.drop(move l)
+            s.socket_open = false
+            return true
+        }
+        let _ = l.pump()
+        let news = l.lines != s.socket_lines || !s.socket_open
+            || s.live_sends == l.done || l.over
+        if news {
+            s.socket_lines = l.lines.clone()
+            s.socket_open = !l.over
+            s.live_sends = !l.done && !l.over
+            s.show_live()
+        }
+        if l.over { venule.Live.drop(move l) }
+        else { e.set_live(.Some(move l)) }
+        return news
+    }
+    false
+}
+
+/// Asks about a newer version, if somebody wants to know.
+priv fn Engine.updates(mut e: Engine, mut s: App) -> bool
+    needs { std.sys.Process }
+{
+    if move std.mem.replace(mut e.news, .None) is .Some(w) {
+        if !w.pump() { e.set_news(.Some(move w)); return false }
+        s.news = venule.News.read(venule.Wire.finish(move w))
+        return true
+    }
+    if !std.mem.replace(mut s.ask_news, false) { return false }
+    match try venule.Wire.start(venule.news_call()) {
+        .Ok(w) => e.set_news(.Some(move w))
+        .Err(_) => s.news = venule.News { text: "Could not start curl" }
+    }
+    true
+}
+
+priv fn Engine.set_news(mut e: Engine, move w: Option<venule.Wire>)
+    needs { std.sys.Process }
+{
+    let old = std.mem.replace(mut e.news, move w)
+    if move old is .Some(old) { venule.Wire.drop(move old) }
 }
 
 priv fn Engine.mocks(mut e: Engine, mut s: App) -> bool

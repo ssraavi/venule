@@ -1,0 +1,63 @@
+/// Asks GitHub whether there is a newer Venule. It only tells: getting it
+/// and putting it in place is up to the person.
+namespace venule
+
+pub const VERSION: str = "0.2.0"
+priv const NEWS_URL: str =
+    "https://api.github.com/repos/ssraavi/venule/releases/latest"
+priv const NEWS_PLACE: str = "https://github.com/ssraavi/venule/releases/"
+
+@derive(Eq)
+pub struct News {
+    text: str = ""
+    /// The page of a newer version, or nothing.
+    page: str = ""
+}
+
+/// The call that asks. It says nothing about the person or the computer.
+pub fn news_call() -> Call {
+    Call {
+        url: NEWS_URL, headers: [("Accept", "application/vnd.github+json")]
+        options: Options { timeout_s: 20 }
+    }
+}
+
+/// Whether version `a` came after `b`.
+pub fn newer(a: str, b: str) -> bool {
+    let x = version_parts(a)
+    let y = version_parts(b)
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+priv fn version_parts(text: str) -> [u64; 3] {
+    let out: [u64; 3] = [0, 0, 0]
+    let plain = text.trim().replace("v", "").split("-")[0].clone()
+    let parts = plain.split(".")
+    for i in 0..std.num.min(parts.len(), 3) {
+        let n: Option<u64> = try std.num.parse_u64(parts[i])
+        out[i] = n ?? 0
+    }
+    out
+}
+
+pub fn News.read(r: Reply) -> News {
+    if r.status == 404 {
+        return News { text: "No version has been published yet." }
+    }
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(r.body, 60)
+    let tag = text_of(read ?? .Null, "tag_name")
+    if r.status != 200 || tag.is_empty() {
+        let why = if r.error.is_empty() { "status ${r.status}" }
+            else { r.error.clone() }
+        return News { text: "Could not ask GitHub: $why" }
+    }
+    if !newer(tag, VERSION) {
+        return News { text: "This is the newest version." }
+    }
+    let page = text_of(read ?? .Null, "html_url")
+    // Only ever a page of this project, whatever the reply says.
+    if !page.starts_with(NEWS_PLACE) { page = NEWS_PLACE }
+    News { text: "Version $tag is out.", page }
+}
