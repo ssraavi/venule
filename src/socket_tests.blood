@@ -65,3 +65,15 @@ test "a WebSocket says what it is sent" {
         assert s.over
     }
 }
+
+test "only an OpenSSL that is there is used" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let none = std.path.join(dir.path(), "none")
+        let there = std.path.join(dir.path(), "openssl")
+        std.sys.write_text(there, "")?
+        assert openssl_path([none.clone()]) is .None
+        assert openssl_path([none, there.clone()]) == .Some(there)
+    }
+}

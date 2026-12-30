@@ -66,6 +66,9 @@ pub linear struct Store {
     db: bsqlite.Database
     /// Every secret used so far, so that each is only looked up once.
     held: Map<str, str>
+    /// Comes before the name of each secret in the keychain, which all
+    /// databases share. Empty for databases from before there was one.
+    prefix: str = ""
     /// The keychain refused a secret, so it will be gone after a restart.
     refused: bool = false
 }
@@ -138,6 +141,12 @@ priv fn Store.prepare(mut s: Store)
         }
         s.finish(done)?
     }
+    if at == 0 {
+        let sql = "INSERT INTO settings "
+        sql.push("VALUES ('keychain', lower(hex(randomblob(8))) || '/')")
+        let _ = s.db.exec(sql)?
+    }
+    s.prefix = s.setting("keychain")?
     if s.db.query("SELECT id FROM workspaces LIMIT 1")?.is_empty() {
         let _ = s.add_workspace("My workspace")?
     }
@@ -238,6 +247,9 @@ fn unseal(bag: Vec<Kv>, mut auth: Auth, mut vars: Vec<Kv>) {
     }
 }
 
+/// What a secret is called in the keychain.
+fn Store.slot(s: Store, id: str) -> str { "${s.prefix}$id" }
+
 /// Puts the secrets of one row away. Says whether there are any.
 fn Store.put(mut s: Store, id: str, bag: Vec<Kv>, had: bool) -> bool
     needs { Vault }
@@ -249,7 +261,7 @@ fn Store.put(mut s: Store, id: str, bag: Vec<Kv>, had: bool) -> bool
     let text = std.json.encode(bag)
     // Unchanged secrets needn't go to the keychain again.
     if s.held.lookup(id) is .Some(old) && old == text { return true }
-    s.refused = !Vault.set(id, text)
+    s.refused = !Vault.set(s.slot(id), text)
     s.held.insert(id.clone(), text)
     true
 }
@@ -257,7 +269,7 @@ fn Store.put(mut s: Store, id: str, bag: Vec<Kv>, had: bool) -> bool
 fn Store.take(mut s: Store, id: str) -> Vec<Kv> needs { Vault } {
     let text = s.held.lookup(id) ?? ""
     if text.is_empty() {
-        text = Vault.get(id) ?? "[]"
+        text = Vault.get(s.slot(id)) ?? "[]"
         s.held.insert(id.clone(), text.clone())
     }
     let bag: Option<Vec<Kv>> = try std.json.decode<Vec<Kv>>(text)
@@ -266,7 +278,7 @@ fn Store.take(mut s: Store, id: str) -> Vec<Kv> needs { Vault } {
 
 fn Store.drop_secrets(mut s: Store, id: str) needs { Vault } {
     let _ = s.held.remove(id)
-    Vault.remove(id)
+    Vault.remove(s.slot(id))
 }
 
 /// Removes the secrets of every row that `sql` finds.
