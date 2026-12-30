@@ -408,6 +408,7 @@ priv fn App.handle(
         .Undo => s.bring_back(mut cmds, mut db)?
         .UndoGone(n) => if n == s.undo_n { s.undo = .None }
         .KvMenu { list, at } => {
+            if at >= s.rows(list).len() { return }
             s.menu = .KvRow(list, at)
             s.menu_at = .None
         }
