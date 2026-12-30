@@ -353,3 +353,55 @@ test "every tool's schema reads" {
     let c: Result<mcp.Catalog, mcp.Error> = try catalog()
     assert c is .Ok(_)
 }
+
+test "a request saved again with its key is changed, not added" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let s = App.start(mut db, dir.path())?
+        let shop = db.add_folder(s.workspace, .None, "Shop")?
+        let pets = db.add_folder(s.workspace, .None, "Pets")?
+        let one = "{\"name\":\"List\",\"url\":\"http://a.test/1\","
+        one.push("\"key\":\"pm-1\",\"collection\":$shop}")
+        let made = s.ai_result("create_request", one, "", mut db)
+        assert made is .Ok(t) && t.contains("\"changed\":false")
+        // The second time it changes, and stays where it is.
+        let again = "{\"name\":\"List all\",\"url\":\"http://a.test/2\","
+        again.push("\"key\":\"pm-1\",\"collection\":$pets}")
+        let changed = s.ai_result("create_request", again, "", mut db)
+        assert changed is .Ok(t) && t.contains("\"changed\":true")
+        s.reload(mut db)?
+        assert s.requests.len() == 1 && s.requests[0].folder == shop
+        assert s.requests[0].name == "List all"
+        let id = s.requests[0].id
+        assert db.request(id)?.url == "http://a.test/2"
+        assert db.request(id)?.key == "pm-1"
+
+        // Many at once: one changes, one is new, and a key twice is refused.
+        let a = "{\"name\":\"List\",\"url\":\"http://a.test/3\","
+        a.push("\"key\":\"pm-1\"}")
+        let b = "{\"name\":\"Add\",\"url\":\"http://a.test/4\","
+        b.push("\"key\":\"pm-2\"}")
+        let many = "{\"requests\":[$a,$b],\"collection\":$pets}"
+        let got = s.ai_result("create_requests", many, "", mut db)
+        assert got is .Ok(t) && t.contains("\"changed\":1")
+        s.reload(mut db)?
+        assert s.requests.len() == 2
+        assert db.request(id)?.url == "http://a.test/3"
+        let twice = "{\"requests\":[$b,$b],\"collection\":$pets}"
+        assert s.ai_result("create_requests", twice, "", mut db) is .Err(_)
+
+        // No other request takes a key that one has, not even a copy.
+        let take = "{\"request\":$id,\"key\":\"pm-2\"}"
+        assert s.ai_result("update_request", take, "", mut db) is .Err(_)
+        let r = db.request(id)?
+        let copy = db.add_request(shop, "Copy", r)?
+        assert db.request(copy)?.key == ""
+        assert db.request_keyed(s.workspace, "pm-1")? == .Some(id)
+    }
+}

@@ -9,7 +9,11 @@ priv const MANY_MAX: u64 = 1000
 @derive(std.Json)
 priv struct AiFolderMade { id: i64, path: str }
 @derive(std.Json)
-priv struct AiMany { ids: Vec<i64>, collection: str, notes: Vec<str> }
+priv struct AiMany {
+    ids: Vec<i64>, collection: str, notes: Vec<str>
+    /// How many of them had a key that an earlier one has, and changed it.
+    changed: u64 = 0
+}
 @derive(std.Json)
 priv struct AiDone { done: str }
 @derive(std.Json)
@@ -82,6 +86,9 @@ priv fn edited(v: std.json.Value, mut r: venule.Request) -> Vec<str>
     }
     if v.get_first_view("description") is .Some(_) {
         r.description = venule.json_str(v, "description")
+    }
+    if v.get_first_view("key") is .Some(_) {
+        r.key = venule.json_str(v, "key").trim()
     }
     if v.get_first_view("headers") is .Some(all) {
         r.headers = []
@@ -227,9 +234,15 @@ fn App.ai_create(mut s: App, v: std.json.Value, mut db: venule.Store)
     fails { venule.Refused, bsqlite.Error }
 {
     let (name, r, waiting) = new_request(v)?
-    let id = s.ai_folder(v, mut db)?
+    // One made before with the same key is changed instead, where it is.
+    let had = db.request_keyed(s.workspace, r.key)?
+    let id = if had is .Some(old) { s.folder_of(old) }
+        else { s.ai_folder(v, mut db)? }
     s.ai_may_save(r, id)?
-    let made = db.add_request(id, name, r)?
+    let made = match had {
+        .Some(old) => { db.save_request(old, name, r)?; old }
+        .None => db.add_request(id, name, r)?
+    }
     note_outside(mut db)?
     let note = if r.auth.kind is .None {
         "It has no sign-in. If it needs one, set it under Auth in Venule."
@@ -239,7 +252,14 @@ fn App.ai_create(mut s: App, v: std.json.Value, mut db: venule.Store)
     }
     std.json.encode(AiMade {
         id: made, name: name.clone(), path: s.path_of(id), note
+        changed: had is .Some(_)
     })
+}
+
+/// The folder of request `id`, or 0 if it isn't in the workspace.
+priv fn App.folder_of(s: App, id: i64) -> i64 {
+    for row in s.requests { if row.id == id { return row.folder } }
+    0
 }
 
 /// A new request from the arguments of a tool, with its name.
@@ -265,7 +285,9 @@ fn App.ai_create_many(mut s: App, v: std.json.Value, mut db: venule.Store)
         return ""
     }
     let id = s.ai_folder(v, mut db)?
-    let items: Vec<(i64, str, venule.Request)> = []
+    let items: Vec<(i64, i64, str, venule.Request)> = []
+    let keys: Set<str> = Set.new()
+    let changed: u64 = 0
     let notes: Vec<str> = []
     let i: u64 = 0
     while list.at_view(i) is .Some(one) {
@@ -284,6 +306,12 @@ fn App.ai_create_many(mut s: App, v: std.json.Value, mut db: venule.Store)
             why.push("number $folder")
             no(why)?
         }
+        if !r.key.is_empty() && !keys.insert(r.key.clone()) {
+            no("Request $i: the key ${r.key} is in the list twice")?
+        }
+        let had = db.request_keyed(s.workspace, r.key)?
+        let old = had ?? 0
+        if old != 0 { folder = s.folder_of(old); changed += 1 }
         let checked: Result<(), venule.Refused> =
             try s.ai_may_save(r, folder)
         if checked is .Err(e) { no("Request $i: ${e.why}")? }
@@ -291,11 +319,13 @@ fn App.ai_create_many(mut s: App, v: std.json.Value, mut db: venule.Store)
             let names = std.text.join(waiting, ", ")
             notes.push("$name: choose a file in Venule for $names")
         }
-        items.push((folder, name, r))
+        items.push((old, folder, name, r))
     }
-    let ids = db.add_requests(items)?
+    let ids = db.put_requests(items)?
     note_outside(mut db)?
-    std.json.encode(AiMany { ids, collection: s.path_of(id), notes })
+    std.json.encode(AiMany {
+        ids, collection: s.path_of(id), notes, changed
+    })
 }
 
 fn App.ai_make_folder(mut s: App, v: std.json.Value, mut db: venule.Store)
@@ -329,6 +359,10 @@ fn App.ai_update(mut s: App, v: std.json.Value, mut db: venule.Store)
     let name = venule.json_str(v, "name").trim()
     if name.is_empty() { name = row.name.clone() }
     if r.url.is_empty() { no("A request needs a url")? }
+    let other = db.request_keyed(s.workspace, r.key)?
+    if other is .Some(o) && o != id {
+        no("Another request of this workspace has the key ${r.key}")?
+    }
     s.ai_may_save(r, row.folder)?
     db.save_request(id, name, r)?
     note_outside(mut db)?
