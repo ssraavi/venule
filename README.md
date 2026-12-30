@@ -15,6 +15,26 @@ works offline, needs no account and keeps your requests on your computer.
 > **Early version.** Tested on Linux x64 and on macOS 26 with Apple silicon.
 > The Windows code has never been run.
 
+## Download
+
+Get it from [the releases](https://github.com/ssraavi/venule/releases/latest).
+
+**Mac** with Apple silicon, macOS 15 or newer: unpack the zip and move
+`Venule.app` to Applications. It isn't signed with an Apple Developer ID, so
+macOS doesn't open it at first. If you trust it, allow it once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Venule.app
+```
+
+**Linux** x64, Ubuntu 24.04 or as new, with a Vulkan driver:
+
+```sh
+sudo apt install curl zenity libsecret-tools openssl
+tar xzf venule-0.2.0-linux-x64.tar.gz
+./venule-0.2.0-linux-x64/venule
+```
+
 ## What it does
 
 - **Requests:** query, headers and JSON, text, form, multipart, file and
@@ -158,14 +178,6 @@ To make `build/Venule.app` on a Mac, with its icon:
 
 ```sh
 packaging/macos/bundle.sh
-```
-
-A copy that was downloaded doesn't open at first, because it isn't signed with
-an Apple Developer ID. If you trust where it came from, move it to
-Applications and allow it once:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Venule.app
 ```
 
 To use the real window like a person would, on a virtual screen:
