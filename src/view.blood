@@ -93,6 +93,9 @@ priv fn note_line(s: App, mut v: ui.View<Msg>) {
         v.text_box("text", text, .Fill, .Fixed(17.0), st)
         v.describe_live_polite()
         if !bad && s.undo is .Some(_) { small(mut v, "undo", "Undo", .Undo) }
+        if !bad && s.said == AI_ASK && !s.ai_secrets {
+            small(mut v, "allow", "Allow", .Flag(.AiSecrets))
+        }
         bare(mut v, "hush", .Close, "Close this message", .Hush)
     }
 }

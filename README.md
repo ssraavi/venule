@@ -207,6 +207,9 @@ claude mcp add venule -- /path/to/venule mcp
   they add or change can use a secret only to go over HTTPS to a server that
   its collection already uses, and they can't change a variable that says
   where such a request goes.
+- The first time one wants to save a request that uses a secret, Venule asks
+  you once, with **Allow** in the window or under Settings, AI tools, for
+  each workspace.
 - A file field they add has no file. You choose it in Venule.
 - What they send is in the history, and shows in an open window.
 - A reply goes to the AI tool as it came, without the secrets Venule knows. A

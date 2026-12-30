@@ -173,6 +173,7 @@ pub fn App.ai_result(
 ) -> Result<str, venule.Refused>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
 {
+    s.ai_wants = false
     let done: Result<str, venule.Refused> = try {
         try { s.ai_tool(tool, args, own, mut db)? } catch {
             venule.Refused { why } => fail venule.Refused { why }
@@ -180,6 +181,17 @@ pub fn App.ai_result(
                 fail venule.Refused { why: "Could not start curl" }
             }
             e => fail venule.Refused { why: trouble_of(e) }
+        }
+    }
+    // The window asks the person, once, if they let AI tools do that.
+    if s.ai_wants {
+        let at = "${std.sys.Clock.wall().ns}"
+        let asked: Result<(), bsqlite.Error> = try {
+            db.set_setting("ai_asked/${s.workspace}", at)?
+            note_outside(mut db)?
+        }
+        if asked is .Err(e) {
+            return .Err(venule.Refused { why: trouble_of(e) })
         }
     }
     done
@@ -624,6 +636,7 @@ pub fn App.look_outside(mut s: App, mut db: venule.Store) -> bool
         s.environments = db.environments(s.workspace)?
         s.globals = db.globals()?
         s.set_visits(db.visits(s.workspace)?)
+        s.read_ai_secrets(mut db)?
         s.relist(mut db)?
         // Only now: if the database is busy, there is another time.
         s.outside = now
@@ -639,4 +652,22 @@ pub fn ai_setup(own: str, json: bool) -> str {
     let text = "{\"mcpServers\":{\"venule\":{\"command\":$path,"
     text.push("\"args\":[\"mcp\"]}}}")
     std.json.format_pretty(text) ?? text
+}
+
+/// What the window says when an AI tool asks to use secrets.
+pub const AI_ASK: str =
+    "An AI tool asks to save requests that use this workspace's secrets."
+
+/// Reads whether AI tools may use the workspace's secrets, and shows an ask
+/// that is new.
+fn App.read_ai_secrets(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let ws = s.workspace
+    s.ai_secrets = db.setting("ai_secrets/$ws")? == "1"
+    s.ai_asked = db.setting("ai_asked/$ws")?
+    if s.ai_secrets || s.ai_asked.is_empty() { return }
+    if s.ai_asked == s.ai_ask_shown { return }
+    s.ai_ask_shown = s.ai_asked.clone()
+    if s.trouble.is_empty() { s.said = AI_ASK }
 }

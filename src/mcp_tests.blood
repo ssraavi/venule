@@ -258,6 +258,15 @@ test "an AI tool makes folders, many requests and environments, safely" {
         let two = "{\"name\":\"Who\",\"url\":\"{{base}}/me\","
         two.push("\"collection\":$shop}")
         let ask = "{\"collection\":$users,\"requests\":[$one,$two]}"
+        // M7: the person is asked once, in the window, before a secret is
+        // used, and nothing is saved until then.
+        let first = s.ai_result("create_requests", ask, "", mut db)
+        assert first is .Err(e) && e.why.contains("Allow")
+        let w = Rig.of(App.start(mut db, dir.path())?)
+        assert w.s.said == AI_ASK && !w.s.ai_secrets
+        assert db.requests(s.workspace)?.len() == 1
+        w.tell(.Flag(.AiSecrets), mut db)
+        assert w.s.ai_secrets && w.s.said.is_empty()
         let many = s.ai_result("create_requests", ask, "", mut db)
         assert many is .Ok(t) && t.contains("upload_file")
         s.reload(mut db)?

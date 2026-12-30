@@ -102,6 +102,9 @@ fn ai_page(s: App, mut v: ui.View<Msg>) {
         let text = "They can't see secrets, or send them to another server. "
         text.push("What they send is in the history.")
         say(mut v, "safe", text, QUIET)
+        let label = "Let them save requests that use this workspace's "
+        label.push("secrets, over HTTPS to servers its collections use")
+        check_line(s, mut v, "secrets", label, s.ai_secrets, .Flag(.AiSecrets))
         let all: [(str, str, bool); 2] = [
             ("claude", "For Claude Code, run this in a terminal:", false)
             ("other", "For other tools, add this to their MCP settings:", true)

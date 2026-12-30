@@ -27,6 +27,7 @@ pub fn App.reload(mut s: App, mut db: venule.Store)
     s.sync_live = sync.starts_with("live ")
     s.sync = if s.sync_live { sync[5..sync.len()].clone() } else { sync }
     s.read_folds(mut db)?
+    s.read_ai_secrets(mut db)?
     s.relist(mut db)?
 }
 
@@ -568,6 +569,14 @@ priv fn App.handle(
                     return
                 }
                 .Bail => { s.bail = !s.bail; return }
+                .AiSecrets => {
+                    s.ai_secrets = !s.ai_secrets
+                    let ws = s.workspace
+                    let on = if s.ai_secrets { "1" } else { "" }
+                    db.set_setting("ai_secrets/$ws", on)?
+                    if s.said == AI_ASK { s.said = "" }
+                    return
+                }
                 .Hex => { s.hex = !s.hex; s.lay_out(); return }
                 .Split => return
             }
