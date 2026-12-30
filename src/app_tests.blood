@@ -833,11 +833,23 @@ test "the theme is kept, and a light window has the light palette" {
 test "the system's light or dark setting is read as it is written" {
     assert reads_light(.MacOs, false, "")
     assert !reads_light(.MacOs, true, "Dark")
-    assert reads_light(.Linux, true, "'default'")
-    assert reads_light(.Linux, true, "'prefer-light'")
-    assert !reads_light(.Linux, true, "'prefer-dark'")
-    assert !reads_light(.Linux, false, "")
     let set = "AppsUseLightTheme    REG_DWORD    "
     assert reads_light(.Windows, true, "${set}0x1")
     assert !reads_light(.Windows, true, "${set}0x0")
+    assert !reads_light(.Windows, false, "")
+}
+
+test "Linux asks the portal, then GNOME, then the GTK theme" {
+    assert portal_light(.Some("(<<uint32 1>>,)")) == .Some(false)
+    assert portal_light(.Some("(<uint32 2>,)")) == .Some(true)
+    assert portal_light(.Some("(<<uint32 0>>,)")) is .None
+    assert portal_light(.None) is .None
+    assert scheme_light(.Some("'prefer-dark'")) == .Some(false)
+    assert scheme_light(.Some("'prefer-light'")) == .Some(true)
+    assert scheme_light(.Some("'default'")) is .None
+    assert !gtk_light(.Some("'Adwaita-dark'"), true)
+    assert !gtk_light(.Some("'Yaru-Dark'"), true)
+    assert gtk_light(.Some("'Adwaita'"), true)
+    assert gtk_light(.None, true)
+    assert !gtk_light(.None, false)
 }
