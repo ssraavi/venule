@@ -343,16 +343,22 @@ priv fn tag_end(text: str, at: u64) -> u64 {
 
 /// The files a page is drawn with: the page, where its dots go, and what
 /// each font holds, kept so that the next page is quicker to draw.
-pub struct PageFiles { page: str, out: str, fonts: str }
+/// What a page is drawn from and into. `base` is the address of the page,
+/// and `settings` the file that says how to fetch what it links to.
+pub struct PageFiles {
+    page: str, out: str, fonts: str, base: str = "", settings: str = ""
+}
 
-/// Starts to draw a page in a process of our own. The reply's body says the
-/// size of its dots.
+/// Starts to draw a page in a process of our own. Each line of the reply's
+/// body says the size of a picture: the page as it came, and then the page
+/// with what it links to, if it links to anything.
 pub fn Wire.draw_page(own_path: str, files: PageFiles, drawing: bool) -> Wire
     needs { std.sys.Process } fails { std.sys.IoError }
 {
     let words: Vec<str> = [
         own_path.clone(), PAGE_WORD, files.page.clone(), files.out.clone()
-        files.fonts.clone(), if drawing { "svg" } else { "page" }, ""
+        files.fonts.clone(), if drawing { "svg" } else { "page" }
+        files.base.clone(), files.settings.clone()
     ]
     let child = std.sys.spawn_io(std.sys.argv_command(words),
         std.sys.SpawnOptions {
@@ -368,12 +374,12 @@ pub fn Wire.draw_page(own_path: str, files: PageFiles, drawing: bool) -> Wire
 
 /// The picture of a page that `draw_page` made: its size from the reply,
 /// and its dots from the file at `path`.
-pub fn read_drawn(r: Reply, path: str) -> Bitmap
+pub fn read_drawn(line: str, path: str) -> Bitmap
     needs { std.sys.Fs } fails { Refused }
 {
-    let words = std.text.from_utf8_lossy(r.body).trim().split(" ")
+    let words = line.trim().split(" ")
     let no = Refused { why: "This page could not be drawn" }
-    if words.len() != 3 { fail no }
+    if words.len() < 3 { fail no }
     let w: Option<u64> = try std.num.parse_u64(words[0])
     let h: Option<u64> = try std.num.parse_u64(words[1])
     let (.Some(w), .Some(h)) = (w, h) else { fail no }
@@ -383,4 +389,17 @@ pub fn read_drawn(r: Reply, path: str) -> Bitmap
     let b = fit_picture(move p, true)?
     b.cut = b.cut || words[2] == "1"
     b
+}
+
+/// The lines a drawing process has finished writing: the first is the page
+/// as it came, the second the page with what it links to.
+pub fn drawn_lines(out: [u8]) -> Vec<str> {
+    let text = std.text.from_utf8_lossy(out)
+    let lines: Vec<str> = []
+    let parts = text.split("\n")
+    // What is after the last end of line isn't finished yet.
+    for i in 0..parts.len() - 1 {
+        if !parts[i].trim().is_empty() { lines.push(parts[i].trim().clone()) }
+    }
+    lines
 }

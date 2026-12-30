@@ -7,6 +7,8 @@ pub struct Shown {
     /// A page should be drawn, or that is going on.
     wanted: bool = false
     busy: bool = false
+    /// The page is shown, and what it links to is on its way.
+    more: bool = false
     /// A picture on its way to the window, and then its name there.
     bitmap: Option<venule.Bitmap> = .None
     id: ui.ImageId = ui.ImageId.none()
@@ -66,10 +68,29 @@ fn App.take_picture(mut s: App, bytes: Vec<u8>, page: bool) {
     }
 }
 
-/// Takes the picture of a page, once it is drawn.
-pub fn App.page_drawn(mut s: App, r: venule.Reply) needs { std.sys.Fs } {
+/// Shows the page as it came, while what it links to is fetched.
+pub fn App.page_quick(mut s: App, line: str) needs { std.sys.Fs } {
     s.shown.busy = false
-    match try venule.read_drawn(r, s.drawn_path()) {
+    s.shown.more = true
+    s.show_drawn(line, s.drawn_path())
+}
+
+/// Takes the last picture of a page, once the drawing is over.
+pub fn App.page_drawn(mut s: App, r: venule.Reply) needs { std.sys.Fs } {
+    let lines = venule.drawn_lines(r.body)
+    let shown = s.shown.more
+    s.shown.busy = false
+    s.shown.more = false
+    if lines.len() > 1 {
+        s.show_drawn(lines[1], "${s.drawn_path()}.full")
+    } else if !shown {
+        let line = if lines.len() == 1 { lines[0].clone() } else { "" }
+        s.show_drawn(line, s.drawn_path())
+    }
+}
+
+priv fn App.show_drawn(mut s: App, line: str, path: str) needs { std.sys.Fs } {
+    match try venule.read_drawn(line, path) {
         .Ok(b) => {
             let by = venule.PAGE_SCALE.to_f32()
             s.shown.w = b.w.to_f32() / by
@@ -77,7 +98,10 @@ pub fn App.page_drawn(mut s: App, r: venule.Reply) needs { std.sys.Fs } {
             s.shown.cut = b.cut
             s.shown.bitmap = .Some(move b)
         }
-        .Err(e) => s.shown.trouble = e.why.clone()
+        .Err(e) => {
+            // The page as it came stays when the second picture fails.
+            if s.shown.w <= 0.0 { s.shown.trouble = e.why.clone() }
+        }
     }
 }
 
@@ -86,6 +110,20 @@ pub fn App.drawn_path(s: App) -> str { std.path.join(s.home, "preview.rgba") }
 
 /// What fonts hold, so that a page is quicker to draw the next time.
 pub fn App.fonts_path(s: App) -> str { std.path.join(s.home, "fonts.index") }
+
+/// Writes how the files a page links to are fetched: with the proxy of the
+/// requests and their check of certificates, and nothing else of them.
+pub fn App.write_fetch_settings(s: App) -> str needs { std.sys.Fs } {
+    let path = std.path.join(s.home, "fetch.conf")
+    let f = venule.FetchSettings {
+        proxy: s.transport.proxy.clone()
+        no_proxy: s.transport.no_proxy.clone()
+        verify: s.request.options.verify
+    }
+    let bytes = std.bytes.of_str(f.lines())
+    let done: Option<()> = try std.sys.Fs.write(path, bytes)
+    if done is .None { "" } else { path }
+}
 
 fn preview(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let p = s.shown

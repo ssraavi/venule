@@ -36,6 +36,7 @@ Package {
         Dep { name: "fonts", caps: [] }
         Dep { name: "paint", caps: [] }
         Dep { name: "raster", caps: [] }
+        Dep { name: "webfaces", caps: [] }
     ]
     ffi: Ffi {
         symbols: ["venule_*"]

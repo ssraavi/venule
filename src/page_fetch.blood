@@ -1,0 +1,95 @@
+/// Fetches what a page links to, for Preview: its style sheets, pictures and
+/// fonts. Curl fetches them all at once, with the network settings of the
+/// request and none of its headers, cookies or sign-in.
+namespace venule
+
+/// Each file may take this long, and be this large.
+priv const FETCH_S: u64 = 4
+priv const FETCH_MAX: u64 = 10_485_760
+/// A page doesn't get more files than this.
+pub const FETCH_COUNT: u64 = 300
+priv const FETCH_AT_ONCE: u64 = 8
+
+/// What a page's files are fetched with: the request's proxy, the hosts that
+/// skip it, and whether certificates are checked.
+pub struct FetchSettings {
+    proxy: str = "", no_proxy: str = "", verify: bool = true
+}
+
+/// The settings as curl reads them, one to a line.
+pub fn FetchSettings.lines(f: FetchSettings) -> str {
+    let out = ""
+    if !f.proxy.trim().is_empty() { setting(mut out, "proxy", f.proxy.trim()) }
+    if !f.no_proxy.trim().is_empty() {
+        setting(mut out, "noproxy", f.no_proxy.trim())
+    }
+    if !f.verify { out.push("insecure\n") }
+    out
+}
+
+/// A file that came: its bytes and its type.
+pub struct Fetched { bytes: Vec<u8>, kind: str = "" }
+
+/// Fetches each address, at most `FETCH_AT_ONCE` at a time. `data:`
+/// addresses are read here. What fails or takes too long is left out.
+/// `settings` holds lines for curl from `FetchSettings.lines`, and `dir` is
+/// where the files are put for a moment.
+pub fn fetch_all(urls: Vec<str>, settings: str, dir: str)
+    -> Map<str, Fetched> needs { std.sys.Fs, std.sys.Process }
+{
+    let got: Map<str, Fetched> = Map.new()
+    let wanted: Vec<str> = []
+    for u in urls {
+        if got.contains(u) || wanted.contains(u) { continue }
+        if data_bytes(u) is .Some(b) {
+            got.insert(u.clone(), Fetched { bytes: b })
+        } else if u.starts_with("http://") || u.starts_with("https://") {
+            if wanted.len() < FETCH_COUNT { wanted.push(u.clone()) }
+        }
+    }
+    if wanted.is_empty() { return got }
+    let conf = "silent\nfail\ncompressed\nlocation\nmax-redirs = 5\n"
+    // New connections at once: curl waits to share one otherwise.
+    conf.push("parallel\nparallel-immediate\n")
+    conf.push("parallel-max = $FETCH_AT_ONCE\n")
+    conf.push("connect-timeout = $FETCH_S\nmax-time = $FETCH_S\n")
+    conf.push("max-filesize = $FETCH_MAX\n")
+    conf.push("proto = \"=http,https\"\nproto-redir = \"=http,https\"\n")
+    setting(mut conf, "user-agent", "Venule/$VERSION")
+    conf.push(settings)
+    conf.push("write-out = \"%{urlnum} %{http_code} %{content_type}\\n\"\n")
+    for i in 0..wanted.len() {
+        setting(mut conf, "url", wanted[i])
+        setting(mut conf, "output", std.path.join(dir, "file-$i"))
+    }
+    let conf_path = std.path.join(dir, "files.conf")
+    if (try std.sys.Fs.write(conf_path, std.bytes.of_str(conf))) is .Err(_) {
+        return got
+    }
+    let words: Vec<str> = [curl_path(), "-q", "--config", conf_path.clone()]
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    let ran: Option<std.sys.BytesOutput> =
+        try std.sys.run_bytes(cmd, 1_048_576)
+    if ran is .Some(out) {
+        for line in std.text.from_utf8_lossy(out.stdout).split("\n") {
+            let parts = line.trim().split(" ")
+            if parts.len() < 2 || !parts[1].starts_with("2") { continue }
+            let n: Option<u64> = try std.num.parse_u64(parts[0])
+            let .Some(i) = n else { continue }
+            if i >= wanted.len() { continue }
+            let file = std.path.join(dir, "file-$i")
+            let bytes: Option<Vec<u8>> = (try std.sys.Fs.read(file)).ok()
+            let kind = if parts.len() > 2 { lowercase(parts[2]) } else { "" }
+            if move bytes is .Some(b) {
+                got.insert(wanted[i].clone(), Fetched { bytes: b, kind })
+            }
+        }
+    }
+    for i in 0..wanted.len() {
+        let file = std.path.join(dir, "file-$i")
+        let _: Option<()> = try std.sys.Fs.remove(file)
+    }
+    let _: Option<()> = try std.sys.Fs.remove(conf_path)
+    got
+}
