@@ -18,6 +18,8 @@ pub enum Page {
     Cookies, Mocks, Mock(i64), Plugins, Plugin(i64), Tools, Backup, Compare
     Globals, Variables, Settings, Shortcuts, Network, Headers, Sync, Restman
     Ai
+    /// Where to move a request, or a folder, which may be a collection.
+    Move
 }
 
 @derive(Copy, Eq)
@@ -45,6 +47,8 @@ pub enum Menu {
     /// What to do with this tab, or with the text of a pane.
     Tab(u64)
     Pane
+    /// The workspace to move something to.
+    MoveSpace
 }
 
 /// Where the menu of a pane was asked for, in the pane.
@@ -57,6 +61,10 @@ pub struct PaneAt {
 /// Which tabs to close.
 @derive(Copy, Eq)
 pub enum Tabs { Others(u64), After(u64), All }
+
+/// What the move page moves.
+@derive(Copy, Eq)
+pub struct Moving { folder: bool = false, id: i64 = 0 }
 
 /// The methods to choose from. The last three aren't plain HTTP requests.
 pub const CHOICES: [str; 10] = [
@@ -132,6 +140,12 @@ pub enum Msg {
     /// Opens row `i` of the side list, and its menu or its name to type.
     RowMenu(u64)
     RenameRow(u64)
+    /// Opens the page that moves what is open, or moves it into a folder of
+    /// the workspace chosen there, or to its top.
+    MoveOpen
+    MoveHere(Option<i64>)
+    /// Copies the open request as a curl command.
+    CopyCurl
     /// A new request in the folder of row `i`.
     RowAdd(u64)
     /// Folds or unfolds a folder and every folder below it.
@@ -287,6 +301,10 @@ pub struct App {
     /// The line of the menu or the palette the arrows went to.
     menu_at: Option<u64> = .None
     pane_at: PaneAt = PaneAt {}
+    moving: Moving = Moving {}
+    /// The workspace the move page shows, and its folders.
+    move_space: i64 = 0
+    move_folders: Vec<venule.FolderRow> = []
     /// How big text is, and how much of the page the request takes.
     text_size: f32 = 1.0
     split: f32 = SPLIT

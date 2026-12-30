@@ -349,3 +349,100 @@ pub fn known_method(method: str) -> bool {
     for m in CHOICES { if m == method { return true } }
     false
 }
+
+// Moving with the move page.
+
+/// What is being moved, by name.
+pub fn App.moving_name(s: App) -> str {
+    let m = s.moving
+    if m.folder {
+        if s.folder_at(m.id) is .Some(at) { return s.folders[at].name.clone() }
+        return ""
+    }
+    for r in s.requests { if r.id == m.id { return r.name.clone() } }
+    ""
+}
+
+/// The folders of the chosen workspace something can go into, with their
+/// paths. A folder can't go into itself or what is inside it.
+pub fn App.move_places(s: App) -> Vec<(i64, str)> {
+    let skip: Vec<i64> = if s.moving.folder && s.move_space == s.workspace {
+        s.below(s.moving.id)
+    } else { [] }
+    let other = App { folders: s.move_folders.clone() }
+    let out: Vec<(i64, str)> = []
+    for f in s.move_folders {
+        if skip.contains(f.id) { continue }
+        out.push((f.id, other.path_of(f.id)))
+    }
+    out
+}
+
+/// Moves what the move page is for into `to`, or to the top.
+fn App.move_here(mut s: App, to: Option<i64>, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let m = s.moving
+    let away = s.move_space != s.workspace
+    let name = s.moving_name()
+    if !m.folder {
+        let .Some(folder) = to else { return }
+        let ids: Vec<i64> = []
+        let rows = if away { db.requests(s.move_space)? }
+            else { s.requests.clone() }
+        for r in rows {
+            if r.folder == folder && r.id != m.id { ids.push(r.id) }
+        }
+        ids.push(m.id)
+        db.place_request(m.id, folder, ids)?
+        if away { s.close_tabs_of([m.id]) }
+        else {
+            for t in mut s.tabs {
+                if t.open == .Some(m.id) { t.folder = .Some(folder) }
+            }
+        }
+    } else if away {
+        let inside = s.below(m.id)
+        db.move_folder_out(m.id, s.move_space, to, inside)?
+        let gone: Vec<i64> = []
+        for r in s.requests {
+            if inside.contains(r.folder) { gone.push(r.id) }
+        }
+        s.close_tabs_of(gone)
+        s.environments = db.environments(s.workspace)?
+        if s.environment is .Some(e) && s.environment_at(e) is .None {
+            s.environment = .None
+        }
+    } else {
+        if to is .Some(f) && s.below(m.id).contains(f) { return }
+        let ids: Vec<i64> = []
+        for f in s.folders {
+            if f.parent == to && f.id != m.id { ids.push(f.id) }
+        }
+        ids.push(m.id)
+        db.place_folder(m.id, to, ids)?
+    }
+    if to is .Some(f) { let _ = s.folded.remove(f) }
+    s.relist(mut db)?
+    if away {
+        let where_ = ""
+        for w in s.workspaces {
+            if w.id == s.move_space { where_ = w.name.clone() }
+        }
+        s.go(.Request, mut db)?
+        s.said = "Moved $name to $where_."
+        if m.folder { s.said.push(" Its own environments went with it.") }
+        return
+    }
+    if m.folder { s.go(.Folder(m.id), mut db)? }
+    else { s.open_request(m.id, mut db)? }
+}
+
+/// Closes the tabs that have one of these requests open.
+fn App.close_tabs_of(mut s: App, ids: Vec<i64>) {
+    let i = s.tabs.len()
+    while i > 0 {
+        i -= 1
+        if s.tabs[i].open is .Some(id) && ids.contains(id) { s.close_tab(i) }
+    }
+}

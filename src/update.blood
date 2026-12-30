@@ -372,6 +372,32 @@ priv fn App.handle(
             s.sure = false
         }
         .RenameRow(i) => if s.open_row(i, mut db)? { cmds.focus(name_id()) }
+        .MoveOpen => {
+            let what = match s.page {
+                .Folder(id) => Moving { folder: true, id }
+                .Request => match s.open {
+                    .Some(id) => Moving { id }
+                    .None => return
+                }
+                _ => return
+            }
+            s.store(mut db)?
+            s.moving = what
+            s.move_space = s.workspace
+            s.move_folders = s.folders.clone()
+            s.go(.Move, mut db)?
+        }
+        .MoveHere(to) => s.move_here(to, mut db)?
+        .CopyCurl => {
+            let made: Result<venule.Call, venule.Refused> = try s.make_call()
+            match made {
+                .Ok(c) => {
+                    s.copied = .Some(c.code(.Curl))
+                    s.said = "Copied as cURL."
+                }
+                .Err(e) => s.trouble = e.why.clone()
+            }
+        }
         .RowAdd(i) => if s.open_row(i, mut db)? && s.page is .Folder(_) {
             s.handle(.NewRequest, mut cmds, mut db)?
         }
@@ -630,6 +656,10 @@ fn App.pick(
     }
     match menu {
         .None | .Add | .Page | .Row(_) | .Tab(_) | .Pane => {}
+        .MoveSpace => if i < s.workspaces.len() {
+            s.move_space = s.workspaces[i].id
+            s.move_folders = db.folders(s.move_space)?
+        }
         .Workspace => {
             if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
         }

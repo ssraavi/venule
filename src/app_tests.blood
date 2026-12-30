@@ -387,7 +387,8 @@ test "a row's menu opens on it, and acts on that row" {
         r.tell(.RowMenu(at), mut db)
         assert r.s.open == .Some(menu) && r.s.menu == .Row(at)
         let lines = r.s.row_deeds()
-        assert lines[0].label == "Send" && lines[1].label == "Duplicate"
+        assert lines[0].label == "Send" && lines[1].label == "Copy as cURL"
+        assert lines[2].label == "Duplicate"
         let last = lines.len() - 1
         r.tell(.Pick(last), mut db)
         assert r.s.sure && r.s.menu == .Row(at)
@@ -515,5 +516,65 @@ test "tabs and panes have menus that do what their keys and buttons do" {
 
         r.tell(.CloseTabs(.All), mut db)
         assert r.s.tabs.len() == 1 && r.s.request.url == ""
+    }
+}
+
+test "requests, folders and collections move, also to another workspace" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let users = db.add_folder(1, .Some(shop), "Users")?
+        let pets = db.add_folder(1, .None, "Pets")?
+        let one = venule.Request { url: "a.test/{{x}}" }
+        let req = db.add_request(users, "List", one)?
+        let env = db.add_environment(1, "Shop live", [venule.Kv.of("x", "1")])?
+        db.place_environment(env, .Some(shop), "")?
+        let other = db.add_workspace("Other")?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+
+        // A request, within its workspace.
+        r.tell(.Open(req), mut db)
+        r.tell(.MoveOpen, mut db)
+        assert r.s.page == .Move && r.s.moving_name() == "List"
+        let paths: Vec<str> = []
+        for (_, p) in r.s.move_places() { paths.push(p.clone()) }
+        assert paths == ["Pets", "Shop", "Shop / Users"]
+        r.tell(.MoveHere(.Some(pets)), mut db)
+        for row in r.s.requests {
+            if row.id == req { assert row.folder == pets }
+        }
+        assert r.s.open == .Some(req)
+        r.tell(.CopyCurl, mut db)
+        assert r.s.copied is .Some(t) && t.starts_with("curl")
+
+        // A folder can't go inside itself, and goes to the top.
+        r.tell(.Page(.Folder(shop)), mut db)
+        r.tell(.MoveOpen, mut db)
+        let left: Vec<str> = []
+        for (_, p) in r.s.move_places() { left.push(p.clone()) }
+        assert left == ["Pets"]
+        r.tell(.Page(.Folder(users)), mut db)
+        r.tell(.MoveOpen, mut db)
+        r.tell(.MoveHere(.None), mut db)
+        for f in r.s.folders { if f.id == users { assert f.parent is .None } }
+
+        // A collection goes to another workspace with its environments.
+        r.tell(.Page(.Folder(shop)), mut db)
+        r.tell(.MoveOpen, mut db)
+        r.tell(.Menu(.MoveSpace), mut db)
+        r.tell(.Pick(1), mut db)
+        assert r.s.move_space == other && r.s.move_places().is_empty()
+        r.tell(.MoveHere(.None), mut db)
+        assert r.s.said.contains("Other") && r.s.folder_at(shop) is .None
+        assert r.s.environments.is_empty()
+        let there = db.folders(other)?
+        assert there.len() == 1 && there[0].name == "Shop"
+        assert db.environments(other)?.len() == 1
     }
 }

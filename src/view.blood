@@ -76,6 +76,7 @@ priv fn open_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         .Sync => sync_page(s, mut v)
         .Backup => backup_page(s, mut v)
         .Restman => restman_page(s, mut v)
+        .Move => move_page(s, mut v)
     }
 }
 
