@@ -108,6 +108,14 @@ To make `build/Venule.app` on a Mac, with its icon:
 packaging/macos/bundle.sh
 ```
 
+A copy that was downloaded doesn't open at first, because it isn't signed with
+an Apple Developer ID. If you trust where it came from, move it to
+Applications and allow it once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Venule.app
+```
+
 To use the real window like a person would, on a virtual screen:
 
 ```sh
