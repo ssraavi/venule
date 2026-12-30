@@ -105,7 +105,16 @@ pub enum RowEdit {
     Up, Down, Top, Bottom
     /// Puts a copy of it right after it.
     Copy
+    /// Moves it to this place in the list.
+    To(u64)
 }
+
+/// A row of a list that is being dragged by its handle, and how far.
+@derive(Copy)
+pub struct KvDrag { list: Rows, at: u64, dy: f32 = 0.0 }
+
+/// How far apart the rows of a list are.
+pub const KV_PITCH: f32 = 35.0
 
 @derive(Copy, Eq)
 pub enum AuthField {
@@ -157,6 +166,8 @@ pub enum Msg {
     SideWheel(f32)
     Fold(i64)
     DragRow { row: u64, kind: ui.DragKind, y: f32, dy: f32 }
+    /// A row of a list dragged by its handle.
+    KvDrag { list: Rows, at: u64, kind: ui.DragKind, dy: f32 }
     Duplicate
     /// Goes back from typing a method to the list of them.
     ListMethods
@@ -370,6 +381,7 @@ pub struct App {
     folds_changed: bool = false
     side_top: f32 = 0.0
     drag: Option<Drag> = .None
+    kv_drag: Option<KvDrag> = .None
     /// The requests that have what is searched for inside them.
     inside: Set<i64> = Set.new()
 

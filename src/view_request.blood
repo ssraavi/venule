@@ -276,12 +276,48 @@ fn row_list(s: App, mut v: ui.View<Msg>, list: Rows) {
             if kv.secret { text = venule.lowercase(kv.key) }
             if !text.contains(words) { continue }
         }
-        let line = ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }
+        let line = ui.Box {
+            h: .Fixed(30.0), gap: 6.0, align: .Center
+            style: drag_look(s, mut v, list, i)
+        }
+        let grips = real && all.len() > 1 && words.is_empty()
         v.row_ix(i, line) { mut v =>
-            one_row(s, mut v, list, i, kv, real)
+            one_row(s, mut v, list, i, kv, real, grips)
             if real && s.menu == .KvRow(list, i) { kv_menu(s, mut v, list, i) }
         }
         if real { v.on_right_click(.KvMenu { list, at: i }) }
+    }
+}
+
+/// While a row is dragged by its handle: it, and where it would land.
+priv fn drag_look(
+    s: App, mut v: ui.View<Msg>, list: Rows, i: u64,
+) -> ui.StyleId {
+    let .Some(d) = s.kv_drag else { return ui.StyleId.none() }
+    if d.list != list || std.f32.abs(d.dy) < 5.0 { return ui.StyleId.none() }
+    let to = kv_drop(d, s.rows(list).len(), d.dy)
+    if i == d.at {
+        v.style(ui.Style {
+            radius: 5.0, border_w: 1.0, border: .Some(rgb(ACCENT))
+        })
+    } else if i == to {
+        v.style(ui.Style { radius: 5.0, bg: .Some(rgb(RAISED)) })
+    } else { ui.StyleId.none() }
+}
+
+/// The handle to drag a row by. It sits just left of the row, so the row
+/// keeps its place, and shows while the row is pointed at.
+priv fn row_grip(mut v: ui.View<Msg>, list: Rows, i: u64, shown: bool) {
+    let anchor = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .End }
+    v.col("grip", anchor) { mut v =>
+        let hold = ui.Box { w: .Fixed(12.0), h: .Fixed(22.0), align: .Center }
+        v.row("hold", hold) { mut v =>
+            v.describe_label("Drag to move")
+            if shown { icon(mut v, "mark", .Grip, 14.0, QUIET) }
+        }
+        v.on_drag({ e => .Some(Msg.KvDrag {
+            list, at: i, kind: e.kind, dy: e.dy
+        }) })
     }
 }
 
@@ -298,9 +334,12 @@ priv fn kv_menu(s: App, mut v: ui.View<Msg>, list: Rows, i: u64) {
 
 priv fn one_row(
     s: App, mut v: ui.View<Msg>, list: Rows, i: u64, kv: venule.Kv,
-    real: bool,
+    real: bool, grips: bool,
 ) {
+    let held = s.kv_drag is .Some(d) && d.list == list && d.at == i
+    let shown = held || v.hover_within(v.scope_id())
     v.col("on", ui.Box { w: .Fixed(24.0) }) { mut v =>
+        if grips { row_grip(mut v, list, i, shown) }
         if real {
             let state: ui.kit.CheckState =
                 if kv.on { .Checked } else { .Unchecked }

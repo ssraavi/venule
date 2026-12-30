@@ -8,16 +8,16 @@ pub enum Icon {
     FolderAdd, Export, Import, Play, Stop, Back, Left, Right, Down, Up, Clock
     Environment, Workspace, Show, Hide, Globe, Server, Link, Fit, Cookie
     Plugin, Text, Warning, Tools, Lock, Unlock, Collapse
-    Expand, FoldAll, UnfoldAll
+    Expand, FoldAll, UnfoldAll, Grip
 }
 
-pub const ICONS: [Icon; 40] = [
+pub const ICONS: [Icon; 41] = [
     .Plus, .Close, .Settings, .Find, .Dots, .Save, .Copy, .Trash, .File
     .Folder, .FolderAdd, .Export, .Import, .Play, .Stop, .Back, .Left, .Right
     .Down, .Up, .Clock, .Environment, .Workspace, .Show, .Hide, .Globe
     .Server, .Link, .Fit, .Cookie, .Plugin, .Text
     .Warning, .Tools, .Lock, .Unlock, .Collapse, .Expand, .FoldAll
-    .UnfoldAll
+    .UnfoldAll, .Grip
 ]
 
 pub fn Icon.path(i: Icon) -> str {
@@ -63,6 +63,17 @@ pub fn Icon.path(i: Icon) -> str {
         .Down => "M6 9L12 15L18 9"
         .Up => "M6 15L12 9L18 15"
         .FoldAll => "M7 4L12 9L17 4M7 20L12 15L17 20"
+        .Grip => {
+            // Two columns of three dots.
+            let p = ""
+            for (a, b) in [("7.4", "8.6"), ("15.4", "16.6")] {
+                for y in ["5", "12", "19"] {
+                    p.push("M$a ${y}A0.6 0.6 0 1 1 $b ${y}")
+                    p.push("A0.6 0.6 0 1 1 $a $y")
+                }
+            }
+            p
+        }
         .UnfoldAll => "M7 9L12 4L17 9M7 15L12 20L17 15"
         .Clock => "M3.5 12A8.5 8.5 0 1 1 20.5 12A8.5 8.5 0 1 1 3.5 12M12 7V12L15.5 14"
         .Environment => "M12 3.5L21 8.5L12 13.5L3 8.5ZM3 13.5L12 18.5L21 13.5"
