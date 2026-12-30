@@ -853,3 +853,51 @@ test "Linux asks the portal, then GNOME, then the GTK theme" {
     assert gtk_light(.None, true)
     assert !gtk_light(.None, false)
 }
+
+priv fn query_keys(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for kv in s.request.query { out.push(kv.key.clone()) }
+    out
+}
+
+/// A press on a row's handle, a move of `dy` and the letting go.
+priv fn drag_msgs(at: u64, dy: f32) -> Vec<Msg> {
+    [
+        .KvDrag { list: .Query, at, kind: .Start, dy: 0.0 }
+        .KvDrag { list: .Query, at, kind: .Move, dy }
+        .KvDrag { list: .Query, at, kind: .End, dy }
+    ]
+}
+
+test "rows move by their handle" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.NewRequest, mut db)
+        for k in ["a", "b", "c"] {
+            let at = r.s.request.query.len()
+            r.tell(.Row { list: .Query, at, edit: .Key(k.clone()) }, mut db)
+        }
+        assert query_keys(r.s) == ["a", "b", "c"]
+
+        // Down two rows' worth, and up one: where it is let go counts.
+        for m in drag_msgs(0, 72.0) { r.tell(m.clone(), mut db) }
+        assert query_keys(r.s) == ["b", "c", "a"] && r.s.kv_drag is .None
+        for m in drag_msgs(2, -30.0) { r.tell(m.clone(), mut db) }
+        assert query_keys(r.s) == ["b", "a", "c"]
+        // Past the ends it stops at them, and a small move is no move.
+        for m in drag_msgs(1, -500.0) { r.tell(m.clone(), mut db) }
+        assert query_keys(r.s) == ["a", "b", "c"]
+        for m in drag_msgs(0, 4.0) { r.tell(m.clone(), mut db) }
+        assert query_keys(r.s) == ["a", "b", "c"]
+        r.tell(.KvDrag { list: .Query, at: 0, kind: .Start, dy: 0.0 }, mut db)
+        r.tell(.KvDrag { list: .Query, at: 0, kind: .Cancel, dy: 0.0 }, mut db)
+        assert r.s.kv_drag is .None && query_keys(r.s) == ["a", "b", "c"]
+    }
+}

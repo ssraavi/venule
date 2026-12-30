@@ -437,6 +437,24 @@ priv fn App.handle(
             s.arrange()
         }
         .DragRow { row, kind, y, dy } => s.drag_row(row, kind, y, dy, mut db)?
+        .KvDrag { list, at, kind, dy } => match kind {
+            .Start => s.kv_drag = .Some(KvDrag { list, at })
+            .Move => if s.kv_drag is .Some(d) {
+                s.kv_drag = .Some(KvDrag { list: d.list, at: d.at, dy })
+            }
+            .Cancel => s.kv_drag = .None
+            .End => {
+                let was = s.kv_drag
+                s.kv_drag = .None
+                let .Some(d) = was else { return }
+                let to = kv_drop(d, s.rows(d.list).len(), dy)
+                if to != d.at {
+                    let edit: RowEdit = .To(to)
+                    s.handle(.Row { list: d.list, at: d.at, edit }, mut cmds
+                        mut db)?
+                }
+            }
+        }
         .Duplicate => s.duplicate(mut db)?
         .ListMethods => {
             s.request.method = "GET"
@@ -821,7 +839,7 @@ priv fn App.pasted_address(mut s: App) {
 
 priv fn change_row(mut rows: Vec<venule.Kv>, at: u64, move edit: RowEdit) {
     let places = edit is .Up || edit is .Down || edit is .Top
-        || edit is .Bottom || edit is .Copy
+        || edit is .Bottom || edit is .Copy || edit is .To(_)
     if places {
         place_row(mut rows, at, edit)
         return
@@ -849,6 +867,7 @@ priv fn place_row(mut rows: Vec<venule.Kv>, at: u64, edit: RowEdit) {
         .Down => if at + 1 >= n { return } else { at + 1 }
         .Top => 0
         .Bottom => n - 1
+        .To(t) => if t == at { return } else { std.num.min(t, n - 1) }
         _ => n
     }
     let out: Vec<venule.Kv> = []
@@ -1244,4 +1263,12 @@ pub fn App.write_page(mut s: App) -> Option<str> needs { std.sys.Fs } {
         return .None
     }
     .Some(path)
+}
+
+/// Where a row dragged `dy` down lands, among `n` rows.
+pub fn kv_drop(d: KvDrag, n: u64, dy: f32) -> u64 {
+    if n == 0 { return 0 }
+    let steps = std.f32.round(dy / KV_PITCH)
+    let to = d.at.to_f32() + steps
+    std.num.clamp(to, 0.0, (n - 1).to_f32()).to_u64()
 }
