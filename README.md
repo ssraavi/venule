@@ -95,13 +95,15 @@ page has the text size, and can look for a newer version on GitHub, which it
 only does when you ask or turn it on.
 
 Preview, beside a reply's other tabs, shows pictures, and JSON as tables. What
-is inside a value opens with a click, and the line above leads back. Web pages and SVG are drawn there
-by the layout and paint parts of
+is inside a value opens with a click, and the line above leads back. Web pages
+and SVG are drawn there by the layout and paint parts of
 [Blood Browser](https://github.com/context-dot-dev/blood-browser), which are
-built into Venule. Their scripts don't run, and nothing is fetched: what a page
-links to, such as its style sheets and pictures, stays out, and pictures in
-`data:` addresses show. Open in browser shows a page in yours, with what it
-links to.
+built into Venule. A page shows at once, and again when what it links to has
+come: its style sheets, pictures and web fonts. They are fetched with the
+proxy and certificate check of the request, and none of its headers, cookies
+or sign-in. Each file gets 4 seconds and 10 MB, and a page at most 300 files.
+Scripts don't run, and frames stay empty. Open in browser shows a page in
+yours.
 
 Everything works without a mouse. Tab goes from one thing to the next, the
 arrows go through lists, menus and tabs, Enter opens and Escape closes. On the

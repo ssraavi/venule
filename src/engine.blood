@@ -364,15 +364,24 @@ priv fn Engine.pages(mut e: Engine, mut s: App) -> bool
     let wanted = std.mem.replace(mut s.shown.wanted, false)
     if move std.mem.replace(mut e.drawing, .None) is .Some(w) {
         // Another reply took the place of the one it is for.
-        if wanted || !s.shown.busy { venule.Wire.drop(move w) }
-        else if !w.pump() { e.set_drawing(.Some(move w)); return false }
-        else { s.page_drawn(venule.Wire.finish(move w)); return true }
+        if wanted || !(s.shown.busy || s.shown.more) {
+            venule.Wire.drop(move w)
+        } else if !w.pump() {
+            // The page as it came is shown while the rest is fetched.
+            let lines = if s.shown.busy {
+                venule.drawn_lines(w.body_so_far())
+            } else { [] }
+            if lines.len() > 0 { s.page_quick(lines[0]) }
+            e.set_drawing(.Some(move w))
+            return lines.len() > 0
+        } else { s.page_drawn(venule.Wire.finish(move w)); return true }
     }
     if !wanted { return false }
     if s.write_page() is .Some(path) {
         let drawing = s.shown.sight is .Drawing
         let files = venule.PageFiles {
             page: path, out: s.drawn_path(), fonts: s.fonts_path()
+            base: s.page_base(), settings: s.write_fetch_settings()
         }
         match try venule.Wire.draw_page(e.own_path, files, drawing) {
             .Ok(w) => e.set_drawing(.Some(move w))

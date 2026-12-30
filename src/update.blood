@@ -1200,6 +1200,13 @@ fn App.keep_value(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
     s.set_variable(name, value, mut db)?
 }
 
+/// The address a page's links start from. What is after the ? can hold
+/// secrets, and links don't need it.
+pub fn App.page_base(s: App) -> str {
+    let whole = venule.full_address(venule.fill(s.request.url, s.vars()))
+    whole.split("?")[0].clone()
+}
+
 /// Writes the page in the reply to a file for a browser. Its scripts don't
 /// run there, and it can't send forms.
 pub fn App.write_page(mut s: App) -> Option<str> needs { std.sys.Fs } {
@@ -1212,9 +1219,7 @@ pub fn App.write_page(mut s: App) -> Option<str> needs { std.sys.Fs } {
         let set = rest.split(";")[0].clone().replace("\"", "")
         page.push("<meta charset=\"${venule.xml_text(set.trim())}\">")
     }
-    // What is after the ? can hold secrets, and links don't need it.
-    let whole = venule.full_address(venule.fill(s.request.url, s.vars()))
-    let base = whole.split("?")[0].clone()
+    let base = s.page_base()
     page.push("<base href=\"${venule.xml_text(base)}\">")
     if s.shown.sight is .Drawing { page.push("<body style=\"margin:0\">") }
     let out = std.bytes.of_str(page)

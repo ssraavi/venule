@@ -291,7 +291,7 @@ priv fn form_quoted(text: str) -> str {
     "\"$safe\""
 }
 
-priv fn setting(mut out: str, name: str, value: str) {
+fn setting(mut out: str, name: str, value: str) {
     out.push("$name = \"")
     let start: u64 = 0
     for i in 0..value.len() {

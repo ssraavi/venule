@@ -225,6 +225,20 @@ test "Preview follows the reply" {
         assert !r.s.shown.busy && r.s.shown.trouble.is_empty()
         assert r.s.shown.w == 2.0 && r.s.shown.h == 1.0 && !r.s.shown.cut
 
+        // The page shows at once, and again when what it links to came.
+        r.s.show_reply(page)
+        r.s.page_quick("4 2 0 x")
+        assert !r.s.shown.busy && r.s.shown.more && r.s.shown.h == 1.0
+        let px: Vec<u8> = Vec.filled<u8>(4 * 4 * 4, 255)
+        std.sys.Fs.write("${r.s.drawn_path()}.full", px)?
+        r.s.page_drawn(venule.Reply { body: std.bytes.of_str("4 2 0\n4 4 0\n") })
+        assert !r.s.shown.more && r.s.shown.h == 2.0
+        // When the second picture is no good, the first stays.
+        r.s.show_reply(page)
+        r.s.page_quick("4 2 0 x")
+        r.s.page_drawn(venule.Reply { body: std.bytes.of_str("4 2 0\n9 9 0\n") })
+        assert r.s.shown.h == 1.0 && r.s.shown.trouble.is_empty()
+
         // Plain text has nothing to preview, so its text shows.
         let text = venule.Reply {
             status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/plain"
