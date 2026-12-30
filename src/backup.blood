@@ -344,34 +344,17 @@ pub fn Store.sync_in(mut s: Store, workspace: i64, folder: str) -> u64
         let text: Option<str> =
             try std.sys.Fs.read_text(std.path.join(folder, f.name))
         let .Some(got) = import_postman(text ?? "") else { continue }
-        if !got.folders.is_empty() { s.replace_folder(workspace, mut got)? }
-        for i in 0..got.environments.len() {
-            let name = got.environments[i].0.clone()
-            for e in s.environments(workspace)? {
-                if e.name != name { continue }
-                keep_vars(mut got.environments[i].1, e.vars)
-                let on = s.workspace_vars(workspace)?.1 == .Some(e.id)
-                s.save_environment(Environment {
-                    id: e.id, name: name.clone()
-                    vars: got.environments[i].1.clone()
-                })?
-                if on { s.use_environment(workspace, .Some(e.id))? }
-                name = ""
-                break
-            }
-            if !name.is_empty() {
-                let vars = got.environments[i].1.clone()
-                let _ = s.add_environment(workspace, name, vars)?
-            }
-        }
-        got.environments = []
-        s.import(workspace, got)?
+        // A file has one collection or one environment.
+        let all = s.look_at(workspace, got)?
+        for c in mut all.folders { c.how = .Replace }
+        for c in mut all.environments { c.how = .Replace }
+        let _ = s.take_in(workspace, all)?
         n += 1
     }
     n
 }
 
-priv fn keep_vars(mut fresh: Vec<Kv>, old: Vec<Kv>) {
+fn keep_vars(mut fresh: Vec<Kv>, old: Vec<Kv>) {
     for kv in mut fresh {
         for o in old {
             if kv.key == o.key && o.secret && kv.value.is_empty() {
@@ -390,7 +373,9 @@ priv fn keep_auth(mut fresh: Auth, old: Auth) {
     if fresh.refresh.is_empty() { fresh.refresh = old.refresh.clone() }
 }
 
-priv fn Store.replace_folder(mut s: Store, workspace: i64, mut got: Imported)
+/// Gives an import the secrets of the collection here with its name. The
+/// result has that one and all folders in it, or nothing.
+fn Store.adopt(mut s: Store, workspace: i64, mut got: Imported) -> Vec<i64>
     needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
     let all = s.folders(workspace)?
@@ -407,8 +392,11 @@ priv fn Store.replace_folder(mut s: Store, workspace: i64, mut got: Imported)
                     for o in old[k].items {
                         if o.name == item.name {
                             keep_auth(mut item.request.auth, o.request.auth)
-                            // Postman's files have no place for tags.
+                            // Postman's files have no place for these.
                             item.request.tags = o.request.tags.clone()
+                            if item.request.saves.is_empty() {
+                                item.request.saves = o.request.saves.clone()
+                            }
                         }
                     }
                 }
@@ -422,9 +410,9 @@ priv fn Store.replace_folder(mut s: Store, workspace: i64, mut got: Imported)
             }
             at += 1
         }
-        s.remove_folder(f.id, inside)?
-        return
+        return inside
     }
+    []
 }
 
 /// The names of a folder and those around it.

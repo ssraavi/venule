@@ -16,6 +16,35 @@ pub struct Reply {
     error: str = ""
     head: str = ""
     body: Vec<u8> = []
+    times: Times = Times {}
+}
+
+/// When each part of a call was over, in microseconds from its start. All
+/// are 0 if nobody measured.
+@derive(Copy, Eq, std.Json)
+pub struct Times {
+    dns: i64 = 0
+    connect: i64 = 0
+    /// 0 without TLS.
+    tls: i64 = 0
+    /// The first byte of the reply.
+    first: i64 = 0
+}
+
+/// The parts of a call in order, with how long each took. None if nobody
+/// measured.
+pub fn Reply.parts(r: Reply) -> Vec<(str, i64)> {
+    let t = r.times
+    if t.first == 0 { return [] }
+    let ready = std.num.max(t.connect, t.tls)
+    let out: Vec<(str, i64)> = [
+        ("Finding the address", t.dns), ("Connecting", t.connect - t.dns)
+    ]
+    if t.tls > 0 { out.push(("Securing (TLS)", t.tls - t.connect)) }
+    out.push(("Waiting for the server", t.first - ready))
+    out.push(("Receiving", r.micros - t.first))
+    for p in mut out { p.1 = std.num.max(p.1, 0) }
+    out
 }
 
 /// The full path keeps another program with that name out.
@@ -167,7 +196,9 @@ pub fn Call.curl_config(c: Call) -> str {
     let head = if WINDOWS { "-" } else { "/dev/stderr" }
     setting(mut out, "dump-header", head)
     out.push("write-out = \"%{stderr}\\n%{http_code} ")
-    out.push("%{time_total} %{size_header}\"\n")
+    out.push("%{time_total} %{time_namelookup} %{time_connect} ")
+    // The size has to be last.
+    out.push("%{time_appconnect} %{time_starttransfer} %{size_header}\"\n")
     setting(mut out, "url", c.url)
     if c.header("user-agent") is .None {
         setting(mut out, "user-agent", "Venule/0.2")
@@ -279,17 +310,27 @@ priv fn take_headers(notes: str, mut body: Vec<u8>) -> str {
     "$head$notes"
 }
 
+priv fn micros_of(seconds: str) -> i64 {
+    let n: Option<f64> = try std.num.parse_f64(seconds)
+    ((n ?? 0.0) * 1_000_000.0).to_i64()
+}
+
 /// Reads what curl wrote beside the body: the headers, a message if it
 /// failed, and a last line with the status, seconds and size of the headers.
 pub fn Reply.of(ok: bool, notes: str, move body: Vec<u8>) -> Reply {
     let lines = notes.split("\n")
     let last = lines[lines.len() - 1].split(" ")
     let r = Reply {}
-    if last.len() == 3 {
+    if last.len() >= 3 {
         let status: Option<i64> = try std.num.parse_i64(last[0])
-        let took: Option<f64> = try std.num.parse_f64(last[1])
         r.status = status ?? 0
-        r.micros = ((took ?? 0.0) * 1_000_000.0).to_i64()
+        r.micros = micros_of(last[1])
+    }
+    if last.len() == 7 {
+        r.times = Times {
+            dns: micros_of(last[2]), connect: micros_of(last[3])
+            tls: micros_of(last[4]), first: micros_of(last[5])
+        }
     }
     if !ok || r.status == 0 {
         r.status = 0
@@ -349,6 +390,13 @@ pub fn time_text(micros: i64) -> str {
     let n = std.num.max(micros, 0).to_u64()
     if n < 1_000_000 { "${(n + 500) / 1000} ms" }
     else { "${hundredths(n / 10_000)} s" }
+}
+
+/// `micros` with a tenth of a millisecond, for things that are quick.
+pub fn fine_time(micros: i64) -> str {
+    let n = std.num.max(micros, 0).to_u64()
+    if n >= 1_000_000 { return time_text(micros) }
+    "${n / 1000}.${n % 1000 / 100} ms"
 }
 
 pub fn size_text(bytes: u64) -> str {

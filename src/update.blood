@@ -34,6 +34,19 @@ fn App.relist(mut s: App, mut db: venule.Store)
 {
     s.folders = db.folders(s.workspace)?
     s.requests = db.requests(s.workspace)?
+    // A tab whose request is gone keeps what is in it, as an unsaved one.
+    let known = Set.new<i64>()
+    for r in s.requests { let _ = known.insert(r.id) }
+    for t in mut s.tabs {
+        if t.open is .Some(id) && !known.contains(id) {
+            t.open = .None
+            t.folder = .None
+        }
+    }
+    if s.open is .Some(id) && !known.contains(id) {
+        s.open = .None
+        s.folder = .None
+    }
     // Rows have new places now.
     s.drag = .None
     s.look_inside(mut db)?
@@ -268,6 +281,13 @@ priv fn App.handle(
     let menu = s.menu
     // Doing anything else closes the menu.
     if !(msg is .Autosave || msg is .Start) { s.menu = .None }
+    // Suggestions go away too, unless this is about them. A click on one
+    // first takes the focus from the text.
+    let hint = s.hint.clone()
+    let quiet = msg is .Autosave || msg is .Start
+        || msg is .Act { act: .Focus { .. }, .. }
+        || msg is .Act { act: .Release, .. }
+    if !quiet { s.hint = .None }
     match move msg {
         .Start => cmds.focus(url_id())
         .Quit => { s.store(mut db)?; s.keep_tabs(mut db)? }
@@ -343,16 +363,31 @@ priv fn App.handle(
         .Url(t) => {
             // A person types one letter at a time.
             let pasted = t.len() > s.request.url.len() + PASTED_LEN
+            let caret = typed_to(s.request.url, t)
             s.request.url = move t
             if pasted { s.pasted_address() }
+            else { s.suggest(.Url, s.request.url.clone(), caret) }
             s.touched(mut cmds)
         }
         .Row { list, at, edit } => {
+            let old = s.rows(list)
+            let row = if at < old.len() { old[at].clone() }
+                else { venule.Kv {} }
+            let typed: Option<(bool, str, u64)> = match edit {
+                .Key(t) => .Some((true, t.clone(), typed_to(row.key, t)))
+                .Value(t) => .Some((false, t.clone(), typed_to(row.value, t)))
+                _ => .None
+            }
             s.edit_row(list, at, move edit)
+            if typed is .Some((key, text, caret)) {
+                s.suggest(.Row { list, at, key }, text, caret)
+            }
             s.touched(mut cmds)
         }
         .Auth { field, text } => {
+            let caret = typed_to(auth_text(s.auth_open(), field), text)
             s.edit_auth(field, text)
+            s.suggest(.Auth(field), text, caret)
             s.touched(mut cmds)
         }
         .Flag(f) => {
@@ -377,7 +412,22 @@ priv fn App.handle(
             s.touched(mut cmds)
         }
         .Timeout(t) => { s.timeout = move t; s.touched(mut cmds) }
-        .Path(t) => { s.request.body.path = move t; s.touched(mut cmds) }
+        .Path(t) => {
+            let caret = typed_to(s.request.body.path, t)
+            s.request.body.path = move t
+            s.suggest(.Path, s.request.body.path.clone(), caret)
+            s.touched(mut cmds)
+        }
+        .TakeHint(i) => if hint is .Some(h) {
+            s.take_hint(i, h)
+            s.touched(mut cmds)
+        }
+        .MoveHint(by) => if hint is .Some(h) {
+            let h = h.clone()
+            let n = h.picks.len().to_i64()
+            h.on = ((h.on.to_i64() + by + n) % n).to_u64()
+            s.hint = .Some(h)
+        }
         .PickUpload(at) => {
             s.wanted = .Some(if at is .Some(i) { .Field(i) } else { .Body })
         }
@@ -387,10 +437,28 @@ priv fn App.handle(
             if tab is .Snippet { s.write_snippet() }
         }
         .Reveal => s.reveal = !s.reveal
-        .Act { which, act, pane } => s.act(which, act, pane, mut cmds)
+        .Act { which, act, pane } => {
+            if hint is .Some(h) && h.at == .Code(which)
+                && act is .Key { key, .. } {
+                // These keys are for the suggestions while they show.
+                let to: Option<Msg> = match key {
+                    .Enter | .Tab => .Some(.TakeHint(h.on))
+                    .Down => .Some(.MoveHint(1))
+                    .Up => .Some(.MoveHint(-1))
+                    _ => .None
+                }
+                if to is .Some(m) {
+                    s.hint = .Some(h.clone())
+                    s.handle(m.clone(), mut cmds, mut db)?
+                    return
+                }
+            }
+            s.act(which, act, pane, mut cmds)
+        }
         .Send => s.send(mut db)?
         .Cancel => {
             if s.palette is .Some(_) { s.palette = .None; return }
+            if hint is .Some(_) { return }
             if menu is .None { s.stop() }
         }
         .Copy => s.copied = .Some(s.code(s.answer_pane()).text.clone())
@@ -402,9 +470,20 @@ priv fn App.handle(
         }
         .PickImport => s.wanted = .Some(.Import)
         .RunImport => {
+            let ready = s.incoming.clone()
+            if ready is .Some(all) { s.bring_in(all, mut db)?; return }
             let text = s.paste.text.clone()
-            s.import_text(text, mut db)?
+            s.look_at(text, mut db)?
         }
+        .ImportHow { folder, at, how } => if s.incoming is .Some(all) {
+            let all = all.clone()
+            if folder { all.folders[at].how = how }
+            else { all.environments[at].how = how }
+            s.incoming = .Some(all)
+        }
+        .ImportCancel => s.incoming = .None
+        .KeepValue => s.keep_value(mut cmds, mut db)?
+        .Preview => s.preview()
         .Export(id) => { s.exporting = .Some(id); s.menu = .Export }
         other => s.more(move other, mut cmds, mut db)?
     }
@@ -530,7 +609,7 @@ fn App.set_auth(mut s: App, auth: venule.Auth) {
     s.request.auth = auth.clone()
 }
 
-priv fn App.edit_auth(mut s: App, field: AuthField, text: str) {
+fn App.edit_auth(mut s: App, field: AuthField, text: str) {
     let auth = s.auth_open()
     match field {
         .Prefix => auth.prefix = text.clone()
@@ -603,6 +682,7 @@ fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {
         .Headers => change_row(mut s.request.headers, at, move edit)
         .Fields => change_row(mut s.request.body.fields, at, move edit)
         .Defaults => change_row(mut s.transport.headers, at, move edit)
+        .Saves => change_row(mut s.request.saves, at, move edit)
         .Vars => match s.page {
             .Folder(id) => if s.folder_at(id) is .Some(k) {
                 change_row(mut s.folders[k].vars, at, move edit)
@@ -758,9 +838,17 @@ priv fn App.act(
     }
     if !changed { return }
     match which {
-        .Paste => {}
+        .Paste => s.incoming = .None
         .ToolIn => s.use_tool()
-        _ => s.touched(mut cmds)
+        _ => {
+            s.touched(mut cmds)
+            let c = s.code(which)
+            let caret = c.caret
+            let text = c.text.clone()
+            if which is .Body || which is .Variables {
+                s.suggest(.Code(which), text, caret)
+            }
+        }
     }
 }
 
@@ -782,9 +870,12 @@ pub fn App.paste_text(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-pub fn App.import_text(mut s: App, text: str, mut db: venule.Store)
+/// Reads a text to import, for the person to decide on.
+pub fn App.look_at(mut s: App, text: str, mut db: venule.Store)
     needs { std.sys.Fs, venule.Vault, venule.Native } fails { bsqlite.Error }
 {
+    s.incoming = .None
+    s.report = ""
     let known = venule.import_any(text)
     if known is .None { known = s.plugin_import(text) }
     let .Some(got) = known else {
@@ -793,19 +884,85 @@ pub fn App.import_text(mut s: App, text: str, mut db: venule.Store)
         s.report.push("and plugins can add more.")
         return
     }
-    db.import(s.workspace, got)?
-    let n = got.count()
-    let e = got.environments.len()
+    s.incoming = .Some(db.look_at(s.workspace, got)?)
+}
+
+/// Imports a text without asking. What is here already stays.
+pub fn App.import_text(mut s: App, text: str, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault, venule.Native } fails { bsqlite.Error }
+{
+    s.look_at(text, mut db)?
+    let ready = std.mem.replace(mut s.incoming, .None)
+    if ready is .Some(all) { s.bring_in(all, mut db)? }
+}
+
+fn App.bring_in(mut s: App, all: venule.Incoming, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.incoming = .None
+    let (n, e) = db.take_in(s.workspace, all)?
     s.report = "Imported $n ${if n == 1 { "request" } else { "requests" }}"
     if e > 0 {
         s.report.push(" and $e ")
         s.report.push(if e == 1 { "environment" } else { "environments" })
     }
     s.report.push(".\n")
-    if !got.notes.is_empty() { s.report.push("\nTo check:\n") }
-    for line in got.notes { s.report.push("- $line\n") }
+    if !all.got.notes.is_empty() { s.report.push("\nTo check:\n") }
+    for line in all.got.notes { s.report.push("- $line\n") }
     s.paste = venule.Code { lang: "json" }
     s.environments = db.environments(s.workspace)?
     s.panel = if n == 0 && e > 0 { .Environments } else { .Collections }
     s.relist(mut db)?
+}
+
+/// The value the filter shows, if it is a path to one.
+pub fn App.found_value(s: App) -> Option<str> {
+    if !s.filter.trim().starts_with("$$") { return .None }
+    s.got.value_at(s.filter)
+}
+
+/// Saves the value on the screen as a variable, now and after each reply.
+fn App.keep_value(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let .Some(value) = s.found_value() else { return }
+    let path = s.filter.trim().clone()
+    let name = venule.name_for(path)
+    let known = false
+    for kv in s.request.saves {
+        if kv.value.trim() == path { known = true; name = kv.key.clone() }
+    }
+    if !known { s.request.saves.push(venule.Kv.of(name, path)) }
+    s.ask = .Options
+    s.touched(mut cmds)
+    s.set_variable(name, value, mut db)?
+}
+
+/// Gets an HTML reply ready for the browser. Its scripts don't run there,
+/// and it can't send forms.
+fn App.preview(mut s: App) needs { std.sys.Fs } {
+    let page = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" "
+    page.push("content=\"script-src 'none'; object-src 'none'; frame-src ")
+    page.push("'none'; form-action 'none'\">")
+    let kind = venule.lowercase(s.got.header("content-type"))
+    if (try kind.find("charset=")).ok() is .Some(at) {
+        let rest = kind[at + 8..kind.len()].clone()
+        let set = rest.split(";")[0].clone().replace("\"", "")
+        page.push("<meta charset=\"${venule.xml_text(set.trim())}\">")
+    }
+    // What is after the ? can hold secrets, and links don't need it.
+    let whole = venule.full_address(venule.fill(s.request.url, s.vars()))
+    let base = whole.split("?")[0].clone()
+    page.push("<base href=\"${venule.xml_text(base)}\">")
+    let out = std.bytes.of_str(page)
+    for b in s.got.body { out.push(b) }
+    let path = std.path.join(s.home, "preview.html")
+    let done: Option<()> = try std.sys.Fs.write(path, out)
+    if done is .None { s.trouble = "Could not write to ${s.home}"; return }
+    s.show_file = .Some(path)
+}
+
+/// Whether the reply is a web page.
+pub fn App.is_page(s: App) -> bool {
+    venule.lowercase(s.got.header("content-type")).contains("html")
 }

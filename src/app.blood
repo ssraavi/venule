@@ -23,7 +23,7 @@ pub enum Page {
 pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
 
 @derive(Copy, Eq)
-pub enum Answer { Reply, Head, Checks, Snippet }
+pub enum Answer { Reply, Head, Checks, Snippet, Timing }
 
 /// The menu that is open.
 @derive(Copy, Eq)
@@ -53,7 +53,7 @@ pub const CHOICE_LABELS: [str; 10] = [
 
 /// The lists of rows that can be edited.
 @derive(Copy, Eq)
-pub enum Rows { Query, Headers, Fields, Vars, Defaults }
+pub enum Rows { Query, Headers, Fields, Vars, Defaults, Saves }
 
 pub enum RowEdit { Key(str), Value(str), Toggle, Secret, File, Remove }
 
@@ -68,6 +68,7 @@ pub enum AuthField {
 pub enum Field {
     Proxy, NoProxy, Cert, Key, Pass, Sync, Turns, Delay, Data, Port
     BackupPassword, Filter, Palette, Method, Tags, Team, Visits
+    AtOnce
 }
 
 /// The fields of a mock rule.
@@ -149,6 +150,13 @@ pub enum Msg {
     Autosave
     PickImport
     RunImport
+    /// What to do with a part of an import.
+    ImportHow { folder: bool, at: u64, how: venule.How }
+    ImportCancel
+    TakeHint(u64)
+    MoveHint(i64)
+    KeepValue
+    Preview
     Export(i64)
 }
 
@@ -272,6 +280,9 @@ pub struct App {
 
     turns: str = "1"
     delay: str = "0"
+    /// How many turns go on at once, and their runs.
+    at_once: str = "1"
+    lanes: Vec<venule.Run> = []
     data: str = ""
     bail: bool = false
     results: Vec<venule.Outcome> = []
@@ -307,6 +318,11 @@ pub struct App {
 
     paste: venule.Code = venule.Code { lang: "json" }
     report: str = ""
+    /// An import to decide on.
+    incoming: Option<venule.Incoming> = .None
+    hint: Option<Hint> = .None
+    /// A page to show in the browser.
+    show_file: Option<str> = .None
     trouble: str = ""
     /// Text on its way to the clipboard, and the pane that wants what is
     /// on it.
@@ -340,6 +356,8 @@ pub fn App.answer_pane(s: App) -> Which {
         .Head => .Head
         .Checks => .Checks
         .Snippet => .Snippet
+        // It has no text of its own.
+        .Timing => .Head
     }
 }
 
@@ -448,6 +466,7 @@ pub fn App.rows(s: App, list: Rows) -> Vec<venule.Kv> {
         .Headers => s.request.headers.clone()
         .Fields => s.request.body.fields.clone()
         .Defaults => s.transport.headers.clone()
+        .Saves => s.request.saves.clone()
         .Vars => match s.page {
             .Folder(id) => {
                 let .Some(at) = s.folder_at(id) else { return [] }

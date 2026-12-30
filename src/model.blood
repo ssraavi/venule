@@ -102,6 +102,8 @@ pub struct Request {
     post: str = ""
     /// Words to find it by, with commas between them.
     tags: str = ""
+    /// Variables to set from each reply, with where in it their values are.
+    saves: Vec<Kv> = []
 }
 
 /// How a workspace reaches the network.

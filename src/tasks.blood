@@ -20,6 +20,7 @@ pub fn App.stop(mut s: App) {
     s.task = .Idle
     s.sending = false
     s.single = .None
+    s.lanes = []
 }
 
 /// Loads the tokens that these sign-ins could use.
@@ -232,11 +233,16 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     }
     s.total = s.run.total()
     s.results = []
+    let many: Option<u64> = try std.num.parse_u64(s.at_once.trim())
+    s.lanes = []
     if s.total == 0 {
         s.trouble = "This folder has no requests to run."
         return
     }
     s.begin(.Runner)
+    if (many ?? 1) > 1 && s.run.rows.len() > 1 {
+        s.lanes = s.run.split(many ?? 1)
+    }
 }
 
 /// How a run went, in one line.
@@ -317,6 +323,36 @@ pub fn App.next_step(mut s: App, mut db: venule.Store) -> venule.Step
             if c is .Some(c) { .Call(c.clone()) } else { .Done }
         }
     }
+}
+
+/// Puts what runs that went side by side did together, and ends them.
+pub fn App.lanes_ended(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
+    s.gather_lanes()
+    s.run_ended(mut db)
+}
+
+fn App.gather_lanes(mut s: App) {
+    for r in s.lanes.clone() {
+        for kv in r.set { s.run.set.push(kv.clone()) }
+        for name in r.unset { s.run.unset.push(name.clone()) }
+        for kv in r.gset { s.run.gset.push(kv.clone()) }
+        for name in r.gunset { s.run.gunset.push(name.clone()) }
+    }
+    s.run.done = s.results.clone()
+    s.lanes = []
+}
+
+/// Sets one variable where scripts would.
+fn App.set_variable(mut s: App, name: str, value: str, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.used = if s.environment_on() is .Some(at) {
+        .Some(s.environments[at].id)
+    } else { .None }
+    s.run = venule.Run { plans: [], set: [venule.Kv.of(name, value)] }
+    s.keep_changes(mut db)?
 }
 
 priv fn App.run_ended(mut s: App, mut db: venule.Store)

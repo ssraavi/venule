@@ -26,6 +26,7 @@ pub linear struct Engine {
     door_ends: i64
     browsing: Option<venule.Browsing>
     own_path: str
+    lanes: venule.Lanes
 }
 
 pub fn Engine.new(own_path: str) -> Engine {
@@ -33,7 +34,7 @@ pub fn Engine.new(own_path: str) -> Engine {
         wire: .None, script: false, seen: 0, until: 0, picker: .None
         wanted: .None, socket: .None, servers: Vec.new_linear<Served>()
         door: .None, door_ends: 0, browsing: .None
-        own_path: own_path.clone()
+        own_path: own_path.clone(), lanes: venule.Lanes.new()
     }
 }
 
@@ -74,7 +75,8 @@ priv fn Engine.set_picker(mut e: Engine, move w: Option<venule.Picker>)
 }
 
 pub fn Engine.close(move e: Engine) needs { std.sys.Process, std.sys.Net } {
-    let Engine { wire, picker, socket, servers, door, .. } = move e
+    let Engine { wire, picker, socket, servers, door, lanes, .. } = move e
+    venule.Lanes.close(move lanes)
     if move wire is .Some(w) { venule.Wire.drop(move w) }
     if move picker is .Some(p) { venule.Picker.drop(move p) }
     if move socket is .Some(s) { venule.Socket.drop(move s) }
@@ -105,6 +107,11 @@ pub fn Engine.turn(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
     if e.sockets(mut s) { news = true }
     if e.mocks(mut s) { news = true }
     if e.sign_in(mut s) { news = true }
+    if std.mem.replace(mut s.show_file, .None) is .Some(path) {
+        let shown: Option<()> = try open_outside(path)
+        if shown is .None { s.trouble = "Could not open the browser" }
+        news = true
+    }
     news
 }
 
@@ -114,7 +121,17 @@ priv fn Engine.calls(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
     if s.task is .Idle {
         e.until = 0
         e.set_wire(.None)
+        e.lanes.stop()
         return false
+    }
+    if s.task is .Runner && !s.lanes.is_empty() {
+        if s.results.is_empty() && e.lanes.is_empty() {
+            e.lanes.open(s.lanes.len())
+        }
+        let own = e.own_path.clone()
+        let news = e.lanes.turn(mut s.lanes, mut s.tokens, own, mut s.results)
+        if e.lanes.is_empty() { s.lanes_ended(mut db); return true }
+        return news
     }
     if move std.mem.replace(mut e.wire, .None) is .Some(w) {
         if w.pump() {
@@ -349,12 +366,19 @@ priv fn Engine.open_door(mut e: Engine, auth: venule.Auth, now: i64)
     if !url.starts_with("https://") && !url.starts_with("http://") {
         fail venule.Refused { why: "The sign-in page isn't a web address" }
     }
+    open_outside(url)?
+}
+
+/// Opens a web address or a file of our own in the browser.
+priv fn open_outside(url: str)
+    needs { std.sys.Process } fails { venule.Refused }
+{
     let words: Vec<str> = match std.os.target() {
-        .MacOs => ["/usr/bin/open", url]
-        .Windows => ["rundll32", "url.dll,FileProtocolHandler", url]
+        .MacOs => ["/usr/bin/open", url.clone()]
+        .Windows => ["rundll32", "url.dll,FileProtocolHandler", url.clone()]
         // Some browsers go on in place of this command, so nothing may wait
         // for it.
-        _ => ["/bin/sh", "-c", "xdg-open \"$$1\" &", "sh", url]
+        _ => ["/bin/sh", "-c", "xdg-open \"$$1\" &", "sh", url.clone()]
     }
     let child: Option<std.sys.IoChild> = try std.sys.spawn_io(
         std.sys.argv_command(words), std.sys.SpawnOptions {

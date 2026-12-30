@@ -1,0 +1,142 @@
+/// Several runs side by side, each with a call of its own on the way.
+namespace venule
+
+/// The most that go on at once.
+pub const LANES_MAX: u64 = 50
+
+priv linear struct Lane {
+    at: u64
+    wire: Option<Wire>
+    script: bool
+    /// When a pause between requests ends.
+    until: i64
+}
+
+pub linear struct Lanes { list: Vec<Lane> }
+
+pub fn Lanes.new() -> Lanes { Lanes { list: Vec.new_linear<Lane>() } }
+
+pub fn Lanes.is_empty(l: Lanes) -> bool { l.list.len_linear() == 0 }
+
+/// Gets ready for this many runs.
+pub fn Lanes.open(mut l: Lanes, n: u64) {
+    for at in 0..n {
+        l.list.push_linear(Lane {
+            at, wire: .None, script: false, until: 0
+        })
+    }
+}
+
+/// Splits a run into some that can go side by side. Each has some of the
+/// turns, and does what is in a turn in order.
+pub fn Run.split(r: Run, n: u64) -> Vec<Run> {
+    let many = std.num.min(std.num.min(n, LANES_MAX), r.rows.len())
+    let out: Vec<Run> = []
+    for k in 0..many {
+        let one = Run {
+            plans: r.plans.clone(), delay_ms: r.delay_ms
+            stop_early: r.stop_early, base: r.base.clone()
+            vars: r.vars.clone(), first: k, stride: many, rows: []
+        }
+        for i in 0..r.rows.len() {
+            if i % many == k { one.rows.push(r.rows[i].clone()) }
+        }
+        out.push(move one)
+    }
+    out
+}
+
+/// Does a little for every run, without waiting. `done` gets each request
+/// as it ends. Says whether anything happened.
+pub fn Lanes.turn(
+    mut l: Lanes, mut runs: Vec<Run>, mut tokens: Map<str, Token>,
+    own_path: str, mut done: Vec<Outcome>,
+) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let news = false
+    let kept = Vec.new_linear<Lane>()
+    let failed = false
+    while move (try l.list.pop_linear()).ok() is .Some(lane) {
+        let at = lane.at
+        let before = runs[at].done.len()
+        let more = lane.step(mut runs[at], mut tokens, own_path)
+        for i in before..runs[at].done.len() {
+            let o = runs[at].done[i].clone()
+            if o.failed() && runs[at].stop_early { failed = true }
+            done.push(o)
+            news = true
+        }
+        if more { kept.push_linear(move lane) }
+        else { Lane.drop(move lane); news = true }
+    }
+    drop_all(std.mem.replace(mut l.list, move kept))
+    // One failure is enough to stop the others too.
+    if failed { l.stop() }
+    news
+}
+
+/// Goes on with one run. Says whether there is more to do.
+priv fn Lane.step(
+    mut e: Lane, mut run: Run, mut tokens: Map<str, Token>, own_path: str,
+) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    if move std.mem.replace(mut e.wire, .None) is .Some(w) {
+        if !w.pump() { e.set(.Some(move w)); return true }
+        let r = Wire.finish(move w)
+        if e.script { run.scripted(std.text.from_utf8_lossy(r.body)) }
+        else { run.replied(r, mut tokens, now.ns / 1_000_000_000) }
+    }
+    if now.ns < e.until { return true }
+    match run.next(mut tokens, now) {
+        .Done => return false
+        .Wait(ms) => e.until = now.ns + ms.to_i64() * 1_000_000
+        .Call(c) => {
+            e.script = false
+            match try Wire.start(c) {
+                .Ok(w) => e.set(.Some(move w))
+                .Err(_) => {
+                    let r = Reply { error: "Could not start curl" }
+                    run.replied(r, mut tokens, 0)
+                }
+            }
+        }
+        .Script(job) => {
+            e.script = true
+            match try Wire.script(own_path, job) {
+                .Ok(w) => e.set(.Some(move w))
+                .Err(_) => run.scripted("")
+            }
+        }
+    }
+    true
+}
+
+priv fn Lane.set(mut e: Lane, move w: Option<Wire>)
+    needs { std.sys.Process }
+{
+    let old = std.mem.replace(mut e.wire, move w)
+    if move old is .Some(old) { Wire.drop(move old) }
+}
+
+priv fn Lane.drop(move e: Lane) needs { std.sys.Process } {
+    let Lane { wire, .. } = move e
+    if move wire is .Some(w) { Wire.drop(move w) }
+}
+
+priv fn drop_all(move list: Vec<Lane>) needs { std.sys.Process } {
+    while move (try list.pop_linear()).ok() is .Some(one) {
+        Lane.drop(move one)
+    }
+    match move Vec.into_empty(move list) {
+        .Ok(_) => {}
+        .Err(more) => drop_all(move more)
+    }
+}
+
+pub fn Lanes.stop(mut l: Lanes) needs { std.sys.Process } {
+    drop_all(std.mem.replace(mut l.list, Vec.new_linear<Lane>()))
+}
+
+pub fn Lanes.close(move l: Lanes) needs { std.sys.Process } {
+    let Lanes { list } = move l
+    drop_all(move list)
+}

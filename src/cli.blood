@@ -12,6 +12,7 @@ priv const USAGE: str = """
       --iterations N       run it N times
       --data FILE          run it once for each row of a CSV or JSON file
       --delay MS           wait between requests
+      --at-once N          do this many turns side by side, up to 50
       --bail               stop at the first failure
       --junit FILE         write the results as JUnit XML
       --json FILE          write the results as JSON
@@ -32,6 +33,7 @@ pub fn script_main() -> u8 needs { std.sys.Stdio, venule.Native } {
 priv struct Wishes {
     what: str = "", workspace: str = "", environment: str = ""
     turns: str = "1", data: str = "", delay: str = "0", bail: bool = false
+    at_once: str = "1"
     junit: str = "", json: str = ""
 }
 
@@ -60,6 +62,7 @@ priv fn read_words(words: Vec<str>) -> Wishes fails { venule.Refused } {
             "--iterations" => w.turns = value
             "--data" => w.data = value
             "--delay" => w.delay = value
+            "--at-once" => w.at_once = value
             "--junit" => w.junit = value
             "--json" => w.json = value
             _ => fail venule.Refused { why: "$word isn't an option" }
@@ -179,9 +182,25 @@ priv fn run_wishes(
     s.data = w.data.clone()
     s.delay = w.delay.clone()
     s.bail = w.bail
+    s.at_once = w.at_once.clone()
     s.page = .Runner(id)
     s.run_all(mut db)?
     if !(s.task is .Runner) { fail venule.Refused { why: s.trouble.clone() } }
+    if !s.lanes.is_empty() {
+        let lanes = venule.Lanes.new()
+        defer venule.Lanes.close(move lanes)
+        lanes.open(s.lanes.len())
+        while !lanes.is_empty() {
+            let before = s.results.len()
+            let _ = lanes.turn(
+                mut s.lanes, mut s.tokens, own_path, mut s.results,
+            )
+            for i in before..s.results.len() { print_outcome(s.results[i])? }
+            std.time.sleep(std.time.millis(1))
+        }
+        s.gather_lanes()
+        s.task = .Idle
+    }
     let shown: u64 = 0
     while s.task is .Runner {
         let step = s.run.next(mut s.tokens, std.sys.Clock.wall())

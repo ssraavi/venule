@@ -149,10 +149,14 @@ priv fn address(s: App, mut v: ui.View<Msg>) {
         }
         let st = field_style(mut v, s.request.url.is_empty(), ui.FACE_MONO)
         let hint = "api.example.com/users, or paste a curl command"
-        v.field("url", hint, s.request.url, ui.FieldSpec { style: st }, {
-            move t => Msg.Url(move t)
-        })
-        v.on_key(.Enter, ui.Mods {}, .Send)
+        v.col("web", ui.Box { h: .Fixed(34.0), gap: 4.0 }) { mut v =>
+            v.field("url", hint, s.request.url, ui.FieldSpec { style: st }, {
+                move t => Msg.Url(move t)
+            })
+            hint_keys(s, mut v, .Url)
+            v.on_key(.Enter, ui.Mods {}, .Send)
+            hint_menu(s, mut v, .Url)
+        }
         v.col("go", ui.Box { w: .Fixed(84.0) }) { mut v =>
             let kind: ui.kit.ButtonKind =
                 if s.sending { .Secondary } else { .Primary }
@@ -197,19 +201,34 @@ priv fn one_row(
         }
     }
     let st = field_style(mut v, kv.key.is_empty(), ui.FACE_MONO)
-    let spec = ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(30.0), style: st }
-    v.field("key", if real { "Name" } else { "New name" }, kv.key, spec, {
-        move t => Msg.Row { list, at: i, edit: .Key(move t) }
-    })
+    let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
+    let name = if list is .Saves { "Variable" }
+        else if real { "Name" } else { "New name" }
+    let here: HintAt = .Row { list, at: i, key: true }
+    v.col("name", ui.Box { w: .Fixed(220.0), h: .Fixed(30.0), gap: 4.0 }) {
+        mut v =>
+        v.field("key", name, kv.key, spec, {
+            move t => Msg.Row { list, at: i, edit: .Key(move t) }
+        })
+        hint_keys(s, mut v, here)
+        hint_menu(s, mut v, here)
+    }
     if kv.secret && !s.reveal && !kv.value.is_empty() {
         hidden(mut v)
     } else {
         let st = field_style(mut v, kv.value.is_empty(), ui.FACE_MONO)
-        let hint = if kv.file { "Path of a file" } else { "Value" }
+        let hint = if kv.file { "Path of a file" }
+            else if list is .Saves { "$$.data.token, header:ETag or status" }
+            else { "Value" }
         let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
-        v.field("value", hint, kv.value, spec, {
-            move t => Msg.Row { list, at: i, edit: .Value(move t) }
-        })
+        let here: HintAt = .Row { list, at: i, key: false }
+        v.col("box", ui.Box { h: .Fixed(30.0), gap: 4.0 }) { mut v =>
+            v.field("value", hint, kv.value, spec, {
+                move t => Msg.Row { list, at: i, edit: .Value(move t) }
+            })
+            hint_keys(s, mut v, here)
+            hint_menu(s, mut v, here)
+        }
     }
     if !real { return }
     if list is .Vars {
@@ -248,9 +267,13 @@ priv fn body(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
                 let path = s.request.body.path
                 let st = field_style(mut v, path.is_empty(), ui.FACE_MONO)
                 let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
-                v.field("field", "Path of a file", path, spec, {
-                    move t => Msg.Path(move t)
-                })
+                v.col("box", ui.Box { h: .Fixed(30.0), gap: 4.0 }) { mut v =>
+                    v.field("field", "Path of a file", path, spec, {
+                        move t => Msg.Path(move t)
+                    })
+                    hint_keys(s, mut v, .Path)
+                    hint_menu(s, mut v, .Path)
+                }
                 small(mut v, "pick", "Choose", .PickUpload(.None))
             }
         }
@@ -384,16 +407,21 @@ priv fn setting(
         } else {
             let st = field_style(mut v, value.is_empty(), ui.FACE_MONO)
             let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
-            v.field("value", label, value, spec, {
-                move text => Msg.Auth { field, text: move text }
-            })
+            v.col("box", ui.Box { h: .Fixed(30.0), gap: 4.0 }) { mut v =>
+                v.field("value", label, value, spec, {
+                    move text => Msg.Auth { field, text: move text }
+                })
+                hint_keys(s, mut v, .Auth(field))
+                hint_menu(s, mut v, .Auth(field))
+            }
         }
     }
 }
 
 priv fn options(s: App, mut v: ui.View<Msg>) {
     let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
-    v.col("options", ui.Box { gap: 10.0, style: pad }) { mut v =>
+    let whole = ui.Box { h: .Fill, gap: 10.0, style: pad }
+    v.scroll("options", whole) { mut v =>
         let o = s.request.options
         let follow: ui.kit.CheckState =
             if o.follow { .Checked } else { .Unchecked }
@@ -421,6 +449,8 @@ priv fn options(s: App, mut v: ui.View<Msg>) {
             let hint = "slow, admin. Search for #slow to find it."
             entry(mut v, "field", hint, .Fill, s.request.tags, .Tags)
         }
+        say(mut v, "saves", "Variables to set from each reply", SOFT)
+        row_list(s, mut v, .Saves)
     }
 }
 
@@ -445,15 +475,58 @@ priv fn outcome(s: App, mut v: ui.View<Msg>, w: f32) {
     if w > 760.0 {
         let took = venule.time_text(o.micros)
         let size = venule.size_text(o.bytes)
-        say(mut v, "facts", "$took   $size", QUIET)
+        let on = s.answer is .Timing
+        tab(mut v, "facts", "$took   $size", on, .Answer(.Timing))
     }
     if s.answer is .Reply {
         let hint = "Filter: text or $$.a[0]"
         entry(mut v, "filter", hint, .Fixed(170.0), s.filter, .Filter)
+        if s.found_value() is .Some(_) {
+            small(mut v, "keep", "Save as variable", .KeepValue)
+        }
+        if s.is_page() { small(mut v, "page", "Preview", .Preview) }
         small(mut v, "hex", if s.hex { "Text" } else { "Hex" }, .Flag(.Hex))
         small(mut v, "save", "Save", .SaveReply)
     }
-    small(mut v, "copy", "Copy", .Copy)
+    if !(s.answer is .Timing) { small(mut v, "copy", "Copy", .Copy) }
+}
+
+/// How long each part of the call took, as bars.
+priv fn timing(s: App, mut v: ui.View<Msg>, w: f32) {
+    let parts = s.got.parts()
+    if parts.is_empty() {
+        note(mut v, "Nobody measured the parts of this one.")
+        return
+    }
+    let whole = std.num.max(s.got.micros, 1).to_f32()
+    let room = std.num.max(w - 320.0, 60.0)
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
+    v.col("timing", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
+        let before: i64 = 0
+        for i in 0..parts.len() {
+            let (name, took) = parts[i].clone()
+            let line = ui.Box { h: .Fixed(22.0), gap: 0.0, align: .Center }
+            v.row_ix(i, line) { mut v =>
+                let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+                v.text_box("name", name, .Fixed(170.0), .Hug, st)
+                let st = word(mut v, 12.0, ui.FACE_MONO, INK)
+                let text = venule.fine_time(took)
+                v.text_box("took", text, .Fixed(100.0), .Hug, st)
+                let skip = room * before.to_f32() / whole
+                v.spacer("skip", .Fixed(skip), .Fixed(1.0))
+                let st = v.style(ui.Style {
+                    bg: .Some(rgb(ACCENT)), radius: 2.0
+                })
+                let wide = std.num.max(room * took.to_f32() / whole, 1.0)
+                v.rect("bar", ui.Box {
+                    w: .Fixed(wide), h: .Fixed(8.0), style: st
+                })
+            }
+            before += took
+        }
+        let all = venule.fine_time(s.got.micros)
+        say(mut v, "all", "$all in all. Redirects are counted in.", QUIET)
+    }
 }
 
 priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
@@ -474,6 +547,10 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
     if s.request.method == "WS" && !s.socket_lines.is_empty() {
         pane(mut v, "code", s, .Reply, w, h)
+        return
+    }
+    if s.answer is .Timing && s.outcome is .Some(_) {
+        timing(s, mut v, w)
         return
     }
     if s.outcome is .None && s.reply.text.is_empty() {

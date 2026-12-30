@@ -1,0 +1,173 @@
+/// Offers names of variables while one is typed.
+namespace venule.app
+
+priv const HINTS_MAX: u64 = 8
+priv const NAME_MAX: u64 = 64
+
+/// Where the suggestions belong.
+@derive(Copy, Eq)
+pub enum HintAt {
+    Url
+    Path
+    Row { list: Rows, at: u64, key: bool }
+    Auth(AuthField)
+    Code(Which)
+}
+
+/// Names that fit what is being typed, from `start` to `caret`.
+@derive(Eq)
+pub struct Hint {
+    at: HintAt
+    start: u64
+    caret: u64
+    picks: Vec<str>
+    /// The one that Enter takes.
+    on: u64 = 0
+}
+
+/// Where the caret is after `old` became `new` by typing.
+fn typed_to(old: str, new: str) -> u64 {
+    let most = std.num.min(old.len(), new.len())
+    let head: u64 = 0
+    while head < most && old.byte(head) == new.byte(head) { head += 1 }
+    let same: u64 = 0
+    while same < most - head
+        && old.byte(old.len() - 1 - same) == new.byte(new.len() - 1 - same) {
+        same += 1
+    }
+    new.len() - same
+}
+
+/// The start of an open `{{` right before `caret`, if there is one.
+fn open_name(text: str, caret: u64) -> Option<u64> {
+    if caret > text.len() || !text.is_char_boundary(caret) { return .None }
+    let at = caret
+    while at >= 2 && caret - at <= NAME_MAX {
+        let b = text.byte(at - 1)
+        if b == 123 && text.byte(at - 2) == 123 { return .Some(at) }
+        // None of these can be in a name.
+        if b == 123 || b == 125 || b == 34 || b == 10 { return .None }
+        at -= 1
+    }
+    .None
+}
+
+/// The names that fit, with those that start like it first.
+fn fitting(names: Vec<str>, word: str) -> Vec<str> {
+    let want = venule.lowercase(word.trim())
+    let first: Vec<str> = []
+    let rest: Vec<str> = []
+    for name in names {
+        let low = venule.lowercase(name)
+        if low.starts_with(want) { first.push(name.clone()) }
+        else if low.contains(want) { rest.push(name.clone()) }
+    }
+    first.sort()
+    rest.sort()
+    for name in rest { first.push(name.clone()) }
+    while first.len() > HINTS_MAX { let _ = try first.pop() }
+    first
+}
+
+/// Looks for something to offer after a person typed.
+fn App.suggest(mut s: App, at: HintAt, text: str, caret: u64) {
+    s.hint = .None
+    let .Some(start) = open_name(text, caret) else { return }
+    let names: Vec<str> = []
+    s.vars().for_each({ k, _v => names.push(k.clone()) })
+    let picks = fitting(names, text[start..caret])
+    if picks.is_empty() { return }
+    s.hint = .Some(Hint { at, start, caret, picks })
+}
+
+/// Puts a suggestion in. Gives the field that should have the caret.
+fn App.take_hint(mut s: App, i: u64, h: Hint) {
+    if i >= h.picks.len() { return }
+    let put = "${h.picks[i]}}}"
+    match h.at {
+        .Url => s.request.url = filled_in(s.request.url, h, put)
+        .Path => s.request.body.path = filled_in(s.request.body.path, h, put)
+        .Row { list, at, key } => {
+            let all = s.rows(list)
+            if at >= all.len() { return }
+            let old = if key { all[at].key.clone() }
+                else { all[at].value.clone() }
+            let new = filled_in(old, h, put)
+            s.edit_row(list, at, if key { .Key(new) } else { .Value(new) })
+        }
+        .Auth(field) => {
+            let new = filled_in(auth_text(s.auth_open(), field), h, put)
+            s.edit_auth(field, new)
+        }
+        .Code(which) => {
+            let end = h.caret
+            let text = s.code(which).text.clone()
+            if text[end..text.len()].starts_with("}}") { end += 2 }
+            match which {
+                .Body => s.body.splice(h.start, end, put, .None)
+                .Variables => s.variables.splice(h.start, end, put, .None)
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn filled_in(text: str, h: Hint, put: str) -> str {
+    if h.caret > text.len() { return text.clone() }
+    let rest = text[h.caret..text.len()].clone()
+    if rest.starts_with("}}") { rest = rest[2..rest.len()].clone() }
+    "${text[0..h.start]}$put$rest"
+}
+
+fn auth_text(a: venule.Auth, field: AuthField) -> str {
+    match field {
+        .Prefix => a.prefix.clone()
+        .Name => a.name.clone()
+        .Secret => a.secret.clone()
+        .Area => a.area.clone()
+        .Service => a.service.clone()
+        .Session => a.session.clone()
+        .AuthUrl => a.auth_url.clone()
+        .TokenUrl => a.token_url.clone()
+        .Scope => a.scope.clone()
+        .User => a.user.clone()
+        .Password => a.password.clone()
+        .Refresh => a.refresh.clone()
+    }
+}
+
+/// The keys that work while suggestions show for the field before this.
+fn hint_keys(s: App, mut v: ui.View<Msg>, at: HintAt) {
+    let .Some(h) = s.hint else { return }
+    if h.at != at { return }
+    v.on_key(.Enter, ui.Mods {}, .TakeHint(h.on))
+    v.on_key(.Tab, ui.Mods {}, .TakeHint(h.on))
+    v.on_key(.Down, ui.Mods {}, .MoveHint(1))
+    v.on_key(.Up, ui.Mods {}, .MoveHint(-1))
+}
+
+/// The suggestions themselves, over what is below.
+fn hint_menu(s: App, mut v: ui.View<Msg>, at: HintAt) {
+    let .Some(h) = s.hint else { return }
+    if h.at != at { return }
+    let look = v.style(ui.Style {
+        pad: ui.Insets.all(4.0), radius: 6.0, border_w: 1.0
+        bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), shadow_blur: 10.0
+        shadow_dy: 4.0, shadow_alpha: 0.3, overlay: true, blocks_input: false
+    })
+    let whole = ui.Box { w: .Fixed(260.0), gap: 1.0, style: look }
+    v.col("hints", whole) { mut v =>
+        for i in 0..h.picks.len() {
+            let on = i == h.on
+            let st = v.style(ui.Style {
+                color: .Some(rgb(if on { INK } else { SOFT })), radius: 4.0
+                bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
+                hover_bg: .Some(rgb(RAISED)), pad: ui.Insets.xy(8.0, 4.0)
+                font: ui.Font.sized(12.0, ui.FACE_MONO)
+            })
+            v.button_box(
+                "pick$i", h.picks[i], .Fill, .Fixed(24.0), st, .TakeHint(i),
+            )
+        }
+    }
+}

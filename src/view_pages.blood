@@ -118,13 +118,78 @@ fn settings_page(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// What is in an import, with what to do about each part.
+priv fn incoming(all: venule.Incoming, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    let whole = ui.Box { h: .Fill, gap: 6.0, style: pad }
+    v.scroll("incoming", whole) { mut v =>
+        if all.folders.is_empty() && all.environments.is_empty() {
+            say(mut v, "none", "There is nothing to import in this.", SOFT)
+        }
+        if !all.folders.is_empty() { say(mut v, "l1", "Collections", QUIET) }
+        for i in 0..all.folders.len() {
+            let c = all.folders[i].clone()
+            let n = all.got.tree(c.at).count()
+            let facts = "$n ${if n == 1 { "request" } else { "requests" }}"
+            v.col("f$i", ui.Box { h: .Hug }) { mut v =>
+                coming_row(mut v, c, facts, true, i)
+            }
+        }
+        if !all.environments.is_empty() {
+            say(mut v, "l2", "Environments", QUIET)
+        }
+        for i in 0..all.environments.len() {
+            let c = all.environments[i].clone()
+            let n = all.got.environments[c.at].1.len()
+            let facts = "$n ${if n == 1 { "variable" } else { "variables" }}"
+            v.col("e$i", ui.Box { h: .Hug }) { mut v =>
+                coming_row(mut v, c, facts, false, i)
+            }
+        }
+        if !all.got.notes.is_empty() { say(mut v, "l3", "To check", QUIET) }
+        for i in 0..all.got.notes.len() {
+            say(mut v, "n$i", all.got.notes[i], SOFT)
+        }
+    }
+}
+
+priv fn coming_row(
+    mut v: ui.View<Msg>, c: venule.Coming, facts: str, folder: bool, at: u64,
+) {
+    let line = ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }
+    v.row("line", line) { mut v =>
+        let st = word(mut v, 13.0, ui.FACE_REGULAR, INK)
+        v.text_box("name", c.name, .Fixed(260.0), .Hug, st)
+        let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+        let more = if c.twin { "$facts, same name as one here" }
+            else { facts.clone() }
+        v.text_box("facts", more, .Fixed(270.0), .Hug, st)
+        let adds = if c.twin { "Keep both" } else { "Import" }
+        tab(mut v, "add", adds, c.how is .Add, .ImportHow {
+            folder, at, how: .Add
+        })
+        if c.twin {
+            tab(mut v, "swap", "Replace", c.how is .Replace, .ImportHow {
+                folder, at, how: .Replace
+            })
+        }
+        tab(mut v, "skip", "Skip", c.how is .Skip, .ImportHow {
+            folder, at, how: .Skip
+        })
+    }
+}
+
 fn import_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
         page_title(mut v, "Import")
         small(mut v, "pick", "Choose a file", .PickImport)
-        main_button(mut v, "run", "Import text", .RunImport)
+        if s.incoming is .Some(_) {
+            small(mut v, "back", "Back", .ImportCancel)
+            main_button(mut v, "run", "Import these", .RunImport)
+        } else { main_button(mut v, "run", "Look at the text", .RunImport) }
     }
     rule(mut v, "edge")
+    if s.incoming is .Some(all) { incoming(all, mut v); return }
     let hint = "Postman, OpenAPI, HAR, Insomnia, Bruno, .http files, curl "
     hint.push("commands and Restman's database. Choose a file, or paste.")
     v.col("hint", ui.Box { h: .Fixed(46.0) }) { mut v => note(mut v, hint) }
