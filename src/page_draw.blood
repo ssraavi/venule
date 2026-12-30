@@ -28,11 +28,13 @@ pub struct PageInput {
 }
 
 /// What `draw_page` made: the top of the page, or the drawing in it. `wants`
-/// are the addresses it would draw better with.
+/// are the addresses it would draw better with, and `styled` says that none
+/// of them is a style sheet.
 pub struct Drawn {
     bitmap: Bitmap
     trouble: str = ""
     wants: Vec<str> = []
+    styled: bool = true
 }
 
 /// Resolves an address against another, as a page does.
@@ -265,6 +267,7 @@ pub fn draw_page(p: PageInput, mut db: fonts.FontDb) -> Drawn
             }
         }
     }
+    let styled = wants.is_empty()
     let ids: Vec<fonts.WebId> = []
     let sources: Vec<Vec<webfaces.FontSource>> = []
     for rule in faces {
@@ -332,7 +335,7 @@ pub fn draw_page(p: PageInput, mut db: fonts.FontDb) -> Drawn
         bitmap: Bitmap {
             w: b.w.to_u64(), h: b.h.to_u64(), pixels: move b.px, cut
         }
-        wants
+        wants, styled
     }
 }
 
@@ -349,11 +352,11 @@ priv fn put_drawn(d: Drawn, path: str) -> bool
 }
 
 /// Draws the page in the file at `words[0]` in a process of its own, as
-/// `draw_page` does: at once, and again with what it links to. Each picture
-/// goes to a file beside `words[1]`, with a line out that names it. Fonts
-/// are known from the file at `words[2]`, `words[3]` says `svg` for only
-/// the drawing, `words[4]` is the page's address and `words[5]` the file of
-/// settings that its files are fetched with.
+/// `draw_page` does: once its style sheets came, and again with what else it
+/// links to. Each picture goes to a file beside `words[1]`, with a line out
+/// that names it. Fonts are known from the file at `words[2]`, `words[3]`
+/// says `svg` for only the drawing, `words[4]` is the page's address and
+/// `words[5]` the file of settings that its files are fetched with.
 pub fn page_main(words: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
 {
@@ -373,7 +376,10 @@ pub fn page_main(words: Vec<str>) -> u8
         std.sys.Stdio.eprintln(d.trouble)
         return 4
     }
-    if !put_drawn(d, words[1]) { return 5 }
+    // A page without its style sheets looks broken, so it waits for them,
+    // as a browser does. Pictures and fonts come in later.
+    let shown = d.styled
+    if shown && !put_drawn(d, words[1]) { return 5 }
     let fetched = false
     for _round in 0..FETCH_ROUNDS {
         if d.wants.is_empty() || std.perf.now_ns() - start > FETCH_NS { break }
@@ -387,10 +393,13 @@ pub fn page_main(words: Vec<str>) -> u8
                 input.fetched.insert(url.clone(), Fetched { bytes: [] })
             }
         }
-        fetched = true
         let db2 = system_fonts(words[2])
         d = draw_page(input, mut db2)
+        if shown { fetched = true; continue }
+        if !put_drawn(d, words[1]) { return 5 }
+        shown = true
     }
+    if !shown && !put_drawn(d, words[1]) { return 5 }
     if fetched && !put_drawn(d, "${words[1]}.full") { return 5 }
     0
 }

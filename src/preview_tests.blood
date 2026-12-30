@@ -141,13 +141,15 @@ test "a page asks for what it links to, and then shows it" {
         let d = draw_page(p, mut fonts.FontDb.new())
         assert d.trouble.is_empty()
         assert d.wants == ["https://a.test/x/s.css", "https://a.test/a.png"]
+        // It isn't shown before its style sheet came.
+        assert !d.styled
         let px: Vec<u8> = Vec.filled<u8>(3 * 3 * 4, 9)
         let png = image.png_encode(image.Image { w: 3, h: 3, pixels: px })?
         p.fetched.insert("https://a.test/a.png", Fetched { bytes: png })
         let css = "img { display: block } body { background: url(b.png) }"
         p.fetched.insert("https://a.test/x/s.css", Fetched { bytes: std.bytes.of_str(css) })
         let d = draw_page(p, mut fonts.FontDb.new())
-        assert d.wants == ["https://a.test/x/b.png"]
+        assert d.wants == ["https://a.test/x/b.png"] && d.styled
         p.fetched.insert("https://a.test/x/b.png", Fetched { bytes: [] })
         assert draw_page(p, mut fonts.FontDb.new()).wants.is_empty()
     }
