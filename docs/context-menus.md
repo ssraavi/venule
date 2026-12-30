@@ -1,6 +1,8 @@
 # Context menus and hover actions
 
-A plan, written on 2026-12-30 for Venule 0.2.0. Nothing here is built yet.
+A plan, written on 2026-12-30 for Venule 0.2.0. Phase 1 is built: a
+right-click, Shift+F10 or F2 on a row first opens it, as a click does, so the
+menu's lines are those of its page.
 
 ## Where things stand
 

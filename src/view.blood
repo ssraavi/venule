@@ -9,6 +9,11 @@ fn url_id() -> ui.Id {
         .child("web").child("url")
 }
 
+/// The name of the open request, folder or other page.
+fn name_id() -> ui.Id {
+    ui.key("root").child("under").child("main").child("title").child("name")
+}
+
 fn method_id() -> ui.Id {
     ui.key("root").child("under").child("main").child("address")
         .child("typed")
@@ -447,6 +452,7 @@ priv fn node_cells(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
         let id = s.folders[n.at].id
         let on = s.page == .Folder(id)
         row_does(s, mut v, l, i, on, .Page(.Folder(id)))
+        row_menu_keys(mut v, i)
         draggable(s, mut v, i)
         let shut = s.folded.contains(id)
         v.on_key(if shut { .Right } else { .Left }, ui.Mods {}, .Fold(id))
@@ -455,14 +461,38 @@ priv fn node_cells(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
         bare_sized(mut v, "fold", way, label, 12.0, .Start, .Fold(id))
         icon(mut v, "mark", .Folder, 14.0, QUIET)
         row_name(mut v, s.folders[n.at].name, s.page == .Folder(id))
+        row_menu(s, mut v, i)
         return
     }
     let id = s.requests[n.at].id
     let on = s.page is .Request && s.open == .Some(id)
     row_does(s, mut v, l, i, on, .Open(id))
+    row_menu_keys(mut v, i)
     draggable(s, mut v, i)
     method_tag(mut v, s.requests[n.at].method)
     row_name(mut v, s.requests[n.at].name, on)
+    row_menu(s, mut v, i)
+}
+
+/// A right-click, Shift+F10 or the menu key open the menu of a row, and F2
+/// its name.
+priv fn row_menu_keys(mut v: ui.View<Msg>, i: u64) {
+    v.on_right_click(.RowMenu(i))
+    v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .RowMenu(i))
+    v.on_key(.F { n: 2 }, ui.Mods {}, .RenameRow(i))
+}
+
+/// The menu of row `i`, while it is open. It takes no room in the row and
+/// lines up with its right edge, as the page's own menu does.
+priv fn row_menu(s: App, mut v: ui.View<Msg>, i: u64) {
+    if s.menu != .Row(i) { return }
+    let whole = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .End }
+    v.col("menu", whole) { mut v =>
+        v.spacer("under", .Fixed(1.0), .Fixed(ROW_H * 0.5 + 2.0))
+        menu_items(s, mut v, .Fixed(210.0), Choices {
+            w: 210.0, deeds: s.row_deeds()
+        })
+    }
 }
 
 priv fn visit_row(

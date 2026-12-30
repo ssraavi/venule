@@ -40,6 +40,8 @@ pub enum Menu {
     Tool, PluginKind, UsedFor, Keep, TextSize
     /// What to add to the collections, and what to do with the open page.
     Add, Page
+    /// What to do with this row of the side list, which is open.
+    Row(u64)
 }
 
 /// The methods to choose from. The last three aren't plain HTTP requests.
@@ -113,6 +115,9 @@ pub enum Msg {
     /// Goes back from typing a method to the list of them.
     ListMethods
     Open(i64)
+    /// Opens row `i` of the side list, and its menu or its name to type.
+    RowMenu(u64)
+    RenameRow(u64)
     Visit(i64)
     ClearHistory
     NewRequest

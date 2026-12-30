@@ -82,6 +82,30 @@ pub fn App.add_deeds(_s: App) -> Vec<Doing> {
     ]
 }
 
+/// What a right-click on a row of the side list offers. The row is open by
+/// then, so these are the open page's lines, with what its buttons do
+/// before them.
+pub fn App.row_deeds(s: App) -> Vec<Doing> {
+    let out: Vec<Doing> = []
+    match s.page {
+        .Folder(id) => {
+            out.push(Doing {
+                label: "New request", mark: .Plus, msg: .NewRequest
+            })
+            out.push(Doing {
+                label: "Run", mark: .Play, msg: .Page(.Runner(id))
+            })
+        }
+        .Request => {
+            if s.open is .None { return out }
+            out.push(Doing { label: "Send", mark: .Play, msg: .Send })
+        }
+        _ => return out
+    }
+    for d in s.page_deeds() { out.push(d.clone()) }
+    out
+}
+
 /// Everything that can be done with the open page, besides its main button.
 /// Deleting comes last.
 pub fn App.page_deeds(s: App) -> Vec<Doing> {
@@ -123,6 +147,7 @@ fn App.deed_at(s: App, menu: Menu, line: u64) -> Option<Msg> {
     let all = match menu {
         .Add => s.add_deeds()
         .Page => s.page_deeds()
+        .Row(_) => s.row_deeds()
         .Workspace => {
             if i < s.workspaces.len() { return .None }
             i -= s.workspaces.len()
