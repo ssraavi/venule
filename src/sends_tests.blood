@@ -297,6 +297,12 @@ test "a run goes where setNextRequest says, and not for ever" {
         assert calls == JUMP_MAX + 1
         assert r.done[JUMP_MAX].error.contains("more than 1000")
 
+        let odd = Run { plans: [Plan { request: Request {
+            url: "a.test", pre: "pm.execution.nope({max: 1});"
+        } }] }
+        let _ = drive_all(mut odd, { _ => Reply { status: 200 } }, 50)
+        assert odd.done[0].error.contains("pm.execution.nope is not in")
+
         // Without a run of a folder it is only noted.
         let one = Run { plans: [a] }
         let calls = drive_all(mut one, { _ => Reply { status: 200 } }, 50)

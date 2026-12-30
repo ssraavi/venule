@@ -508,6 +508,13 @@ pm.execution = {
     __out.retry_ms = Math.max(0, Math.min(ms, 60000));
   }
 };
+// A call that isn't here says which one it is, not only "not a function".
+pm.execution = new Proxy(pm.execution, {get: function (o, k) {
+  if (k in o || typeof k !== 'string') return o[k];
+  return function () {
+    throw new TypeError('pm.execution.' + k + ' is not in this Venule');
+  };
+}});
 var postman = {setNextRequest: pm.execution.setNextRequest};
 if (__in.response) {
   pm.response = __reply({
