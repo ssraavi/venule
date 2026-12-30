@@ -141,3 +141,9 @@ xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
 | `app`, `update`, `more`, `tabs`, `tasks`, `engine` | What the window does |
 | `view*`, `style`, `pick` | What it shows |
 | `cli`, `main` | The command line, and the start |
+
+## License
+
+[MIT](LICENSE). What Venule is built with keeps its own licenses, which are in
+[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). Both files go with every copy of
+the app.

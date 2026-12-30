@@ -106,7 +106,8 @@ jobs:
           mkdir -p build/venule-linux
           blood build venule.app.main --opt z -o build/venule-linux/venule
           strip build/venule-linux/venule
-          cp /usr/local/lib/libwgpu_native.so build/venule-linux/
+          cp /usr/local/lib/libwgpu_native.so LICENSE THIRD_PARTY_LICENSES \
+            build/venule-linux/
           strip build/venule-linux/libwgpu_native.so
           patchelf --set-rpath '$ORIGIN' build/venule-linux/venule
 
