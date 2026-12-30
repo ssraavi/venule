@@ -1,0 +1,51 @@
+/// The `@import` rules at the start of a style sheet, as Blood Browser reads
+/// them: from pkg/engine/web/loader_scan.blood.
+namespace webfaces
+
+/// Whether a sheet can start with an `@import` at all.
+priv fn may_import(text: str) -> bool {
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] is 9 | 10 | 12 | 13 | 32 { i += 1; continue }
+        if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+            i += 2
+            continue
+        }
+        // Old pages put `<!--` here, which counts as nothing, and a byte order mark may be left.
+        if b[i] is '<' | '-' || b[i] >= 128 { return text.contains("@") }
+        if b[i] != '@' { return false }
+        // An escape can stand for any letter of the name.
+        return i + 1 < b.len() && b[i + 1] is 'c' | 'C' | 'i' | 'I' | 'l' | 'L' | '\\'
+    }
+    false
+}
+
+/// Each `@import` at the start of a sheet: its address, its media and its
+/// parts.
+pub fn import_urls(text: str) -> Vec<(str, str, css.ImportParts)> {
+    let out: Vec<(str, str, css.ImportParts)> = []
+    if !may_import(text) { return out }
+    let s = css.tokenize(text)
+    let end = s.toks.len().to_u32() - 1
+    let i = unspace(s, 0, end)
+    while i < end && s.toks[i].kind is .At {
+        let name = lowercase(css.tok_text(s, i))
+        if name != "charset" && name != "import" && name != "layer" { break }
+        let a = unspace(s, i + 1, end)
+        while i < end && !(s.toks[i].kind is .Semi | .LBrace) { i = css.skip_one(s, i, end) }
+        if s.toks[i].kind is .LBrace { break }
+        if name == "import" && a < i {
+            let z = css.skip_one(s, a, i)
+            let path = if s.toks[a].kind is .Func && lowercase(css.tok_text(s, a)) == "url" { unspace(s, a + 1, z) } else { a }
+            if path < z && s.toks[path].kind is .Url | .Str {
+                let parts = css.import_parts(s.text[s.toks[a].ufrom_start()..s.toks[i].ufrom_start()])
+                out.push((css.tok_text(s, path), parts.media.clone(), move parts))
+            }
+        }
+        i = unspace(s, i + 1, end)
+    }
+    out
+}

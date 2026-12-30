@@ -1,0 +1,405 @@
+/// Draws a page with what it links to: first without, at once, and again
+/// once its style sheets, pictures and fonts have come.
+namespace venule
+
+/// How often more files are fetched: for style sheets, then what they
+/// import, then the pictures and fonts that they name, then other fonts.
+priv const FETCH_ROUNDS: u64 = 4
+/// No round starts after this long, in nanoseconds.
+priv const FETCH_NS: u64 = 6_000_000_000
+priv const MAX_IMPORTS: u64 = 3
+
+/// A style sheet of the page, in its place: written in it, or linked.
+priv enum SheetAt {
+    Inline { text: str, owner: base.NodeId }
+    Linked { url: str, owner: base.NodeId }
+}
+
+/// What a page is drawn with, and what it would like to have.
+pub struct PageInput {
+    page: Vec<u8>
+    charset: str = ""
+    /// The address the page came from, for its relative addresses.
+    base: str = ""
+    drawing: bool = false
+    width: f32 = 900.0
+    scale: f32 = 2.0
+    fetched: Map<str, Fetched> = Map.new()
+}
+
+/// What `draw_page` made: the top of the page, or the drawing in it. `wants`
+/// are the addresses it would draw better with, and `styled` says that none
+/// of them is a style sheet.
+pub struct Drawn {
+    bitmap: Bitmap
+    trouble: str = ""
+    wants: Vec<str> = []
+    styled: bool = true
+}
+
+/// Resolves an address against another, as a page does.
+priv fn resolved(from_: str, address: str) -> str {
+    let a = address.trim()
+    if a.is_empty() { return "" }
+    if lowercase(a).starts_with("data:") { return a.clone() }
+    match try std.url.resolve(from_, a) {
+        .Ok(u) => u.text.clone()
+        .Err(_) => ""
+    }
+}
+
+/// The page's style sheets in their order, as Blood Browser finds them.
+priv fn sheet_places(doc: dom.Document, media: css.Media, at: str)
+    -> Vec<SheetAt>
+{
+    let out: Vec<SheetAt> = []
+    for i in 0..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if !(node.kind is .Element) || !(node.ns is .Html | .Svg) { continue }
+        let n = base.NodeId { ix: i.to_u32() }
+        let wanted = doc.attr(n, base.atom.MEDIA) ?? ""
+        if !wanted.is_empty() && !css.media_matches(media, wanted) { continue }
+        let kind = lowercase(doc.attr(n, base.atom.TYPE) ?? "")
+        if node.name == base.atom.STYLE {
+            if !kind.is_empty() && kind != "text/css" { continue }
+            out.push(.Inline { text: doc.text_content(n), owner: n })
+            continue
+        }
+        if node.name != base.atom.LINK || !(node.ns is .Html) { continue }
+        let rel = lowercase(doc.attr(n, base.atom.REL) ?? "")
+        let words = rel.split(" ")
+        if !words.contains("stylesheet") || words.contains("alternate") {
+            continue
+        }
+        if !kind.is_empty() && kind != "text/css" { continue }
+        if doc.has_attr(n, base.atom.DISABLED) { continue }
+        let url = resolved(at, doc.attr(n, base.atom.HREF) ?? "")
+        if !url.is_empty() { out.push(.Linked { url, owner: n }) }
+    }
+    out
+}
+
+/// Text of a file that came, if it did.
+priv fn fetched_text(f: Map<str, Fetched>, url: str) -> Option<str> {
+    let .Some(got) = f.get_view(url) else { return .None }
+    if got.bytes.is_empty() { return .None }
+    .Some(std.text.from_utf8_lossy(got.bytes))
+}
+
+/// A sheet with what it imports in front of it, as far as they have come.
+/// Its `@font-face` rules go in `faces`.
+priv fn add_sheet(
+    text: str, url: str, owner: base.NodeId, depth: u64, media: css.Media,
+    fetched: Map<str, Fetched>, mut out: Vec<css.Sheet>,
+    mut faces: Vec<webfaces.FaceRule>, mut wants: Vec<str>,
+) {
+    if depth < MAX_IMPORTS {
+        for (path, condition, _parts) in webfaces.import_urls(text) {
+            if !condition.is_empty() && !css.media_matches(media, condition) {
+                continue
+            }
+            let at = resolved(url, path)
+            if at.is_empty() { continue }
+            if fetched_text(fetched, at) is .Some(t) {
+                add_sheet(t, at, owner, depth + 1, media, fetched, mut out
+                    mut faces, mut wants)
+            } else if !fetched.contains(at) { wants.push(at) }
+        }
+    }
+    for rule in webfaces.face_rules(text, url) {
+        let applies = true
+        for condition in rule.media {
+            if !css.media_matches(media, condition) { applies = false }
+        }
+        if applies { faces.push(rule.clone()) }
+    }
+    let sheet = css.parse_sheet(text, url)
+    sheet.owner = owner
+    out.push(move sheet)
+}
+
+/// A file that came as a picture: an SVG drawing, or a file to decode.
+priv fn picture_of(f: Fetched) -> paint.Picture {
+    let head = std.text.from_utf8_lossy(
+        f.bytes.slice(0, std.num.min(f.bytes.len(), 512)))
+    let svg = f.kind.contains("svg") || head.contains("<svg")
+    if svg {
+        let d = markup.parse(f.bytes, markup.Options { charset: "utf-8" })
+        return .Vector(move d)
+    }
+    paint.probe(f.bytes.clone())
+}
+
+/// The pictures of `<img>` elements, by element.
+priv fn element_pictures(
+    doc: dom.Document, at: str, fetched: Map<str, Fetched>,
+    mut images: paint.Images, mut wants: Vec<str>,
+) -> Map<u32, layout.Replaced> {
+    let sizes: Map<u32, layout.Replaced> = Map.new()
+    for i in 0..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if !(node.kind is .Element) || node.name != base.atom.IMG { continue }
+        let n = base.NodeId { ix: i.to_u32() }
+        let url = resolved(at, doc.attr(n, base.atom.SRC) ?? "")
+        if url.is_empty() { continue }
+        let got: Option<Fetched> = if data_bytes(url) is .Some(b) {
+            .Some(Fetched { bytes: b })
+        } else { fetched.get_cloned(url) }
+        let .Some(f) = got else { wants.push(url); continue }
+        if f.bytes.is_empty() { continue }
+        let p = picture_of(f)
+        if p is .Broken { continue }
+        sizes.insert(n.ix, p.natural())
+        images.add_node(n, move p)
+    }
+    sizes
+}
+
+/// The addresses of the pictures that styles name.
+priv fn style_urls(s: css.ComputedStyle, mut out: Vec<str>) {
+    for l in s.bg_layers { if l.image is .Url(u) { out.push(u.clone()) } }
+    for l in s.mask_layers {
+        if l.image is .Url(u) && !u.starts_with("#") { out.push(u.clone()) }
+    }
+    for c in s.content {
+        if c is .Alt { break }
+        if c is .Url(u) { out.push(u.clone()) }
+    }
+}
+
+/// The pictures that styles name, by address, and the sizes of those that
+/// generated content shows.
+priv fn style_pictures(
+    styles: css.Styles, fetched: Map<str, Fetched>, mut images: paint.Images,
+    mut opts: layout.Options, mut wants: Vec<str>,
+) {
+    let urls: Vec<str> = []
+    for s in styles.pool {
+        style_urls(s, mut urls)
+        let list = styles.texts[s.text].list_image
+        if s.display is .ListItem && list is .Url(u) {
+            urls.push(u.clone())
+        }
+    }
+    for r in styles.resolved {
+        let border = r.props.get_view(css.prop.BORDER_IMAGE_SOURCE)
+        if border is .Some(.Url(u)) { urls.push(u.clone()) }
+    }
+    for u in urls {
+        if images.find(u) is .Some(_) { continue }
+        let got: Option<Fetched> = if data_bytes(u) is .Some(b) {
+            .Some(Fetched { bytes: b })
+        } else { fetched.get_cloned(u) }
+        let .Some(f) = got else { wants.push(u.clone()); continue }
+        if !f.bytes.is_empty() { images.add(u, picture_of(f)) }
+    }
+    for k in 0..styles.pool.len() {
+        let content = styles.pool[k].content
+        for c in 0..content.len() {
+            let .Url(u) = content[c] else { continue }
+            let .Some(ix) = images.find(u) else { continue }
+            let size = images.items[ix.to_u64()].natural()
+            opts.generated.insert((k.to_u32(), c.to_u32()), size)
+        }
+    }
+}
+
+/// Gives the web fonts that text asked for their files, where they have
+/// come. Says whether any did.
+priv fn load_web_fonts(
+    mut db: fonts.FontDb, ids: Vec<fonts.WebId>,
+    sources: Vec<Vec<webfaces.FontSource>>, fetched: Map<str, Fetched>,
+    mut wants: Vec<str>,
+) -> bool {
+    let more = false
+    for id in db.wanted_web() {
+        let i = id.ix.to_u64()
+        let known = ids.find_index({ x => x.ix == id.ix })
+        let .Some(k) = known else { db.fail_web(id); continue }
+        let done = false
+        let waits = false
+        for src in sources[k] {
+            if !src.local.is_empty() {
+                if db.local_web(id, src.local) { done = true; break }
+                continue
+            }
+            let .Some(f) = fetched.get_cloned(src.url) else {
+                wants.push(src.url.clone())
+                waits = true
+                break
+            }
+            if !f.bytes.is_empty() && db.load_web(id, f.bytes.clone()) {
+                done = true
+                break
+            }
+        }
+        if done { more = true } else if !waits { db.fail_web(id) }
+        let _ = i
+    }
+    more
+}
+
+/// Lays out and draws a page `width` points wide at `scale` dots a point, as
+/// Blood Browser does with its scripts off, with the files in `fetched`.
+/// Only the top `PAGE_TALL` points are drawn. With `drawing`, only the first
+/// SVG drawing in it is.
+pub fn draw_page(p: PageInput, mut db: fonts.FontDb) -> Drawn
+    needs { std.sys.Fs }
+{
+    let opts = markup.Options { charset: p.charset.clone() }
+    let doc = markup.parse(p.page, opts)
+    let view = base.Size { w: p.width, h: VIEW_H }
+    let media = css.Media {
+        width: view.w, height: view.h, resolution: p.scale, scripting: false
+    }
+    let wants: Vec<str> = []
+    let sheets: Vec<css.Sheet> = []
+    let faces: Vec<webfaces.FaceRule> = []
+    for place in sheet_places(doc, media, p.base) {
+        match place {
+            .Inline { text, owner } => add_sheet(text, p.base, owner, 0, media
+                p.fetched, mut sheets, mut faces, mut wants)
+            .Linked { url, owner } => {
+                if fetched_text(p.fetched, url) is .Some(t) {
+                    add_sheet(t, url, owner, 0, media, p.fetched, mut sheets
+                        mut faces, mut wants)
+                } else if !p.fetched.contains(url) { wants.push(url.clone()) }
+            }
+        }
+    }
+    let styled = wants.is_empty()
+    let ids: Vec<fonts.WebId> = []
+    let sources: Vec<Vec<webfaces.FontSource>> = []
+    for rule in faces {
+        ids.push(db.declare_web(rule.face.clone()))
+        sources.push(rule.sources.clone())
+    }
+    let engine = css.Engine.new(media)
+    engine.set_sheets(move sheets)
+    let styles = engine.style_all(mut doc)
+    let images = paint.Images.new()
+    let sizes = element_pictures(doc, p.base, p.fetched, mut images, mut wants)
+    let opts = layout.Options { viewport: view, scale: p.scale }
+    style_pictures(styles, p.fetched, mut images, mut opts, mut wants)
+    let tree = layout.run(doc, styles, mut db, sizes, opts)
+    for _round in 0..FONT_ROUNDS {
+        for pass in 0..SIZE_PASSES {
+            if pass + 1 < SIZE_PASSES && !styles.size_parents.is_empty() {
+                let metrics = layout.measure_size_parents(styles, mut db)
+                if engine.font_feedback(styles, metrics) {
+                    styles = engine.style_all(mut doc)
+                    continue
+                }
+            }
+            layout.resolve_font_lengths(mut styles, mut db)
+            tree = layout.run(doc, styles, mut db, sizes, opts)
+            let last = pass + 1 == SIZE_PASSES
+            if last || styles.containers.is_empty() { break }
+            if !engine.feedback(container_sizes(tree, styles)) { break }
+            engine.restyle_sized(mut doc, mut styles)
+        }
+        // Paint gives every box a style, the page's own too.
+        if !tree.boxes.is_empty() && tree.boxes[0].style == layout.NONE
+            && !styles.pool.is_empty() {
+            tree.boxes[0].style = 0
+        }
+        let more = load_missing(mut db)
+        if load_web_fonts(mut db, ids, sources, p.fetched, mut wants) {
+            more = true
+        }
+        if !more { break }
+    }
+    let clip = base.Rect {
+        x: 0.0, y: 0.0, w: std.num.max(view.w, tree.page.w)
+        h: std.num.max(view.h, tree.page.h)
+    }
+    if p.drawing {
+        let .Some(r) = drawing_rect(doc, tree) else {
+            return Drawn { bitmap: Bitmap { w: 0, h: 0, pixels: [] }
+                trouble: "There is no drawing in this reply" }
+        }
+        clip = r
+    }
+    let cut = clip.h > PAGE_TALL
+    if cut { clip.h = PAGE_TALL }
+    let o = paint.Options { clip, scale: p.scale }
+    let cache = paint.Cache.new()
+    let b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
+    // Painting can be the first to need a font, for text in a picture.
+    if load_missing(mut db) {
+        cache = paint.Cache.new()
+        b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
+    }
+    paint.unpremultiply(mut b.px)
+    Drawn {
+        bitmap: Bitmap {
+            w: b.w.to_u64(), h: b.h.to_u64(), pixels: move b.px, cut
+        }
+        wants, styled
+    }
+}
+
+/// Writes a drawn page's dots to `path`, and says where on a line of its
+/// own: `w h cut path`.
+priv fn put_drawn(d: Drawn, path: str) -> bool
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let b = d.bitmap
+    if (try std.sys.Fs.write(path, b.pixels)) is .Err(_) { return false }
+    let cut = if b.cut { "1" } else { "0" }
+    let line = std.bytes.of_str("${b.w} ${b.h} $cut $path\n")
+    (try std.sys.Stdio.write_out(line)) is .Ok(_)
+}
+
+/// Draws the page in the file at `words[0]` in a process of its own, as
+/// `draw_page` does: once its style sheets came, and again with what else it
+/// links to. Each picture goes to a file beside `words[1]`, with a line out
+/// that names it. Fonts are known from the file at `words[2]`, `words[3]`
+/// says `svg` for only the drawing, `words[4]` is the page's address and
+/// `words[5]` the file of settings that its files are fetched with.
+pub fn page_main(words: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+{
+    if words.len() < 6 { return 2 }
+    let start = std.perf.now_ns()
+    let page: Vec<u8> = (try std.sys.Fs.read(words[0])).ok() ?? return 3
+    let input = PageInput {
+        page, base: words[4].clone(), drawing: words[3] == "svg"
+        width: PAGE_W.to_f32(), scale: PAGE_SCALE.to_f32()
+    }
+    let settings = std.text.from_utf8_lossy(
+        (try std.sys.Fs.read(words[5])).ok() ?? [])
+    let dir: str = (try std.path.parent(words[1])).ok() ?? "."
+    let db = system_fonts(words[2])
+    let d = draw_page(input, mut db)
+    if !d.trouble.is_empty() {
+        std.sys.Stdio.eprintln(d.trouble)
+        return 4
+    }
+    // A page without its style sheets looks broken, so it waits for them,
+    // as a browser does. Pictures and fonts come in later.
+    let shown = d.styled
+    if shown && !put_drawn(d, words[1]) { return 5 }
+    let fetched = false
+    for _round in 0..FETCH_ROUNDS {
+        if d.wants.is_empty() || std.perf.now_ns() - start > FETCH_NS { break }
+        let got = fetch_all(d.wants, settings, dir)
+        for (url, f) in got.entries() {
+            input.fetched.insert(url.clone(), f.clone())
+        }
+        // What didn't come counts as tried.
+        for url in d.wants {
+            if !input.fetched.contains(url) {
+                input.fetched.insert(url.clone(), Fetched { bytes: [] })
+            }
+        }
+        let db2 = system_fonts(words[2])
+        d = draw_page(input, mut db2)
+        if shown { fetched = true; continue }
+        if !put_drawn(d, words[1]) { return 5 }
+        shown = true
+    }
+    if !shown && !put_drawn(d, words[1]) { return 5 }
+    if fetched && !put_drawn(d, "${words[1]}.full") { return 5 }
+    0
+}

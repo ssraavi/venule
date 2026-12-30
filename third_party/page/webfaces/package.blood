@@ -1,0 +1,6 @@
+/// Reads `@font-face` rules. From Blood Browser's engine.
+Package {
+    name: "webfaces"
+    caps: []
+    deps: [Dep { name: "base" }, Dep { name: "css" }, Dep { name: "fonts" }]
+}
