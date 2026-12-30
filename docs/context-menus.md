@@ -1,7 +1,8 @@
 # Context menus and hover actions
 
-A plan, written on 2026-12-30 for Venule 0.2.0. Phases 1 to 6 are built,
-but for the drag grip on variable rows. Undo lasts until the note is closed
+A plan, written on 2026-12-30 for Venule 0.2.0. All seven phases are
+built, but for the drag grip on variable rows. In search results, the
+folders nearest the top give way first when the path is long. Undo lasts until the note is closed
 or another page opens, not for a set time. A right-click, Shift+F10 or F2 on
 a row first opens it, as a click does, so the menu's lines are those of its
 page. Fold all is one button that turns into

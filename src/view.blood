@@ -507,10 +507,32 @@ priv fn node_cells(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
     draggable(s, mut v, i)
     method_tag(mut v, s.requests[n.at].method)
     row_name(mut v, s.requests[n.at].name, on)
+    if !s.search.trim().is_empty() {
+        found_in(s, mut v, s.requests[n.at].folder)
+    }
     if on || v.hover_within(v.scope_id()) {
         bare_sized(mut v, "more", .Dots, "More", 13.0, .End, .RowMenu(i))
     }
     row_menu(s, mut v, i)
+}
+
+/// Where a found request is, said quietly after its name. When it is too
+/// long, the folders nearest the top give way first.
+priv fn found_in(s: App, mut v: ui.View<Msg>, folder: i64) {
+    let names = s.path_names(folder)
+    if names.is_empty() { return }
+    let font = ui.Font.sized(PATH_PT, ui.FACE_REGULAR)
+    let text = std.text.join(names, " / ")
+    let from: u64 = 0
+    while from + 1 < names.len() && v.measure_text(text, font) > PATH_W {
+        from += 1
+        let kept: Vec<str> = ["…"]
+        for k in from..names.len() { kept.push(names[k].clone()) }
+        text = std.text.join(kept, " / ")
+    }
+    let w = std.num.min(v.measure_text(text, font), PATH_W)
+    let st = word(mut v, PATH_PT, ui.FACE_REGULAR, QUIET)
+    v.text_box("path", text, .Fixed(w), .Fixed(17.0), st)
 }
 
 /// A right-click, Shift+F10 or the menu key open the menu of a row, and F2

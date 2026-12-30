@@ -115,6 +115,12 @@ pub fn App.row_deeds(s: App) -> Vec<Doing> {
             out.push(Doing {
                 label: "Copy as cURL", mark: .Copy, msg: .CopyCurl
             })
+            if s.open is .Some(id) && !s.search.trim().is_empty() {
+                out.push(Doing {
+                    label: "Show in folder", mark: .Folder
+                    msg: .ShowRequest(id)
+                })
+            }
         }
         _ => return out
     }
