@@ -337,6 +337,27 @@ fn App.more(
         }
         .Tab(i) => { s.go(.Request, mut db)?; s.use_tab(i) }
         .CloseTab(i) => { s.go(.Request, mut db)?; s.close_tab(i) }
+        .TabMenu(i) => {
+            if i >= s.tabs.len() { return }
+            s.go(.Request, mut db)?
+            s.use_tab(i)
+            s.menu = .Tab(i)
+            s.menu_at = .None
+        }
+        .CloseTabs(which) => {
+            s.go(.Request, mut db)?
+            s.close_tabs(which)
+        }
+        .ShowRequest(id) => s.show_request(id)
+        .CopyAddress => {
+            s.copied = .Some(s.request.url.trim())
+            s.said = "Copied."
+        }
+        .PaneMenu(at) => {
+            s.pane_at = at
+            s.menu = .Pane
+            s.menu_at = .None
+        }
         .GetToken => { s.store(mut db)?; s.get_token() }
         .DropToken => {
             let id = s.sign_in(s.auth_open()).filled(s.vars()).token_id()

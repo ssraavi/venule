@@ -42,7 +42,21 @@ pub enum Menu {
     Add, Page
     /// What to do with this row of the side list, which is open.
     Row(u64)
+    /// What to do with this tab, or with the text of a pane.
+    Tab(u64)
+    Pane
 }
+
+/// Where the menu of a pane was asked for, in the pane.
+@derive(Copy, Eq)
+pub struct PaneAt {
+    which: Which = .Body, x: f32 = 0.0, y: f32 = 0.0
+    size: venule.Pane = venule.Pane {}
+}
+
+/// Which tabs to close.
+@derive(Copy, Eq)
+pub enum Tabs { Others(u64), After(u64), All }
 
 /// The methods to choose from. The last three aren't plain HTTP requests.
 pub const CHOICES: [str; 10] = [
@@ -124,6 +138,14 @@ pub enum Msg {
     FoldBelow(i64)
     /// Folds every folder, or unfolds them all.
     FoldAll(bool)
+    /// Goes to tab `i`, with its menu open.
+    TabMenu(u64)
+    CloseTabs(Tabs)
+    /// Shows a saved request where it is in the collections.
+    ShowRequest(i64)
+    /// Copies the address of the open request, as it was typed.
+    CopyAddress
+    PaneMenu(PaneAt)
     Visit(i64)
     ClearHistory
     NewRequest
@@ -264,6 +286,7 @@ pub struct App {
     menu: Menu = .None
     /// The line of the menu or the palette the arrows went to.
     menu_at: Option<u64> = .None
+    pane_at: PaneAt = PaneAt {}
     /// How big text is, and how much of the page the request takes.
     text_size: f32 = 1.0
     split: f32 = SPLIT

@@ -110,6 +110,7 @@ priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
             }
             v.row_ix(i, whole) { mut v =>
                 v.on_click(.Tab(i))
+                v.on_right_click(.TabMenu(i))
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED }
                     else { ui.SELECTABLE }, "")
                 let none = ui.Mods {}
@@ -124,9 +125,28 @@ priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
                 v.text_box("name", s.tab_name(i), .Fill, .Fixed(16.0), st)
                 let shut: Msg = .CloseTab(i)
                 bare_sized(mut v, "x", .Close, "Close", 12.0, .End, move shut)
+                if s.menu == .Tab(i) { tab_menu(s, mut v, i) }
             }
+            // A middle click closes it, as in a browser.
+            v.on_input({ move e => match e.kind {
+                .Down { button: .Middle, .. } => .Send(.CloseTab(i))
+                _ => .Pass
+            } })
         }
         bare(mut v, "new", .Plus, "New request", .NewRequest)
+    }
+}
+
+/// The menu of tab `i`, as wide as the tab and right under it. It takes no
+/// room in the tab.
+priv fn tab_menu(s: App, mut v: ui.View<Msg>, i: u64) {
+    let none = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .End }
+    v.col("menu", none) { mut v =>
+        v.spacer("under", .Fixed(1.0), .Fixed(HIT * 0.5 + 4.0))
+        let w = OPEN_W - 6.0
+        menu_items(s, mut v, .Fixed(w), Choices {
+            w, deeds: s.tab_deeds(i)
+        })
     }
 }
 

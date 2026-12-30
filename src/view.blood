@@ -14,6 +14,12 @@ fn name_id() -> ui.Id {
     ui.key("root").child("under").child("main").child("title").child("name")
 }
 
+/// The filter above a reply.
+fn filter_id() -> ui.Id {
+    ui.key("root").child("under").child("main").child("answers")
+        .child("filter")
+}
+
 fn method_id() -> ui.Id {
     ui.key("root").child("under").child("main").child("address")
         .child("typed")
