@@ -661,3 +661,72 @@ priv fn var_names(s: App) -> Vec<str> {
     for kv in s.rows(.Vars) { out.push(kv.key.clone()) }
     out
 }
+
+test "what is deleted can come back" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let users = db.add_folder(1, .Some(shop), "Users")?
+        let one = venule.Request { url: "a.test/1" }
+        let first = db.add_request(users, "First", one)?
+        let two = venule.Request { url: "a.test/2" }
+        let _ = db.add_request(users, "Second", two)?
+        let x: Vec<venule.Kv> = [venule.Kv.of("x", "1")]
+        let env = db.add_environment(1, "Shop live", x)?
+        db.place_environment(env, .Some(shop), "")?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+
+        // A request comes back in its place.
+        r.tell(.Open(first), mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.requests.len() == 1 && r.s.said == "Deleted First."
+        assert r.s.undo is .Some(_)
+        r.tell(.Undo, mut db)
+        assert r.s.requests.len() == 2 && r.s.name == "First"
+        assert r.s.request.url == "a.test/1"
+        let names: Vec<str> = []
+        for n in r.s.nodes {
+            if !n.folder { names.push(r.s.requests[n.at].name.clone()) }
+        }
+        assert names == ["First", "Second"]
+
+        // A collection comes back with what was in it and its environment.
+        r.tell(.Page(.Folder(shop)), mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.folders.is_empty() && r.s.environments.is_empty()
+        r.tell(.Undo, mut db)
+        assert r.s.folders.len() == 2 && r.s.requests.len() == 2
+        assert r.s.environments.len() == 1
+        let top: i64 = 0
+        for f in r.s.folders { if f.parent is .None { top = f.id } }
+        assert r.s.environments[0].folder == .Some(top)
+
+        // An environment, and a variable row.
+        let id = r.s.environments[0].id
+        r.tell(.Page(.Environment(id)), mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Remove }, mut db)
+        assert r.s.rows(.Vars).is_empty() && r.s.said == "Removed x."
+        r.tell(.Undo, mut db)
+        assert r.s.rows(.Vars).len() == 1
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.environments.is_empty()
+        r.tell(.Undo, mut db)
+        assert r.s.environments.len() == 1 && r.s.undo is .None
+
+        // Going elsewhere lets it go.
+        r.tell(.Page(.Folder(top)), mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Page(.Settings), mut db)
+        assert r.s.undo is .None
+    }
+}

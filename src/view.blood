@@ -91,6 +91,7 @@ priv fn note_line(s: App, mut v: ui.View<Msg>) {
         let text = if bad { s.trouble.clone() } else { s.said.clone() }
         v.text_box("text", text, .Fill, .Fixed(17.0), st)
         v.describe_live_polite()
+        if !bad && s.undo is .Some(_) { small(mut v, "undo", "Undo", .Undo) }
         bare(mut v, "hush", .Close, "Close this message", .Hush)
     }
 }
