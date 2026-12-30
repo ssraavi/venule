@@ -1,3 +1,4 @@
 build/
 .toolchain/
 .blood/
+.DS_Store

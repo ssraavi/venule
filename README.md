@@ -97,7 +97,7 @@ At run time, Linux needs `curl`, plus `zenity` for file dialogs and
 To use the real window like a person would, on a virtual screen:
 
 ```sh
-pip install grpcio-tools grpcio-reflection websockets
+pip install -r tests/requirements.txt
 python3 tests/server.py &
 python3 tests/ws_server.py &
 python3 tests/grpc_server.py &

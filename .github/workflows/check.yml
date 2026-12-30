@@ -1,43 +1,104 @@
 name: Check
 on:
   push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
 permissions:
   contents: read
+# A newer push makes the check of the one before it pointless.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
 env:
-  BLOOD: https://github.com/anomalyco/blood/releases/download/v0.0.26
+  BLOOD_VERSION: 0.0.26
   BLOOD_CPU: x86-64
-  WGPU: https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1
+  BLOOD_CC: /usr/bin/clang-19
+  WGPU_VERSION: v29.0.1.1
 
 jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      # The compiler and the graphics library. Both keep to their versions.
+      - uses: actions/cache@v6
+        id: tools
+        with:
+          path: ~/tools
+          key: >-
+            tools-${{ runner.os }}-blood-${{ env.BLOOD_VERSION
+            }}-wgpu-${{ env.WGPU_VERSION }}
+      - name: Download the compiler
+        if: steps.tools.outputs.cache-hit != 'true'
+        env:
+          BLOOD: https://github.com/anomalyco/blood/releases/download
+          WGPU: https://github.com/gfx-rs/wgpu-native/releases/download
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o blood.tar.gz \
+            "$BLOOD/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o wgpu.zip \
+            "$WGPU/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
+          sha256sum -c <<'SUMS'
+          48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz
+          95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  wgpu.zip
+          SUMS
+          mkdir -p ~/tools/blood ~/tools/wgpu
+          tar xzf blood.tar.gz -C ~/tools/blood
+          unzip -q wgpu.zip -d ~/tools/wgpu
+
+      # Packages and wheels, so that only their installation takes time.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/debs
+            ~/.cache/pip
+          key: >-
+            packages-${{ runner.os }}-${{
+            hashFiles('.github/workflows/check.yml', 'tests/requirements.txt')
+            }}
       - name: Install what the build needs
         run: |
+          mkdir -p ~/debs/partial
+          # Nobody reads manuals here, and indexing them is slow.
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get update -q
-          sudo apt-get install -yq clang-19 lld-19 patchelf \
+          sudo apt-get install -yq --no-install-recommends \
+            -o Dir::Cache::Archives="$HOME/debs" \
+            -o APT::Keep-Downloaded-Packages=true \
+            clang-19 lld-19 patchelf \
             libwayland-dev wayland-protocols libxcb1-dev 'libxcb-*-dev' \
             libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev \
             libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
             mesa-vulkan-drivers xvfb xauth openbox xdotool xclip zenity \
             imagemagick sqlite3 libsecret-tools gnome-keyring dbus-x11 \
             fonts-dejavu-core fonts-noto-cjk
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "$BLOOD/blood-0.0.26-linux-x86_64.tar.gz"
-          curl -fsSLO "$WGPU/wgpu-linux-x86_64-release.zip"
-          sha256sum -c <<'SUMS'
-          48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood-0.0.26-linux-x86_64.tar.gz
-          95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  wgpu-linux-x86_64-release.zip
-          SUMS
-          mkdir blood
-          tar xzf blood-0.0.26-linux-x86_64.tar.gz -C blood
-          sudo unzip -q wgpu-linux-x86_64-release.zip -d /usr/local
+          sudo chown -R "$USER" ~/debs
+          rm -rf ~/debs/lock ~/debs/partial
+          pip install -q --break-system-packages -r tests/requirements.txt
+          sudo cp -r ~/tools/wgpu/. /usr/local/
           sudo ldconfig
-          echo "$PWD/blood" >> "$GITHUB_PATH"
-          echo "BLOOD_CC=/usr/bin/clang-19" >> "$GITHUB_ENV"
+          echo "$HOME/tools/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_CACHE_DIR=$HOME/compiled/cache" >> "$GITHUB_ENV"
+          echo "BLOOD_DB=$HOME/compiled/store" >> "$GITHUB_ENV"
+
+      # What was compiled before. Blood knows by itself which parts of it
+      # still hold, so one from other code is a good start too.
+      - uses: actions/cache/restore@v6
+        id: compiled
+        with:
+          path: ~/compiled
+          key: >-
+            compiled-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{
+            hashFiles('package.*', 'src/**', 'native/**', 'third_party/**') }}
+          restore-keys: |
+            compiled-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
+
       - run: blood pkg fetch
       - run: blood test
       - name: Build
@@ -48,18 +109,37 @@ jobs:
           cp /usr/local/lib/libwgpu_native.so build/venule-linux/
           strip build/venule-linux/libwgpu_native.so
           patchelf --set-rpath '$ORIGIN' build/venule-linux/venule
+
+      # Only from main, as all branches can start from what main compiled.
+      - name: Keep what is compiled small
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.compiled.outputs.cache-hit != 'true'
+        run: |
+          blood cache prune --max-gb 1
+          size=$(du -sm "$BLOOD_DB" | cut -f1)
+          # It grows a little with every change. Start over now and then.
+          if [ "$size" -gt 1200 ]; then rm -rf "$BLOOD_DB"; fi
+          du -sh ~/compiled
+      - uses: actions/cache/save@v6
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.compiled.outputs.cache-hit != 'true'
+        with:
+          path: ~/compiled
+          key: ${{ steps.compiled.outputs.cache-primary-key }}
+
       - name: Use it
         run: |
-          pip install --break-system-packages websockets grpcio-tools \
-            grpcio-reflection
           python3 tests/server.py &
           python3 tests/ws_server.py &
           python3 tests/grpc_server.py &
           sleep 3
           xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
             tests/drive-linux.sh build/venule-linux/venule build/pictures
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: linux
           path: build
+          retention-days: 14
