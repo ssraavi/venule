@@ -5,7 +5,7 @@ namespace venule.app
 pub fn Page.home(p: Page) -> Option<Panel> {
     match p {
         .Request => .None
-        .Folder(_) | .Runner(_) => .Some(.Collections)
+        .Folder(_) | .Runner(_) | .Move => .Some(.Collections)
         .Environment(_) | .Globals | .Variables => .Some(.Environments)
         .Compare => .Some(.History)
         .Mocks | .Mock(_) => .Some(.Mocks)
@@ -99,6 +99,9 @@ pub fn App.row_deeds(s: App) -> Vec<Doing> {
         .Request => {
             if s.open is .None { return out }
             out.push(Doing { label: "Send", mark: .Play, msg: .Send })
+            out.push(Doing {
+                label: "Copy as cURL", mark: .Copy, msg: .CopyCurl
+            })
         }
         _ => return out
     }
@@ -211,6 +214,10 @@ pub fn App.page_deeds(s: App) -> Vec<Doing> {
         .Environment(_) => out.push(copy)
         .Workspace | .Mock(_) | .Plugin(_) => {}
         _ => return out
+    }
+    let movable = s.page is .Folder(_) || s.page is .Request
+    if movable && (s.open is .Some(_) || s.page is .Folder(_)) {
+        out.push(Doing { label: "Move to...", mark: .Export, msg: .MoveOpen })
     }
     let label = if s.sure { "Click again to delete" } else { "Delete" }
     out.push(Doing { label, mark: .Trash, msg: .Delete })

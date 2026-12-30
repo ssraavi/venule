@@ -26,6 +26,32 @@ pub fn Store.place_request(
     s.finish(done)?
 }
 
+/// Moves a folder, with `inside` (it and every folder below it), into
+/// another workspace: into `parent` there, or to its top. The environments
+/// that are only for it go along.
+pub fn Store.move_folder_out(
+    mut s: Store, id: i64, workspace: i64, parent: Option<i64>,
+    inside: Vec<i64>,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.begin()?
+    let done: Result<(), bsqlite.Error> = try {
+        for f in inside {
+            let sql = "UPDATE folders SET workspace_id = ? WHERE id = ?"
+            s.run(sql, [num(workspace), num(f)])?
+            let envs = "UPDATE environments SET workspace_id = ? "
+            envs.push("WHERE folder_id = ?")
+            s.run(envs, [num(workspace), num(f)])?
+        }
+        let off = "UPDATE workspaces SET environment_id = NULL WHERE "
+        off.push("environment_id IN (SELECT id FROM environments WHERE ")
+        off.push("workspace_id = ?) AND id != ?")
+        s.run(off, [num(workspace), num(workspace)])?
+        let sql = "UPDATE folders SET parent_id = ?, place = 0 WHERE id = ?"
+        s.run(sql, [maybe(parent), num(id)])?
+    }
+    s.finish(done)?
+}
+
 /// Puts a folder in another one, or at the top, in the order of `ids`.
 pub fn Store.place_folder(
     mut s: Store, id: i64, parent: Option<i64>, ids: Vec<i64>,

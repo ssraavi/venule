@@ -195,3 +195,48 @@ fn restman_page(s: App, mut v: ui.View<Msg>) {
         if !s.report.is_empty() { say(mut v, "report", s.report, INK) }
     }
 }
+
+/// Where to move a request, a folder or a collection: a workspace, then a
+/// folder there, or its top.
+fn move_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "Move ${s.moving_name()}")
+    v.scroll("page", sheet(mut v)) { mut v =>
+        v.row("space", setting_line()) { mut v =>
+            setting_name(mut v, "Workspace")
+            let names: Vec<str> = []
+            let at: Option<u64> = .None
+            for i in 0..s.workspaces.len() {
+                names.push(s.workspaces[i].name.clone())
+                if s.workspaces[i].id == s.move_space { at = .Some(i) }
+            }
+            choice(mut v, "pick", 260.0, names, at, s, .MoveSpace)
+        }
+        if s.moving.folder && s.move_space != s.workspace {
+            let note = "The environments that are only for it go with it."
+            say(mut v, "note", note, QUIET)
+        }
+        if s.moving.folder {
+            v.row("top", setting_line()) { mut v =>
+                move_place(mut v, "The top of the workspace")
+                small(mut v, "here", "Move here", .MoveHere(.None))
+            }
+        }
+        let places = s.move_places()
+        if places.is_empty() && !s.moving.folder {
+            say(mut v, "none", "This workspace has no collection yet.", QUIET)
+        }
+        for i in 0..places.len() {
+            let (id, path) = places[i].clone()
+            v.row_ix(i, setting_line()) { mut v =>
+                move_place(mut v, path)
+                small(mut v, "here", "Move here", .MoveHere(.Some(id)))
+            }
+        }
+    }
+}
+
+/// A place on the move page, cut short when it is long.
+priv fn move_place(mut v: ui.View<Msg>, path: str) {
+    let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+    v.text_box("where", path, .Fixed(388.0), .Hug, st)
+}
