@@ -191,6 +191,13 @@ To make `build/Venule.app` on a Mac, with its icon:
 packaging/macos/bundle.sh
 ```
 
+To make it and put it in `build/Venule-VERSION.dmg`, with a link to
+Applications to drag it to:
+
+```sh
+packaging/macos/dmg.sh
+```
+
 To use the real window like a person would, on a virtual screen:
 
 ```sh
