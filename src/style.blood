@@ -1,19 +1,22 @@
 /// Colours, fonts and the small pieces the views are made of.
 namespace venule.app
 
-const SIDE_W: f32 = 288.0
+const RAIL_W: f32 = 88.0
+const SIDE_W: f32 = 230.0
 const BAR_H: f32 = 48.0
 const TABS_H: f32 = 38.0
 
 const INK: u32 = 0xe6e8ee
 const SOFT: u32 = 0xb4b9c6
-const QUIET: u32 = 0x868c9c
-const FAINT: u32 = 0x545a69
+// These two stay at 4.5 to 1 or more on what they are written on.
+const QUIET: u32 = 0x8f95a5
+const FAINT: u32 = 0x838999
 const BACK: u32 = 0x0f1117
 const PANEL: u32 = 0x161922
 const RAISED: u32 = 0x232734
 const EDGE: u32 = 0x282d3a
 const ACCENT: u32 = 0xef4444
+const ACTION: u32 = 0xcc3333
 const GOOD: u32 = 0x62c98d
 const WARN: u32 = 0xe9b44c
 const BAD: u32 = 0xf0717b
@@ -70,28 +73,44 @@ fn rule(mut v: ui.View<Msg>, key: str) {
     v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
 }
 
+fn side_rule(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
+}
+
 fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style {
         color: .Some(rgb(if on { INK } else { QUIET }))
         bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(RAISED)), radius: 6.0
-        pad: ui.Insets.xy(9.0, 5.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
     })
-    v.button_styled(key, label, st, move msg)
+    v.button_box(key, label, .Hug, .Fixed(28.0), st, move msg)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+        else { ui.SELECTABLE }, "")
 }
 
-fn small(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
-    let look = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
-    ui.kit.button(mut v, key, label, look, .Dark, move msg)
+/// Tabs beside each other. The arrows go from one to the next.
+fn tabs(mut v: ui.View<Msg>, move all: Vec<(str, str, bool, Msg)>) {
+    let ids: Vec<ui.Id> = []
+    for t in all { ids.push(v.scope_id().child(t.0)) }
+    let n = ids.len()
+    for i in 0..n {
+        let (key, label, on, msg) = all[i].clone()
+        tab(mut v, key, label, on, msg)
+        v.on_key(.Right, ui.Mods {}, .Focus(ids[(i + 1) % n]))
+        v.on_key(.Left, ui.Mods {}, .Focus(ids[(i + n - 1) % n]))
+    }
 }
 
-/// A menu in a box of its own width.
-fn choice(
-    mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: Option<u64>,
-    s: App, menu: Menu,
-) {
-    let open = s.menu == menu
-    drop_menu(mut v, key, w, .None, "None", labels, at, open, .Menu(menu))
+/// Makes every text `by` times its size. This comes last in a drawing.
+fn grow(mut v: ui.View<Msg>, by: f32) {
+    if by == 1.0 { return }
+    for i in 0..v.decl.font.len() {
+        // A size in points counts instead of the scale.
+        if v.decl.font[i].size_pt > 0.0 { v.decl.font[i].size_pt *= by }
+        else { v.decl.font[i].scale *= by }
+    }
 }
 
 fn meaning(status: i64) -> str {

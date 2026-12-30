@@ -1,0 +1,230 @@
+/// Where pages belong, and what can be done with the open one.
+namespace venule.app
+
+/// The part of the rail a page is under, or nothing for a request.
+pub fn Page.home(p: Page) -> Option<Panel> {
+    match p {
+        .Request => .None
+        .Folder(_) | .Runner(_) => .Some(.Collections)
+        .Environment(_) | .Globals | .Variables => .Some(.Environments)
+        .Compare => .Some(.History)
+        .Mocks | .Mock(_) => .Some(.Mocks)
+        .Tools | .Cookies | .Plugins | .Plugin(_) => .Some(.Tools)
+        _ => .Some(.Settings)
+    }
+}
+
+/// Shows the list a page is in beside it.
+fn App.follow(mut s: App, page: Page) {
+    let was = s.panel
+    let list = was is .Collections || was is .History || was is .Environments
+    s.panel = match page.home() {
+        .Some(home) => {
+            // Importing is about the collections too.
+            if page is .Import && was is .Collections { was } else { home }
+        }
+        .None => if list { was } else { .Collections }
+    }
+    if s.panel != was { s.side_top = 0.0 }
+}
+
+/// Goes to a part of the rail. A page of another part makes way.
+fn App.use_panel(mut s: App, p: Panel, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.palette = .None
+    let home = s.page.home()
+    if home != .Some(p) {
+        match p {
+            .Mocks => s.go(.Mocks, mut db)?
+            .Tools => s.go(.Tools, mut db)?
+            .Settings => s.go(.Settings, mut db)?
+            _ => if home is .Some(h) && h != .Collections {
+                s.go(.Request, mut db)?
+            }
+        }
+    }
+    if s.panel != p { s.side_top = 0.0 }
+    s.panel = p
+}
+
+pub fn App.workspace_deeds(_s: App) -> Vec<Doing> {
+    [
+        Doing { label: "New workspace", mark: .Plus, msg: .NewWorkspace }
+        Doing {
+            label: "Workspace settings", mark: .Settings
+            msg: .Page(.Workspace)
+        }
+    ]
+}
+
+pub fn App.environment_deeds(s: App) -> Vec<Doing> {
+    let out = [Doing {
+        label: "New environment", mark: .Plus, msg: .NewEnvironment
+    }]
+    if s.environment_on() is .Some(at) {
+        out.push(Doing {
+            label: "Edit this one", mark: .Environment
+            msg: .Page(.Environment(s.environments[at].id))
+        })
+    }
+    out.push(Doing { label: "Globals", mark: .Globe, msg: .Page(.Globals) })
+    out
+}
+
+pub fn App.add_deeds(_s: App) -> Vec<Doing> {
+    [
+        Doing { label: "New request", mark: .Plus, msg: .NewRequest }
+        Doing {
+            label: "New collection", mark: .FolderAdd, msg: .NewFolder(.None)
+        }
+        Doing { label: "Import", mark: .Import, msg: .Page(.Import) }
+    ]
+}
+
+/// Everything that can be done with the open page, besides its main button.
+/// Deleting comes last.
+pub fn App.page_deeds(s: App) -> Vec<Doing> {
+    let out: Vec<Doing> = []
+    let copy = Doing { label: "Duplicate", mark: .Copy, msg: .Duplicate }
+    match s.page {
+        .Request => {
+            out.push(copy)
+            if s.open is .None { return out }
+        }
+        .Folder(id) => {
+            out.push(Doing {
+                label: "New folder", mark: .FolderAdd, msg: .NewFolder(.Some(id))
+            })
+            out.push(copy)
+            out.push(Doing {
+                label: "Make a mock server", mark: .Server, msg: .MocksFrom(id)
+            })
+            let names = s.export_names()
+            for how in 0..names.len() {
+                out.push(Doing {
+                    label: "Export: ${names[how]}", mark: .Export
+                    msg: .ExportAs { id, how }
+                })
+            }
+        }
+        .Environment(_) => out.push(copy)
+        .Workspace | .Mock(_) | .Plugin(_) => {}
+        _ => return out
+    }
+    let label = if s.sure { "Click again to delete" } else { "Delete" }
+    out.push(Doing { label, mark: .Trash, msg: .Delete })
+    out
+}
+
+/// What the line `i` of a menu does.
+fn App.deed_at(s: App, menu: Menu, line: u64) -> Option<Msg> {
+    let i = line
+    let all = match menu {
+        .Add => s.add_deeds()
+        .Page => s.page_deeds()
+        .Workspace => {
+            if i < s.workspaces.len() { return .None }
+            i -= s.workspaces.len()
+            s.workspace_deeds()
+        }
+        .Environment => {
+            let n = s.environments_for(s.place()).len() + 1
+            if i < n { return .None }
+            i -= n
+            s.environment_deeds()
+        }
+        _ => return .None
+    }
+    if i < all.len() { .Some(all[i].msg.clone()) } else { .None }
+}
+
+/// Moves the line between a request and its reply.
+fn App.drag_split(
+    mut s: App, kind: ui.DragKind, dy: f32, upper: f32, whole: f32,
+    mut db: venule.Store,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match kind {
+        .Start => s.split_from = .Some(upper)
+        .Move => if s.split_from is .Some(from_) && whole > 0.0 {
+            s.split = held((from_ + dy) / whole)
+        }
+        .End => { s.split_from = .None; s.keep_look(mut db)? }
+        .Cancel => s.split_from = .None
+    }
+}
+
+/// Both parts stay big enough to use.
+fn held(split: f32) -> f32 { std.num.clamp(split, 0.15, 0.85) }
+
+/// Notes how the window looks, for the next start.
+fn App.keep_look(s: App, mut db: venule.Store)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let part = std.f32.round(s.split * 100.0).to_u64()
+    let size = venule.index_in(TEXT_LABELS, s.size_label())
+    db.set_setting("look", "$part $size")?
+}
+
+pub fn App.size_label(s: App) -> str {
+    for i in 0..TEXT_SIZES.len() {
+        if TEXT_SIZES[i] == s.text_size { return TEXT_LABELS[i].clone() }
+    }
+    TEXT_LABELS[1].clone()
+}
+
+fn App.read_look(mut s: App, saved: str) {
+    let parts = saved.split(" ")
+    if parts.len() != 2 { return }
+    let part: Option<u64> = try std.num.parse_u64(parts[0])
+    if part is .Some(p) && p <= 100 { s.split = held(p.to_f32() / 100.0) }
+    let size: Option<u64> = try std.num.parse_u64(parts[1])
+    if size is .Some(i) && i < TEXT_SIZES.len() { s.text_size = TEXT_SIZES[i] }
+}
+
+/// What is under Tools, before the plugins.
+pub const TOOL_PAGES: [(Icon, str, Page); 3] = [
+    (.Text, "Text tools", .Tools), (.Cookie, "Cookies", .Cookies)
+    (.Plugin, "Plugins", .Plugins),
+]
+
+/// What is under Settings. A line without a page is a heading.
+pub const SETTING_PAGES: [(Icon, str, Option<Page>); 12] = [
+    (.Settings, "App", .None)
+    (.Settings, "General", .Some(.Settings))
+    (.Text, "Shortcuts", .Some(.Shortcuts))
+    (.Workspace, "This workspace", .None)
+    (.Workspace, "Name", .Some(.Workspace))
+    (.Globe, "Network and cookies", .Some(.Network))
+    (.File, "Headers", .Some(.Headers))
+    (.Link, "Sync", .Some(.Sync))
+    (.Save, "Data", .None)
+    (.Import, "Import", .Some(.Import))
+    (.Save, "Backup", .Some(.Backup))
+    (.Import, "Move from Restman", .Some(.Restman)),
+]
+
+/// How many rows the list beside the page has.
+fn App.side_count(s: App) -> u64 {
+    match s.panel {
+        .Collections => s.nodes.len()
+        .History => s.sifted.len()
+        // First the globals and the variables of the workspace.
+        .Environments => s.environments.len() + 2
+        .Mocks => s.mocks.len()
+        .Tools => TOOL_PAGES.len() + s.plugins.len()
+        .Settings => SETTING_PAGES.len()
+    }
+}
+
+/// The next row up or down that can be opened.
+fn App.side_next(s: App, i: u64, by: i64) -> Option<u64> {
+    let at = i.to_i64() + by
+    while at >= 0 && at < s.side_count().to_i64() {
+        let row = at.to_u64()
+        let title = s.panel is .Settings && SETTING_PAGES[row].2 is .None
+        if !title { return .Some(row) }
+        at += by
+    }
+    .None
+}

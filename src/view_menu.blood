@@ -1,0 +1,245 @@
+/// Buttons with icons, and the menus that open under them.
+namespace venule.app
+
+/// The least a button measures, so it is easy to hit.
+const HIT: f32 = 28.0
+
+/// The look of a button that has no box until it is pointed at.
+priv fn plain_style(
+    mut v: ui.View<Msg>, id: ui.Id, left: f32, ink: u32,
+) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(rgb(ink))
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISED))
+        pressed_bg: .Some(rgb(EDGE)), radius: 6.0, focus_for: id
+        pad: ui.Insets { left, top: 6.0, right: 9.0, bottom: 6.0 }
+    })
+}
+
+/// A button with an icon before its label.
+fn marked(mut v: ui.View<Msg>, key: str, i: Icon, label: str, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(HIT) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = plain_style(mut v, id, 28.0, INK)
+        v.button_box("action", label, .Hug, .Fill, st, move msg)
+        icon_over(mut v, i, 14.0, 8.0, SOFT)
+    }
+}
+
+/// A button that is only a label.
+fn small(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = plain_style(mut v, id, 9.0, INK)
+    v.button_box(key, label, .Hug, .Fixed(HIT), st, move msg)
+}
+
+/// The one thing a page is for.
+fn main_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(rgb(0xffffff)), bg: .Some(rgb(ACTION))
+        hover_bg: .Some(rgb(0xb92b2b)), pressed_bg: .Some(rgb(0xa32626))
+        radius: 6.0, pad: ui.Insets.xy(12.0, 6.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed(HIT), st, move msg)
+}
+
+/// A button that is only an icon. Screen readers get the label, and so does
+/// whoever points at it.
+fn bare(mut v: ui.View<Msg>, key: str, i: Icon, label: str, move msg: Msg) {
+    bare_sized(mut v, key, i, label, 15.0, .End, move msg)
+}
+
+fn bare_sized(
+    mut v: ui.View<Msg>, key: str, i: Icon, label: str, size: f32
+    side: ui.Align, move msg: Msg,
+) {
+    let whole = ui.Box { w: .Fixed(HIT), h: .Fixed(HIT) }
+    v.stack(key, whole) { mut v =>
+        icon_button(mut v, i, label, size, move msg)
+        let id = v.scope_id().child("action")
+        if v.is_hovered(id) { tip(mut v, label, side) }
+    }
+}
+
+priv fn icon_button(
+    mut v: ui.View<Msg>, i: Icon, label: str, size: f32, move msg: Msg,
+) {
+    let id = v.scope_id().child("action")
+    let st = plain_style(mut v, id, 0.0, INK)
+    v.button_box("action", "", .Fill, .Fill, st, move msg)
+    v.describe_label(label)
+    icon_over(mut v, i, size, (HIT - size) * 0.5, SOFT)
+}
+
+/// The label of an icon, under it and in line with one side of it.
+priv fn tip(mut v: ui.View<Msg>, label: str, side: ui.Align) {
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: false, bg: .Some(rgb(INK)), radius: 5.0
+        pad: ui.Insets.xy(8.0, 4.0), shadow_blur: 10.0, shadow_dy: 3.0
+        shadow_alpha: 0.3
+    })
+    v.col("tip", ui.Box { h: .Hug, align: side }) { mut v =>
+        v.decorative()
+        v.spacer("under", .Fixed(1.0), .Fixed(HIT + 4.0))
+        // Wide enough for the largest text, or it would wrap.
+        let font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        let w = v.measure_text(label, font) * 1.2 + 18.0
+        let whole = ui.Box {
+            w: .Fixed(w), h: .Hug, justify: .Center, style: st
+        }
+        v.row("box", whole) { mut v =>
+            let ink = word(mut v, 11.5, ui.FACE_MEDIUM, BACK)
+            v.text("text", label, ink)
+        }
+    }
+}
+
+/// What is in a menu.
+struct Choices {
+    w: f32
+    /// What it is for, for screen readers.
+    name: str = ""
+    mark: Option<Icon> = .None
+    /// The label while nothing is chosen.
+    empty: str = "None"
+    labels: Vec<str> = []
+    at: Option<u64> = .None
+    /// Lines below the others that do something and can't be chosen.
+    deeds: Vec<Doing> = []
+}
+
+/// Something a menu can do.
+pub struct Doing { label: str, mark: Icon, msg: Msg }
+
+/// A menu in a box of its own width.
+fn choice(
+    mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: Option<u64>,
+    s: App, menu: Menu,
+) {
+    let all: Vec<str> = []
+    for l in labels { all.push(l.clone()) }
+    drop_menu(s, mut v, key, menu, Choices { w, labels: all, at })
+}
+
+/// A menu that opens under a box with what is chosen.
+fn drop_menu(
+    s: App, mut v: ui.View<Msg>, key: str, menu: Menu, c: Choices,
+) {
+    let open = s.menu == menu
+    // A fixed height keeps the button still when its menu opens.
+    let whole = ui.Box { w: .Fixed(c.w), h: .Fixed(34.0), gap: 4.0 }
+    v.col(key, whole) { mut v =>
+        v.stack("trigger", ui.Box { h: .Fixed(34.0) }) { mut v =>
+            let id = v.scope_id().child("action")
+            let label = if c.at is .Some(i) && i < c.labels.len() {
+                c.labels[i].clone()
+            } else { c.empty.clone() }
+            let left: f32 = if c.mark is .Some(_) { 32.0 } else { 11.0 }
+            let st = v.style(ui.Style {
+                pad: ui.Insets { left, top: 8.0, right: 28.0, bottom: 8.0 }
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR), radius: 6.0
+                bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED))
+                border: .Some(rgb(EDGE)), border_w: 1.0
+                color: .Some(rgb(INK)), focus_for: id
+            })
+            v.button_box("action", label, .Fill, .Fill, st, .Menu(menu))
+            v.describe(if open { ui.EXPANDED } else { 0 }, "")
+            if !c.name.is_empty() { v.describe_label("${c.name}: $label") }
+            if c.mark is .Some(i) { icon_over(mut v, i, 14.0, 10.0, QUIET) }
+            let end = v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 }
+            })
+            let whole = ui.Box { h: .Fill, align: .Center, style: end }
+            v.row("end", whole) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fill, .Fill)
+                icon(mut v, "way", if open { .Up } else { .Down }, 13.0, QUIET)
+            }
+        }
+        if open { menu_items(s, mut v, .Fill, c) }
+    }
+}
+
+/// A menu behind an icon, in line with its right side.
+fn icon_menu(
+    s: App, mut v: ui.View<Msg>, key: str, i: Icon, name: str, menu: Menu,
+    move deeds: Vec<Doing>,
+) {
+    let open = s.menu == menu
+    let whole = ui.Box {
+        w: .Fixed(HIT), h: .Fixed(HIT), gap: 4.0, align: .End
+    }
+    v.col(key, whole) { mut v =>
+        let one = ui.Box { w: .Fixed(HIT), h: .Fixed(HIT) }
+        v.stack("trigger", one) { mut v =>
+            icon_button(mut v, i, name, 16.0, .Menu(menu))
+            let id = v.scope_id().child("action")
+            if !open && v.is_hovered(id) { tip(mut v, name, .End) }
+        }
+        if open {
+            menu_items(s, mut v, .Fixed(210.0), Choices {
+                w: 210.0, deeds: move deeds
+            })
+        }
+    }
+}
+
+/// The lines of the open menu. The arrows go through them, and Enter picks.
+priv fn menu_items(s: App, mut v: ui.View<Msg>, w: ui.Sizing, c: Choices) {
+    let n = c.labels.len()
+    let count = n + c.deeds.len()
+    if count == 0 { return }
+    let look = v.style(ui.Style {
+        pad: ui.Insets.all(4.0), radius: 7.0, border_w: 1.0
+        bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), shadow_blur: 14.0
+        shadow_dy: 5.0, shadow_alpha: 0.35, overlay: true
+        blocks_input: false
+    })
+    let icons = !c.deeds.is_empty()
+    v.col("menu", ui.Box { w, h: .Hug, gap: 2.0, style: look }) { mut v =>
+        for i in 0..count {
+            if i == n && n > 0 { rule(mut v, "split") }
+            // What takes something away stands apart.
+            let last = i + 1 == count && i > n
+            if last && c.deeds[i - n].mark == .Trash { rule(mut v, "apart") }
+            let on = c.at == .Some(i)
+            let (label, mark): (str, Option<Icon>) = if i >= n {
+                (c.deeds[i - n].label.clone(), .Some(c.deeds[i - n].mark))
+            } else { (c.labels[i].clone(), if on { .Some(.Fit) }
+                else { .None }) }
+            v.stack_ix(i, ui.Box { h: .Fixed(HIT) }) { mut v =>
+                let id = v.scope_id().child("item")
+                let here = s.menu_at == .Some(i)
+                let st = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                    radius: 5.0, pad: ui.Insets {
+                        left: if icons { 30.0 } else { 8.0 }
+                        top: 5.0, right: 8.0, bottom: 5.0
+                    }
+                    bg: .Some(if on || here { rgb(RAISED) }
+                        else { ui.Color.clear() })
+                    border: .Some(if here { rgb(ACCENT) }
+                        else { ui.Color.clear() })
+                    border_w: 1.0, hover_bg: .Some(rgb(RAISED)), focus_for: id
+                    color: .Some(rgb(if on || i >= n { INK } else { SOFT }))
+                })
+                v.button_box("item", label, .Fill, .Fill, st, .Pick(i))
+                if i < n {
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+                        else { ui.SELECTABLE }, "")
+                }
+                if icons && mark is .Some(m) {
+                    icon_over(mut v, m, 14.0, 8.0, QUIET)
+                }
+            }
+        }
+    }
+    let none = ui.Mods {}
+    let at = if s.menu_at is .Some(_) { s.menu_at } else { c.at }
+    v.key(.Down, none, .MenuTo(if at is .Some(i) { (i + 1) % count }
+        else { 0 }))
+    v.key(.Up, none, .MenuTo(if at is .Some(i) { (i + count - 1) % count }
+        else { count - 1 }))
+    if s.menu_at is .Some(i) { v.key(.Enter, none, .Pick(i)) }
+}

@@ -9,14 +9,14 @@ pub enum Which {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Collections, History, Environments }
+pub enum Panel { Collections, Environments, History, Mocks, Tools, Settings }
 
 /// What fills the main part of the window.
 @derive(Copy, Eq)
 pub enum Page {
     Request, Folder(i64), Environment(i64), Workspace, Import, Runner(i64)
     Cookies, Mocks, Mock(i64), Plugins, Plugin(i64), Tools, Backup, Compare
-    Globals, Settings
+    Globals, Variables, Settings, Shortcuts, Network, Headers, Sync, Restman
 }
 
 @derive(Copy, Eq)
@@ -25,24 +25,21 @@ pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
 @derive(Copy, Eq)
 pub enum Answer { Reply, Head, Checks, Snippet, Timing, Docs }
 
+/// How big text can be.
+pub const TEXT_SIZES: [f32; 3] = [0.92, 1.0, 1.15]
+pub const TEXT_LABELS: [str; 3] = ["Small", "Normal", "Large"]
+
+/// The part of the page the request takes, until it is dragged.
+pub const SPLIT: f32 = 0.42
+
 /// The menu that is open.
 @derive(Copy, Eq)
 pub enum Menu {
-    None, Workspace, Environment, Method, Body, Auth, Lang, Grant, More, Rpc
-    Export, Tool, PluginKind, UsedFor, Keep
+    None, Workspace, Environment, Method, Body, Auth, Lang, Grant, Rpc
+    Tool, PluginKind, UsedFor, Keep, TextSize
+    /// What to add to the collections, and what to do with the open page.
+    Add, Page
 }
-
-pub const MORE: [str; 8] = [
-    "Import", "Cookies", "Mock servers", "Plugins", "Text tools"
-    "Backup and moving", "Global variables", "App settings",
-]
-pub const MORE_PAGES: [Page; 8] = [
-    .Import, .Cookies, .Mocks, .Plugins, .Tools, .Backup, .Globals
-    .Settings,
-]
-pub const MORE_ICONS: [Icon; 8] = [
-    .Import, .Cookie, .Server, .Plugin, .Text, .Save, .Globe, .Settings,
-]
 
 /// The methods to choose from. The last two aren't HTTP requests.
 pub const CHOICES: [str; 9] = [
@@ -91,6 +88,15 @@ pub enum Msg {
     Menu(Menu)
     /// Something was picked from the menu that is open.
     Pick(u64)
+    /// The arrows went to this line of the menu or the palette.
+    MenuTo(u64)
+    Focus(ui.Id)
+    /// The arrows went to a row of the list, which is this far down then.
+    SideTo { id: ui.Id, top: f32 }
+    /// The line between the request and its reply was dragged. `upper` of
+    /// the `whole` height was above it.
+    Split { kind: ui.DragKind, dy: f32, upper: f32, whole: f32 }
+    SplitTo(f32)
     Search(str)
     SideWheel(f32)
     Fold(i64)
@@ -175,7 +181,7 @@ pub enum Msg {
     GqlBack
     AskNews
     OpenNews
-    Export(i64)
+    ExportAs { id: i64, how: u64 }
 }
 
 /// What a file dialog is for.
@@ -235,6 +241,13 @@ pub struct App {
     panel: Panel = .Collections
     page: Page = .Request
     menu: Menu = .None
+    /// The line of the menu or the palette the arrows went to.
+    menu_at: Option<u64> = .None
+    /// How big text is, and how much of the page the request takes.
+    text_size: f32 = 1.0
+    split: f32 = SPLIT
+    /// How tall the request was when its edge was pressed.
+    split_from: Option<f32> = .None
     search: str = ""
     nodes: Vec<Node> = []
     folded: Set<i64> = Set.new()
@@ -331,7 +344,6 @@ pub struct App {
     first_pick: Option<i64> = .None
     compared: venule.Code = venule.Code { editable: false }
     export_how: u64 = 0
-    exporting: Option<i64> = .None
     sync: str = ""
     sync_live: bool = false
     backup_password: str = ""
@@ -621,9 +633,13 @@ pub fn App.palette_rows(s: App) -> Vec<(str, Msg)> {
         ("New environment", .NewEnvironment), ("New workspace", .NewWorkspace)
         ("Send", .Send), ("Save", .Save), ("Import", .Page(.Import))
         ("Workspace settings", .Page(.Workspace))
+        ("Workspace variables", .Page(.Variables))
+        ("Proxy, certificates and cookies", .Page(.Network))
+        ("Headers for every request", .Page(.Headers))
+        ("Sync with a folder", .Page(.Sync)), ("Shortcuts", .Page(.Shortcuts))
         ("Cookies", .Page(.Cookies)), ("Mock servers", .Page(.Mocks))
         ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
-        ("Backup and moving", .Page(.Backup))
+        ("Backup", .Page(.Backup)), ("Move from Restman", .Page(.Restman))
         ("Global variables", .Page(.Globals))
         ("App settings", .Page(.Settings)), ("Duplicate", .Duplicate)
     ]

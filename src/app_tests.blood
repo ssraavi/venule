@@ -266,10 +266,14 @@ test "the other pages work" {
         let r = Rig.of(App.start(mut db, dir.path())?)
         r.s.import_text(venule.SAMPLE, mut db)?
         let top = r.s.folders[0].id
-        for i in 0..MORE.len() {
-            r.tell(.Menu(.More), mut db)
-            r.tell(.Pick(i), mut db)
-            assert r.s.page == MORE_PAGES[i] && r.s.menu is .None
+        for (_, _, page) in SETTING_PAGES {
+            let .Some(p) = page else { continue }
+            r.tell(.Page(p), mut db)
+            assert r.s.page == p && r.s.panel is .Settings
+        }
+        for (_, _, p) in TOOL_PAGES {
+            r.tell(.Page(p), mut db)
+            assert r.s.page == p && r.s.panel is .Tools
         }
 
         r.tell(.Page(.Runner(top)), mut db)
@@ -328,8 +332,7 @@ test "the other pages work" {
         assert db.transport(r.s.workspace)?.proxy == "http://p.test"
         for i in 0..venule.EXPORTS.len() {
             r.tell(.Page(.Folder(top)), mut db)
-            r.tell(.Export(top), mut db)
-            r.tell(.Pick(i), mut db)
+            r.tell(.ExportAs { id: top, how: i }, mut db)
             assert r.s.wanted is .Some(_)
             r.s.picked(.Export(top), std.path.join(dir.path(), "x"), mut db)
             assert r.s.trouble == ""

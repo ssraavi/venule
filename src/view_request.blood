@@ -4,10 +4,12 @@ namespace venule.app
 priv const HEAD_H: f32 = 92.0
 priv const OPEN_H: f32 = 34.0
 priv const OPEN_W: f32 = 168.0
+/// The line between the request and its reply, with room to hold it by.
+priv const GRIP_H: f32 = 7.0
 
 fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let rest = h - OPEN_H - HEAD_H - TABS_H * 2.0 - 3.0
-    let upper = std.f32.round(rest * 0.42)
+    let rest = h - OPEN_H - HEAD_H - TABS_H * 2.0 - 2.0 - GRIP_H
+    let upper = std.f32.round(rest * s.split)
     open_tabs(s, mut v, w)
     rule(mut v, "edge0")
     title_line(s, mut v)
@@ -17,14 +19,16 @@ fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         let r = s.request.clone()
         let params = counted("Params", live(r.query))
         let headers = counted("Headers", live(r.headers))
-        tab(mut v, "p", params, s.ask is .Params, .Ask(.Params))
-        tab(mut v, "h", headers, s.ask is .Headers, .Ask(.Headers))
-        tab(mut v, "b", "Body", s.ask is .Body, .Ask(.Body))
-        tab(mut v, "a", "Auth", s.ask is .Auth, .Ask(.Auth))
         let scripts = s.pre.text.trim().len() + s.post.text.trim().len()
         let label = if scripts == 0 { "Scripts" } else { "Scripts *" }
-        tab(mut v, "s", label, s.ask is .Scripts, .Ask(.Scripts))
-        tab(mut v, "o", "Options", s.ask is .Options, .Ask(.Options))
+        tabs(mut v, [
+            ("p", params, s.ask is .Params, .Ask(.Params))
+            ("h", headers, s.ask is .Headers, .Ask(.Headers))
+            ("b", "Body", s.ask is .Body, .Ask(.Body))
+            ("a", "Auth", s.ask is .Auth, .Ask(.Auth))
+            ("s", label, s.ask is .Scripts, .Ask(.Scripts))
+            ("o", "Options", s.ask is .Options, .Ask(.Options))
+        ])
     }
     v.col("ask", ui.Box { h: .Fixed(upper) }) { mut v =>
         match s.ask {
@@ -36,17 +40,20 @@ fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
             .Options => options(s, mut v)
         }
     }
-    rule(mut v, "edge2")
+    grip(s, mut v, upper, rest)
     v.row("answers", line_box(mut v, TABS_H, PANEL)) { mut v =>
         let a = s.answer
-        tab(mut v, "r", "Response", a is .Reply, .Answer(.Reply))
-        tab(mut v, "h", "Headers", a is .Head, .Answer(.Head))
-        let n = s.tested.tests.len()
-        tab(mut v, "t", counted("Tests", n), a is .Checks, .Answer(.Checks))
-        tab(mut v, "c", "Code", a is .Snippet, .Answer(.Snippet))
+        let tests = counted("Tests", s.tested.tests.len())
+        let all: Vec<(str, str, bool, Msg)> = [
+            ("r", "Response", a is .Reply, .Answer(.Reply))
+            ("h", "Headers", a is .Head, .Answer(.Head))
+            ("t", tests, a is .Checks, .Answer(.Checks))
+            ("c", "Code", a is .Snippet, .Answer(.Snippet))
+        ]
         if s.has_docs() {
-            tab(mut v, "d", "Docs", a is .Docs, .Answer(.Docs))
+            all.push(("d", "Docs", a is .Docs, .Answer(.Docs)))
         }
+        tabs(mut v, move all)
         v.space()
         outcome(s, mut v, w)
     }
@@ -56,12 +63,35 @@ fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
+/// Dragging this, or the arrows on it, makes the request taller or shorter.
+/// A click puts it back in its usual place.
+priv fn grip(s: App, mut v: ui.View<Msg>, upper: f32, whole: f32) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED))
+    })
+    let box = ui.Box { h: .Fixed(GRIP_H), align: .Center, style: st }
+    v.col("grip", box) { mut v =>
+        v.on_click(.SplitTo(SPLIT))
+        v.on_drag({ e => .Some(Msg.Split {
+            kind: e.kind, dy: e.dy, upper, whole
+        }) })
+        v.on_key(.Up, ui.Mods {}, .SplitTo(s.split - 0.05))
+        v.on_key(.Down, ui.Mods {}, .SplitTo(s.split + 0.05))
+        v.describe_label("Edge between the request and the reply")
+        rule(mut v, "edge")
+        v.spacer("over", .Fixed(1.0), .Fixed(2.0))
+        let st = v.style(ui.Style { bg: .Some(rgb(FAINT)), radius: 1.0 })
+        v.rect("hold", ui.Box { w: .Fixed(28.0), h: .Fixed(2.0), style: st })
+    }
+}
+
 /// The requests that are open, or as many around this one as fit.
 priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
     v.row("open", line_box(mut v, OPEN_H, PANEL)) { mut v =>
         let fit = std.num.max(((w - 60.0) / OPEN_W).to_u64(), 1)
         let first = if s.tab >= fit { s.tab + 1 - fit } else { 0 }
         let end = std.num.min(first + fit, s.tabs.len())
+        let row = v.scope_id()
         for i in first..end {
             let on = i == s.tab
             let st = v.style(ui.Style {
@@ -70,16 +100,25 @@ priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
                 pad: ui.Insets { left: 9.0, top: 0.0, right: 2.0, bottom: 0.0 }
             })
             let whole = ui.Box {
-                w: .Fixed(OPEN_W - 6.0), h: .Fixed(27.0), gap: 4.0
+                w: .Fixed(OPEN_W - 6.0), h: .Fixed(HIT), gap: 4.0
                 align: .Center, style: st
             }
             v.row_ix(i, whole) { mut v =>
                 v.on_click(.Tab(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+                    else { ui.SELECTABLE }, "")
+                let none = ui.Mods {}
+                if i > first {
+                    v.on_key(.Left, none, .Focus(row.index(i - 1)))
+                }
+                if i + 1 < end {
+                    v.on_key(.Right, none, .Focus(row.index(i + 1)))
+                }
                 let ink = if on { INK } else { QUIET }
                 let st = word(mut v, 12.0, ui.FACE_REGULAR, ink)
                 v.text_box("name", s.tab_name(i), .Fill, .Fixed(16.0), st)
-                bare_sized(mut v, "x", .Close, "Close", 20.0, 12.0
-                    .CloseTab(i))
+                let shut: Msg = .CloseTab(i)
+                bare_sized(mut v, "x", .Close, "Close", 12.0, .End, move shut)
             }
         }
         bare(mut v, "new", .Plus, "New request", .NewRequest)
@@ -115,12 +154,11 @@ priv fn counted(label: str, n: u64) -> str {
 
 /// The name of what is open, and what can be done with it.
 priv fn title_line(s: App, mut v: ui.View<Msg>) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         name_field(mut v, s.name, "Untitled request")
         marked(mut v, "save", .Save, if s.open is .None { "Save" }
             else if s.dirty { "Saving" } else { "Saved" }, .Save)
-        marked(mut v, "copy", .Copy, "Duplicate", .Duplicate)
-        if s.open is .Some(_) { delete_button(s, mut v) }
+        page_menu(s, mut v)
     }
 }
 
@@ -132,11 +170,6 @@ fn name_field(mut v: ui.View<Msg>, name: str, hint: str) {
     })
     let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
     v.field("name", hint, name, spec, { move t => Msg.Name(move t) })
-}
-
-fn delete_button(s: App, mut v: ui.View<Msg>) {
-    let label = if s.sure { "Click again to delete" } else { "Delete" }
-    marked(mut v, "delete", .Trash, label, .Delete)
 }
 
 priv fn address(s: App, mut v: ui.View<Msg>) {

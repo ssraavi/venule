@@ -62,6 +62,7 @@ pub fn App.start(mut db: venule.Store, home: str) -> App
     s.keys = keys_from(db.setting("keys")?)
     s.news_on = db.setting("news")? == "1"
     s.ask_news = s.news_on
+    s.read_look(db.setting("look")?)
     s.reload(mut db)?
     s.open_tabs(mut db)?
     s
@@ -126,7 +127,7 @@ fn App.store(mut s: App, mut db: venule.Store)
             db.place_environment(id, e.folder, e.team)?
         }
         .Globals => db.save_globals(s.globals)?
-        .Workspace => {
+        .Workspace | .Variables | .Network | .Headers | .Sync => {
             db.save_workspace_vars(s.workspace, s.workspace_vars)?
             db.save_transport(s.workspace, s.transport)?
             let mark = if s.sync_live { "live " } else { "" }
@@ -166,7 +167,9 @@ fn App.go(mut s: App, page: Page, mut db: venule.Store)
     s.reveal = false
     if page != s.page { s.report = ""; s.from_file = "" }
     s.said = ""
+    s.palette = .None
     s.page = page
+    s.follow(page)
     s.menu = .None
     match page {
         .Folder(id) => s.folder = .Some(id)
@@ -322,9 +325,20 @@ priv fn App.handle(
     match move msg {
         .Start => cmds.focus(url_id())
         .Quit => { s.store(mut db)?; s.keep_tabs(mut db)? }
-        .Panel(p) => { s.panel = p; s.side_top = 0.0 }
+        .Panel(p) => s.use_panel(p, mut db)?
         .Page(p) => s.go(p, mut db)?
-        .Menu(m) => s.menu = if menu == m { .None } else { m }
+        .Menu(m) => {
+            s.menu = if menu == m { .None } else { m }
+            s.menu_at = .None
+            s.sure = false
+        }
+        .MenuTo(i) => { s.menu = menu; s.menu_at = .Some(i) }
+        .Focus(id) => cmds.focus(id)
+        .SideTo { id, top } => { s.side_top = top; cmds.focus(id) }
+        .Split { kind, dy, upper, whole } => {
+            s.drag_split(kind, dy, upper, whole, mut db)?
+        }
+        .SplitTo(part) => { s.split = held(part); s.keep_look(mut db)? }
         .Pick(i) => s.pick(menu, i, mut cmds, mut db)?
         .Search(t) => {
             s.search = move t
@@ -387,7 +401,7 @@ priv fn App.handle(
         .NewWorkspace => {
             let id = db.add_workspace("New workspace")?
             s.enter(id, mut db)?
-            s.page = .Workspace
+            s.go(.Workspace, mut db)?
         }
         .Delete => s.delete(mut db)?
         .Name(t) => { s.rename(t); s.touched(mut cmds) }
@@ -494,6 +508,7 @@ priv fn App.handle(
         .Send => s.send(mut db)?
         .Cancel => {
             if s.palette is .Some(_) { s.palette = .None; return }
+            if !(menu is .None) { s.sure = false }
             if hint is .Some(_) { return }
             if menu is .None { s.stop() }
         }
@@ -520,7 +535,10 @@ priv fn App.handle(
         .ImportCancel => s.incoming = .None
         .KeepValue => s.keep_value(mut cmds, mut db)?
         .Preview => s.preview()
-        .Export(id) => { s.exporting = .Some(id); s.menu = .Export }
+        .ExportAs { id, how } => {
+            s.export_how = how
+            s.wanted = .Some(.Export(id))
+        }
         other => s.more(move other, mut cmds, mut db)?
     }
 }
@@ -567,8 +585,14 @@ fn App.pick(
     mut db: venule.Store,
 ) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
     std.sys.Random } fails { bsqlite.Error } {
+    if s.deed_at(menu, i) is .Some(msg) {
+        s.handle(msg, mut cmds, mut db)?
+        // The second click to delete is in the same place.
+        if menu is .Page && s.sure { s.menu = .Page }
+        return
+    }
     match menu {
-        .None => {}
+        .None | .Add | .Page => {}
         .Workspace => {
             if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
         }
@@ -606,16 +630,15 @@ fn App.pick(
             s.set_auth(auth)
             s.touched(mut cmds)
         }
-        .More => s.go(MORE_PAGES[i], mut db)?
         .UsedFor => s.use_for(i, mut db)?
         .Keep => if i < venule.KEEP.len() {
             db.keep_history(venule.KEEP[i])?
             s.kept = venule.KEEP[i]
         }
         .Rpc => { s.use_method(i); s.touched(mut cmds) }
-        .Export => {
-            s.export_how = i
-            if s.exporting is .Some(id) { s.wanted = .Some(.Export(id)) }
+        .TextSize => if i < TEXT_SIZES.len() {
+            s.text_size = TEXT_SIZES[i]
+            s.keep_look(mut db)?
         }
         .Tool => { s.tool = i; s.use_tool() }
         .PluginKind => if s.page is .Plugin(id) {

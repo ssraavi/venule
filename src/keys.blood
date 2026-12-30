@@ -126,3 +126,23 @@ fn App.send_keys(s: App) -> str {
     if s.keys[0].trim().is_empty() || !s.key_trouble(0).is_empty() { "" }
         else { s.keys[0].trim() }
 }
+
+/// A shortcut in words, or nothing if it has none.
+fn App.shown_keys(s: App, d: Deed) -> str {
+    let out = ""
+    for i in 0..DEEDS.len() {
+        if DEEDS[i].0 != d || !s.key_trouble(i).is_empty() { continue }
+        for word in venule.lowercase(s.keys[i].trim()).split("+") {
+            if word.is_empty() { continue }
+            if !out.is_empty() { out.push("-") }
+            let long = word == "command" || word == "cmd"
+            if long { out.push(if venule.MAC { "Cmd" } else { "Ctrl" }) }
+            else {
+                let one = std.bytes.of_str(word)
+                if one[0] >= 'a' && one[0] <= 'z' { one[0] -= 32 }
+                out.push(std.text.from_utf8_lossy(one))
+            }
+        }
+    }
+    out
+}

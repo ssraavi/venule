@@ -1,0 +1,184 @@
+/// Where things are, and that they work without a mouse and can be read.
+namespace venule.app
+
+/// How bright a colour is, as the web's accessibility rules count it.
+priv fn bright(c: u32) -> f64 {
+    let sum: f64 = 0.0
+    let parts: Vec<(u32, f64)> = [
+        (c / 65536, 0.2126), (c / 256 % 256, 0.7152), (c % 256, 0.0722),
+    ]
+    for (part, much) in parts {
+        let x = part.to_f64() / 255.0
+        let y = if x <= 0.04045 { x / 12.92 }
+            else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+        sum += y * much
+    }
+    sum
+}
+
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let x = bright(a)
+    let y = bright(b)
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+test "text can be told from what it is on" {
+    for ink in [INK, SOFT, QUIET, GOOD, WARN, BAD] {
+        for back in [BACK, PANEL, RAISED] { assert contrast(ink, back) >= 4.5 }
+    }
+    // Hints are only ever in fields.
+    for back in [BACK, PANEL] { assert contrast(FAINT, back) >= 4.5 }
+    assert contrast(0xffffff, ACTION) >= 4.5
+}
+
+priv fn press(mut r: Rig, key: ui.KeyIn, mut db: venule.Store)
+    needs {
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
+        std.sys.Random
+    }
+{
+    r.does(.Key { key, mods: ui.Mods {} }, mut db)
+}
+
+test "the rail, the list and the page stay together" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.import_text(venule.SAMPLE, mut db)?
+        let top = r.s.folders[0].id
+        r.tell(.Page(.Folder(top)), mut db)
+
+        r.tell(.Panel(.Settings), mut db)
+        assert r.s.page is .Settings
+        r.tell(.Page(.Sync), mut db)
+        r.tell(.Panel(.Settings), mut db)
+        assert r.s.page is .Sync
+        // A page of the settings doesn't stay beside another list.
+        r.tell(.Panel(.Collections), mut db)
+        assert r.s.page is .Request && r.s.panel is .Collections
+        r.tell(.Page(.Import), mut db)
+        assert r.s.panel is .Collections
+        r.tell(.NewMock, mut db)
+        assert r.s.panel is .Mocks
+        r.tell(.Open(r.s.requests[0].id), mut db)
+        assert r.s.panel is .Collections
+        r.tell(.Page(.Variables), mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Key("k") }, mut db)
+        r.tell(.Autosave, mut db)
+        assert db.workspace_vars(r.s.workspace)?.0[0].key == "k"
+        for p in [
+            Panel.Collections, .Environments, .History, .Mocks, .Tools
+            .Settings,
+        ] {
+            r.tell(.Panel(p), mut db)
+            assert r.s.panel == p && r.s.trouble.is_empty()
+        }
+    }
+}
+
+test "menus and lists work with the keyboard" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.import_text(venule.SAMPLE, mut db)?
+        r.frame()
+
+        // Down from the first of one workspace is the way to a new one.
+        r.tell(.Menu(.Workspace), mut db)
+        press(mut r, .Down, mut db)
+        assert r.s.menu is .Workspace && r.s.menu_at == .Some(1)
+        press(mut r, .Up, mut db)
+        assert r.s.menu_at == .Some(0)
+        press(mut r, .Down, mut db)
+        press(mut r, .Enter, mut db)
+        assert r.s.workspaces.len() == 2 && r.s.page is .Workspace
+        assert r.s.menu is .None
+
+        // Deleting takes two picks in the same place.
+        r.tell(.Menu(.Page), mut db)
+        press(mut r, .Up, mut db)
+        press(mut r, .Enter, mut db)
+        assert r.s.workspaces.len() == 2 && r.s.menu is .Page
+        press(mut r, .Escape, mut db)
+        assert r.s.menu is .None && !r.s.sure
+        r.tell(.Menu(.Page), mut db)
+        press(mut r, .Up, mut db)
+        press(mut r, .Enter, mut db)
+        press(mut r, .Enter, mut db)
+        assert r.s.workspaces.len() == 1 && r.s.folders.len() > 0
+
+        // The rows, by the keys of the first one.
+        let rows = ui.key("root").child("under").child("side").child("list")
+            .child("rows")
+        for _ in 0..60u64 {
+            if r.w.focused() == rows.index(0) { break }
+            press(mut r, .Tab, mut db)
+        }
+        assert r.w.focused() == rows.index(0)
+        press(mut r, .Left, mut db)
+        assert r.s.folded.contains(r.s.folders[0].id)
+        press(mut r, .Right, mut db)
+        assert r.s.folded.is_empty()
+        press(mut r, .Enter, mut db)
+        assert r.s.page == .Folder(r.s.folders[0].id)
+
+        r.tell(.Palette, mut db)
+        r.tell(.Field { field: .Palette, text: "workspace" }, mut db)
+        let rows = r.s.palette_rows()
+        r.tell(.MenuTo(1), mut db)
+        assert r.s.palette is .Some(_) && rows.len() > 1
+        r.tell(.PaletteGo(r.s.menu_at ?? 0), mut db)
+        assert r.s.palette is .None
+    }
+}
+
+test "the page is divided as it was left, and text has a size" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let grip = ui.key("root").child("under").child("main").child("grip")
+        let .Some(was) = r.w.rect_of(grip) else { assert false; return }
+        let y = was.y + 3.0
+        r.does(.Move { x: 700.0, y }, mut db)
+        r.does(.Down { x: 700.0, y }, mut db)
+        r.does(.Move { x: 700.0, y: y + 30.0 }, mut db)
+        r.does(.Move { x: 700.0, y: y + 60.0 }, mut db)
+        r.does(.Up { x: 700.0, y: y + 60.0 }, mut db)
+        let .Some(now) = r.w.rect_of(grip) else { assert false; return }
+        assert std.f32.abs(now.y - was.y - 60.0) < 2.0
+        r.tell(.SplitTo(9.0), mut db)
+        assert r.s.split == 0.85
+        r.tell(.SplitTo(0.6), mut db)
+
+        r.tell(.Page(.Settings), mut db)
+        let title = ui.key("root").child("under").child("side").child("head")
+            .child("title")
+        let .Some(small) = r.w.rect_of(title) else { assert false; return }
+        r.tell(.Menu(.TextSize), mut db)
+        r.tell(.Pick(2), mut db)
+        assert r.s.size_label() == "Large"
+        let .Some(big) = r.w.rect_of(title) else { assert false; return }
+        assert big.w > small.w * 1.1
+        let again = App.start(mut db, dir.path())?
+        assert again.size_label() == "Large"
+        assert std.f32.abs(again.split - 0.6) < 0.01
+    }
+}

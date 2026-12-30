@@ -14,43 +14,58 @@ fn method_id() -> ui.Id {
         .child("typed")
 }
 
+/// The width of what is left of the page.
+priv const LEFT_W: f32 = RAIL_W + SIDE_W + 2.0
+
 pub fn draw(s: App, mut v: ui.View<Msg>) {
-    let size = v.vp()
-    let w = size.w - SIDE_W - 1.0
+    // Asking for these, not for `vp`, draws again when the window changes.
+    let size = ui.Size { w: v.width(), h: v.height() }
+    let w = size.w - LEFT_W
     let note = !s.trouble.is_empty() || !s.said.is_empty()
     let h = size.h - BAR_H - 1.0 - if note { NOTE_H + 1.0 } else { 0.0 }
     let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
     v.col("root", ui.Box { h: .Fill, style: back }) { mut v =>
-        bar(s, mut v)
+        bar(s, mut v, size.w)
         rule(mut v, "edge")
         v.row("under", ui.Box { h: .Fixed(h) }) { mut v =>
+            rail(s, mut v)
+            side_rule(mut v, "edge0")
             side(s, mut v, h)
-            let line = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
-            v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
+            side_rule(mut v, "edge")
             v.col("main", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                if s.palette is .Some(_) { palette_page(s, mut v); return }
-                match s.page {
-                    .Request => request_page(s, mut v, w, h)
-                    .Folder(_) => folder_page(s, mut v, w, h)
-                    .Import => import_page(s, mut v, w, h)
-                    .Runner(_) => runner_page(s, mut v, w, h)
-                    .Cookies => cookies_page(s, mut v)
-                    .Mocks => mocks_page(s, mut v)
-                    .Mock(_) => mock_page(s, mut v, h)
-                    .Plugins => plugins_page(s, mut v)
-                    .Plugin(_) => plugin_page(s, mut v, w, h)
-                    .Tools => tools_page(s, mut v, w, h)
-                    .Backup => backup_page(s, mut v)
-                    .Compare => compare_page(s, mut v, w, h)
-                    .Settings => settings_page(s, mut v)
-                    .Environment(_) | .Workspace
-                        | .Globals => vars_page(s, mut v, h)
-                }
+                if s.palette is .Some(_) { palette_page(s, mut v) }
+                else { open_page(s, mut v, w, h) }
             }
         }
         if note { rule(mut v, "above"); note_line(s, mut v) }
     }
     shortcuts(s, mut v)
+    grow(mut v, s.text_size)
+}
+
+priv fn open_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    match s.page {
+        .Request => request_page(s, mut v, w, h)
+        .Folder(_) => folder_page(s, mut v, w, h)
+        .Import => import_page(s, mut v, w, h)
+        .Runner(_) => runner_page(s, mut v, w, h)
+        .Cookies => cookies_page(s, mut v)
+        .Mocks => mocks_page(s, mut v)
+        .Mock(_) => mock_page(s, mut v, h)
+        .Plugins => plugins_page(s, mut v)
+        .Plugin(_) => plugin_page(s, mut v, w, h)
+        .Tools => tools_page(s, mut v, w, h)
+        .Compare => compare_page(s, mut v, w, h)
+        .Environment(_) | .Variables | .Globals => vars_page(s, mut v)
+        .Settings => app_page(s, mut v)
+        .Shortcuts => shortcuts_page(s, mut v)
+        .Workspace => workspace_page(s, mut v)
+        .Network => network_page(s, mut v)
+        .Headers => headers_page(s, mut v)
+        .Sync => sync_page(s, mut v)
+        .Backup => backup_page(s, mut v)
+        .Restman => restman_page(s, mut v)
+    }
 }
 
 /// What went wrong or well, below everything until it is read.
@@ -63,11 +78,14 @@ priv fn note_line(s: App, mut v: ui.View<Msg>) {
             else { SOFT })
         let text = if bad { s.trouble.clone() } else { s.said.clone() }
         v.text_box("text", text, .Fill, .Fixed(17.0), st)
+        v.describe_live_polite()
         bare(mut v, "hush", .Close, "Close this message", .Hush)
     }
 }
 
-priv fn bar(s: App, mut v: ui.View<Msg>) {
+/// Where you are on the left, what the calls use on the right, and a way to
+/// find everything between them.
+priv fn bar(s: App, mut v: ui.View<Msg>, w: f32) {
     // A Mac window's own buttons sit in the top left corner.
     let left: f32 = if venule.MAC { 84.0 } else { 12.0 }
     let st = v.style(ui.Style {
@@ -84,13 +102,12 @@ priv fn bar(s: App, mut v: ui.View<Msg>) {
             names.push(s.workspaces[i].name.clone())
             if s.workspaces[i].id == s.workspace { on = .Some(i) }
         }
-        bare(mut v, "add", .Plus, "New workspace", .NewWorkspace)
-        let open = s.menu is .Workspace
-        drop_menu(
-            mut v, "workspace", 190.0, .Some(.Workspace), "None", names, on
-            open, .Menu(.Workspace),
-        )
-        marked(mut v, "vars", .Settings, "Settings", .Page(.Workspace))
+        drop_menu(s, mut v, "workspace", .Workspace, Choices {
+            w: 210.0, name: "Workspace", mark: .Some(.Workspace)
+            labels: move names, at: on, deeds: s.workspace_deeds()
+        })
+        v.space()
+        find_box(s, mut v, std.num.clamp(w - left - 480.0, 160.0, 440.0))
         v.space()
         let choices: Vec<str> = ["No environment"]
         let at: u64 = 0
@@ -100,82 +117,151 @@ priv fn bar(s: App, mut v: ui.View<Msg>) {
                 at = choices.len() - 1
             }
         }
-        bare(mut v, "new", .Plus, "New environment", .NewEnvironment)
-        let open = s.menu is .Environment
-        drop_menu(
-            mut v, "environment", 200.0, .Some(.Environment), "None", choices
-            .Some(at), open, .Menu(.Environment),
-        )
-        marked(mut v, "find", .Find, "Find", .Palette)
-        let open = s.menu is .More
-        drop_marked(
-            mut v, "more", 168.0, .Some(.More), "More", MORE, MORE_ICONS
-            .None, open, .Menu(.More),
-        )
+        drop_menu(s, mut v, "environment", .Environment, Choices {
+            w: 210.0, name: "Environment", mark: .Some(.Environment)
+            labels: move choices, at: .Some(at), deeds: s.environment_deeds()
+        })
     }
 }
 
+/// Looks like a field, and opens the palette.
+priv fn find_box(s: App, mut v: ui.View<Msg>, w: f32) {
+    v.stack("find", ui.Box { w: .Fixed(w), h: .Fixed(30.0) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style {
+            pad: ui.Insets { left: 32.0, top: 6.0, right: 60.0, bottom: 6.0 }
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR), radius: 6.0
+            bg: .Some(rgb(BACK)), hover_bg: .Some(rgb(RAISED))
+            border: .Some(rgb(EDGE)), border_w: 1.0
+            color: .Some(rgb(QUIET)), focus_for: id
+        })
+        v.button_box("action", "Find", .Fill, .Fill, st, .Palette)
+        v.describe_label("Find a command or a request")
+        icon_over(mut v, .Find, 14.0, 10.0, QUIET)
+        let end = v.style(ui.Style {
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 }
+        })
+        let over = ui.Box { h: .Fill, align: .Center, style: end }
+        v.row("end", over) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            say(mut v, "keys", s.shown_keys(.Find), QUIET)
+        }
+    }
+}
+
+/// The parts of the app, on the far left.
+priv fn rail(s: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(PANEL)), pad: ui.Insets.xy(3.0, 6.0)
+    })
+    let whole = ui.Box { w: .Fixed(RAIL_W), h: .Fill, gap: 2.0, style: st }
+    v.col("rail", whole) { mut v =>
+        rail_item(s, mut v, "Collections", .Folder, .Collections)
+        rail_item(s, mut v, "Environments", .Environment, .Environments)
+        rail_item(s, mut v, "History", .Clock, .History)
+        rail_item(s, mut v, "Mocks", .Server, .Mocks)
+        v.spacer("between", .Fill, .Fill)
+        rail_item(s, mut v, "Tools", .Tools, .Tools)
+        rail_item(s, mut v, "Settings", .Settings, .Settings)
+    }
+}
+
+priv fn rail_item(
+    s: App, mut v: ui.View<Msg>, label: str, i: Icon, p: Panel,
+) {
+    let on = s.panel == p
+    let st = v.style(ui.Style {
+        bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
+        hover_bg: .Some(rgb(RAISED)), radius: 7.0
+        pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }
+    })
+    let whole = ui.Box { h: .Fixed(50.0), gap: 5.0, align: .Center, style: st }
+    v.col(label, whole) { mut v =>
+        v.on_click(.Panel(p))
+        v.describe_label(label)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+            else { ui.SELECTABLE }, "")
+        icon(mut v, "icon", i, 18.0, if on { ACCENT } else { QUIET })
+        let ink = if on { INK } else { QUIET }
+        let st = word(mut v, 10.0, ui.FACE_MEDIUM, ink)
+        v.text("label", label, st)
+        v.decorative()
+    }
+}
+
+/// The list for the part of the app that is open, with one way to add to it.
 priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let whole = ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: st }
     v.col("side", whole) { mut v =>
-        v.row("panels", line_box(mut v, TABS_H, PANEL)) { mut v =>
-            let p = s.panel
-            let first = p is .Collections
-            tab(mut v, "c", "Collections", first, .Panel(.Collections))
-            tab(mut v, "h", "History", p is .History, .Panel(.History))
-            let envs = p is .Environments
-            tab(mut v, "e", "Environments", envs, .Panel(.Environments))
-        }
-        v.row("tools", line_box(mut v, 40.0, PANEL)) { mut v =>
+        let search = s.panel is .Collections || s.panel is .History
+        v.row("head", line_box(mut v, TABS_H, PANEL)) { mut v =>
+            let title = match s.panel {
+                .Collections => "Collections"
+                .Environments => "Environments"
+                .History => "History"
+                .Mocks => "Mock servers"
+                .Tools => "Tools"
+                .Settings => "Settings"
+            }
+            let st = word(mut v, 13.0, ui.FACE_SEMIBOLD, INK)
+            v.text("title", title, st)
+            v.describe_heading()
+            v.space()
             match s.panel {
                 .Collections => {
-                    let st = field_style(
-                        mut v, s.search.is_empty(), ui.FACE_REGULAR,
-                    )
-                    let spec = ui.FieldSpec { h: .Fixed(28.0), style: st }
-                    v.field("search", "Search", s.search, spec, {
-                        move t => Msg.Search(move t)
-                    })
-                    marked(mut v, "request", .Plus, "Request", .NewRequest)
-                    bare(mut v, "folder", .FolderAdd, "New folder"
-                        .NewFolder(.None))
-                }
-                .History => {
-                    let hint = "Search ${s.visits.len()} sent"
-                    let st = field_style(
-                        mut v, s.visit_search.is_empty(), ui.FACE_REGULAR,
-                    )
-                    let spec = ui.FieldSpec { h: .Fixed(28.0), style: st }
-                    v.field("search", hint, s.visit_search, spec, {
-                        move t => Msg.Field { field: .Visits, text: move t }
-                    })
-                    if !s.visits.is_empty() {
-                        let sure = s.sure
-                        let label = if sure { "Click again" } else { "Clear" }
-                        marked(mut v, "clear", .Trash, label, .ClearHistory)
-                    }
+                    icon_menu(s, mut v, "add", .Plus, "Add", .Add
+                        s.add_deeds())
                 }
                 .Environments => {
-                    marked(mut v, "add", .Plus, "Environment"
+                    bare(mut v, "add", .Plus, "New environment"
                         .NewEnvironment)
-                    v.space()
-                    marked(mut v, "globals", .Globe, "Globals"
-                        .Page(.Globals))
                 }
+                .Mocks => {
+                    bare(mut v, "add", .Plus, "New mock server", .NewMock)
+                }
+                .Tools => {
+                    bare(mut v, "add", .Plus, "New plugin", .NewPlugin)
+                }
+                .History => if !s.visits.is_empty() {
+                    let sure = s.sure
+                    let label = if sure { "Click again" } else { "Clear" }
+                    marked(mut v, "clear", .Trash, label, .ClearHistory)
+                }
+                .Settings => {}
             }
         }
-        side_list(s, mut v, h - TABS_H - 40.0)
+        if search {
+            v.row("tools", line_box(mut v, 40.0, PANEL)) { mut v =>
+                search_field(s, mut v)
+            }
+        }
+        let used = if search { TABS_H + 40.0 } else { TABS_H }
+        side_list(s, mut v, h - used)
     }
+}
+
+priv fn search_field(s: App, mut v: ui.View<Msg>) {
+    if s.panel is .Collections {
+        let st = field_style(mut v, s.search.is_empty(), ui.FACE_REGULAR)
+        let spec = ui.FieldSpec { h: .Fixed(28.0), style: st }
+        v.field("search", "Search", s.search, spec, {
+            move t => Msg.Search(move t)
+        })
+        return
+    }
+    let hint = "Search ${s.visits.len()} sent"
+    let st = field_style(mut v, s.visit_search.is_empty(), ui.FACE_REGULAR)
+    let spec = ui.FieldSpec { h: .Fixed(28.0), style: st }
+    v.field("search", hint, s.visit_search, spec, {
+        move t => Msg.Field { field: .Visits, text: move t }
+    })
 }
 
 /// The list draws only the rows in view, so a large workspace stays quick.
 priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
-    let count = match s.panel {
-        .Collections => s.nodes.len()
-        .History => s.sifted.len()
-        .Environments => s.environments.len()
-    }
+    let count = s.side_count()
     if count == 0 {
         let st = v.style(ui.Style {
             color: .Some(rgb(QUIET)), pad: ui.Insets.all(14.0)
@@ -191,9 +277,7 @@ priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
                     "Every request you send is noted here."
                 } else { "Nothing in the history matches." }
             }
-            .Environments => {
-                "An environment is a set of values for {{names}}."
-            }
+            _ => "Mock servers are kept here."
         }
         v.text("hint", hint, st)
         return
@@ -210,11 +294,15 @@ priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
             sticky: .None, count
         }
         v.list("rows", ui.Box.fill(), at) { mut v =>
+            let l = Listed { id: v.scope_id(), top, h }
             for i in first..end {
                 match s.panel {
-                    .Collections => node_row(s, mut v, i)
-                    .History => visit_row(s, mut v, i, s.sifted[i])
-                    .Environments => environment_row(s, mut v, i)
+                    .Collections => node_row(s, mut v, l, i)
+                    .History => visit_row(s, mut v, l, i, s.sifted[i])
+                    .Environments => environment_row(s, mut v, l, i)
+                    .Mocks => mock_row(s, mut v, l, i)
+                    .Tools => tool_row(s, mut v, l, i)
+                    .Settings => setting_row(s, mut v, l, i)
                 }
             }
         }
@@ -229,8 +317,34 @@ priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
     } })
 }
 
+/// The list the rows are in, how far down it is and how tall.
+@derive(Copy)
+priv struct Listed { id: ui.Id, top: f32, h: f32 }
+
+/// Makes the open row something to click and to go through with the arrows.
+priv fn row_does(
+    s: App, mut v: ui.View<Msg>, l: Listed, i: u64, on: bool, move msg: Msg,
+) {
+    v.on_click(move msg)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+        else { ui.SELECTABLE }, "")
+    let none = ui.Mods {}
+    if s.side_next(i, 1) is .Some(to) { v.on_key(.Down, none, l.to_row(to)) }
+    if s.side_next(i, -1) is .Some(to) { v.on_key(.Up, none, l.to_row(to)) }
+}
+
+/// Goes to a row, and brings it into view.
+priv fn Listed.to_row(l: Listed, i: u64) -> Msg {
+    let y = i.to_f32() * ROW_H
+    let top = std.num.clamp(l.top, y + ROW_H - l.h, y)
+    .SideTo { id: l.id.index(i), top: std.num.max(top, 0.0) }
+}
+
 priv fn side_row(mut v: ui.View<Msg>, on: bool, depth: u64) -> ui.Box {
-    let left = 12.0 + depth.to_f32() * 14.0
+    side_box(mut v, on, 12.0 + depth.to_f32() * 14.0)
+}
+
+priv fn side_box(mut v: ui.View<Msg>, on: bool, left: f32) -> ui.Box {
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(RAISED))
@@ -249,7 +363,7 @@ priv fn method_tag(mut v: ui.View<Msg>, method: str) {
     let short = if method.len() > 5 { method[0..3].clone() }
         else { method.clone() }
     let st = word(mut v, 10.0, ui.FACE_MONO, method_ink(method))
-    v.text_box("method", short, .Fixed(34.0), .Hug, st)
+    v.text_box("method", short, .Fixed(38.0), .Hug, st)
 }
 
 /// Lets a row be dragged to another place.
@@ -271,7 +385,7 @@ priv fn drop_line(s: App, i: u64) -> Option<Side> {
     if to.row == i { .Some(to.side) } else { .None }
 }
 
-priv fn node_row(s: App, mut v: ui.View<Msg>, i: u64) {
+priv fn node_row(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
     let side = drop_line(s, i)
     let b = node_box(s, mut v, i)
     if side is .Some(.Inside) {
@@ -282,7 +396,7 @@ priv fn node_row(s: App, mut v: ui.View<Msg>, i: u64) {
     }
     let beside = side is .Some(.Before) || side is .Some(.After)
     if !beside {
-        v.row_ix(i, b) { mut v => node_cells(s, mut v, i) }
+        v.row_ix(i, b) { mut v => node_cells(s, mut v, l, i) }
         return
     }
     let st = v.style(ui.Style { bg: .Some(rgb(ACCENT)) })
@@ -290,7 +404,7 @@ priv fn node_row(s: App, mut v: ui.View<Msg>, i: u64) {
     b.h = .Fixed(ROW_H - 2.0)
     v.col_ix(i, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
         if side is .Some(.Before) { v.rect("line", line) }
-        v.row("row", b) { mut v => node_cells(s, mut v, i) }
+        v.row("row", b) { mut v => node_cells(s, mut v, l, i) }
         if side is .Some(.After) { v.rect("line", line) }
     }
 }
@@ -300,34 +414,40 @@ priv fn node_box(s: App, mut v: ui.View<Msg>, i: u64) -> ui.Box {
     let on = if n.folder { s.page == .Folder(s.folders[n.at].id) }
         else { s.page is .Request && s.open == .Some(s.requests[n.at].id) }
     let held = s.drag is .Some(d) && d.moved && d.node == n
-    side_row(mut v, on || held, n.depth)
+    // The button to fold with has room of its own around it.
+    if n.folder { side_box(mut v, on || held, 3.0 + n.depth.to_f32() * 14.0) }
+    else { side_row(mut v, on || held, n.depth) }
 }
 
-priv fn node_cells(s: App, mut v: ui.View<Msg>, i: u64) {
+priv fn node_cells(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
     let n = s.nodes[i]
     if n.folder {
         let id = s.folders[n.at].id
-        v.on_click(.Page(.Folder(id)))
+        let on = s.page == .Folder(id)
+        row_does(s, mut v, l, i, on, .Page(.Folder(id)))
         draggable(s, mut v, i)
         let shut = s.folded.contains(id)
+        v.on_key(if shut { .Right } else { .Left }, ui.Mods {}, .Fold(id))
         let label = if shut { "Unfold" } else { "Fold" }
         let way: Icon = if shut { .Right } else { .Down }
-        bare_sized(mut v, "fold", way, label, 18.0, 12.0, .Fold(id))
+        bare_sized(mut v, "fold", way, label, 12.0, .Start, .Fold(id))
         icon(mut v, "mark", .Folder, 14.0, QUIET)
         row_name(mut v, s.folders[n.at].name, s.page == .Folder(id))
         return
     }
     let id = s.requests[n.at].id
     let on = s.page is .Request && s.open == .Some(id)
-    v.on_click(.Open(id))
+    row_does(s, mut v, l, i, on, .Open(id))
     draggable(s, mut v, i)
     method_tag(mut v, s.requests[n.at].method)
     row_name(mut v, s.requests[n.at].name, on)
 }
 
-priv fn visit_row(s: App, mut v: ui.View<Msg>, row: u64, i: u64) {
+priv fn visit_row(
+    s: App, mut v: ui.View<Msg>, l: Listed, row: u64, i: u64,
+) {
     v.row_ix(row, side_row(mut v, false, 0)) { mut v =>
-        v.on_click(.Visit(s.visits[i].id))
+        row_does(s, mut v, l, row, false, .Visit(s.visits[i].id))
         method_tag(mut v, s.visits[i].method)
         row_name(mut v, s.visits[i].url, false)
         let status = s.visits[i].status
@@ -341,12 +461,75 @@ priv fn visit_row(s: App, mut v: ui.View<Msg>, row: u64, i: u64) {
     }
 }
 
-priv fn environment_row(s: App, mut v: ui.View<Msg>, i: u64) {
-    let id = s.environments[i].id
-    let on = s.page == .Environment(id)
+priv fn environment_row(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
+    if i == 0 {
+        page_row(s, mut v, l, i, .Globe, "Globals", .Globals)
+        return
+    }
+    if i == 1 {
+        let label = "Workspace variables"
+        page_row(s, mut v, l, i, .Workspace, label, .Variables)
+        return
+    }
+    let e = s.environments[i - 2].clone()
+    let on = s.page == .Environment(e.id)
     v.row_ix(i, side_row(mut v, on, 0)) { mut v =>
-        v.on_click(.Page(.Environment(id)))
-        row_name(mut v, environment_name(s.environments[i]), on)
-        if s.environment == .Some(id) { say(mut v, "on", "in use", GOOD) }
+        row_does(s, mut v, l, i, on, .Page(.Environment(e.id)))
+        icon(mut v, "mark", .Environment, 14.0, QUIET)
+        row_name(mut v, environment_name(e), on)
+        if s.environment == .Some(e.id) { say(mut v, "on", "in use", GOOD) }
+    }
+}
+
+/// A row that opens a page there is always one of.
+priv fn page_row(
+    s: App, mut v: ui.View<Msg>, l: Listed, i: u64, mark: Icon, label: str
+    page: Page,
+) {
+    let on = s.page == page
+    v.row_ix(i, side_row(mut v, on, 0)) { mut v =>
+        row_does(s, mut v, l, i, on, .Page(page))
+        icon(mut v, "mark", mark, 14.0, QUIET)
+        row_name(mut v, label, on)
+    }
+}
+
+priv fn mock_row(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
+    let id = s.mocks[i].id
+    let on = s.page == .Mock(id)
+    v.row_ix(i, side_row(mut v, on, 0)) { mut v =>
+        row_does(s, mut v, l, i, on, .Page(.Mock(id)))
+        icon(mut v, "mark", .Server, 14.0, QUIET)
+        row_name(mut v, s.mocks[i].name, on)
+        if s.mocks_on.contains(id) { say(mut v, "on", "running", GOOD) }
+    }
+}
+
+priv fn tool_row(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
+    if i < TOOL_PAGES.len() {
+        let (mark, label, page) = TOOL_PAGES[i].clone()
+        page_row(s, mut v, l, i, mark, label, page)
+        return
+    }
+    let p = s.plugins[i - TOOL_PAGES.len()].clone()
+    let on = s.page == .Plugin(p.id)
+    v.row_ix(i, side_row(mut v, on, 1)) { mut v =>
+        row_does(s, mut v, l, i, on, .Page(.Plugin(p.id)))
+        row_name(mut v, p.name, on)
+        if !venule.Plugin.read(p.data).on { say(mut v, "off", "off", QUIET) }
+    }
+}
+
+priv fn setting_row(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
+    let (mark, label, page) = SETTING_PAGES[i].clone()
+    if page is .Some(p) { page_row(s, mut v, l, i, mark, label, p); return }
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: 8.0, right: 0.0, bottom: 0.0 }
+    })
+    let whole = ui.Box { h: .Fixed(ROW_H), align: .Center, style: st }
+    v.row_ix(i, whole) { mut v =>
+        let st = word(mut v, 11.0, ui.FACE_SEMIBOLD, QUIET)
+        v.text("label", label, st)
+        v.describe_heading()
     }
 }

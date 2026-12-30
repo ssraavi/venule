@@ -1,4 +1,4 @@
-/// The pages beside requests: runner, cookies, mocks, plugins, tools, backup,
+/// The pages beside requests: runner, cookies, mocks, plugins, tools,
 /// comparing and the command palette.
 namespace venule.app
 
@@ -13,18 +13,19 @@ fn palette_page(s: App, mut v: ui.View<Msg>) {
     v.row("palette", line_box(mut v, 52.0, BACK)) { mut v =>
         let hint = "Type a command or the name of a request"
         entry(mut v, "find", hint, .Fill, s.palette ?? "", .Palette)
-        v.on_key(.Enter, ui.Mods {}, .PaletteGo(0))
+        palette_keys(s, mut v)
         bare(mut v, "shut", .Close, "Close", .Palette)
     }
     rule(mut v, "edge")
     let rows = s.palette_rows()
     if rows.is_empty() { note(mut v, "Nothing fits."); return }
     let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
+    let on = s.menu_at ?? 0
     v.col("found", ui.Box { h: .Fill, gap: 2.0, style: pad }) { mut v =>
         for i in 0..rows.len() {
             let st = v.style(ui.Style {
-                color: .Some(rgb(if i == 0 { INK } else { SOFT }))
-                bg: .Some(if i == 0 { rgb(RAISED) } else { rgb(BACK) })
+                color: .Some(rgb(if i == on { INK } else { SOFT }))
+                bg: .Some(if i == on { rgb(RAISED) } else { rgb(BACK) })
                 hover_bg: .Some(rgb(RAISED)), radius: 5.0
                 pad: ui.Insets.xy(10.0, 7.0)
                 font: ui.Font.sized(12.5, ui.FACE_REGULAR)
@@ -36,11 +37,21 @@ fn palette_page(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// The arrows go through what was found, and Enter takes it.
+priv fn palette_keys(s: App, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let on = s.menu_at ?? 0
+    let n = std.num.max(s.palette_rows().len(), 1)
+    v.on_key(.Enter, none, .PaletteGo(on))
+    v.on_key(.Down, none, .MenuTo((on + 1) % n))
+    v.on_key(.Up, none, .MenuTo((on + n - 1) % n))
+}
+
 fn runner_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let .Runner(id) = s.page else { return }
     let .Some(at) = s.folder_at(id) else { return }
     let going = s.task is .Runner
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "Run ${s.folders[at].name}")
         marked(mut v, "back", .Back, "Back to folder", .Page(.Folder(id)))
         if going { marked(mut v, "stop", .Stop, "Stop", .StopRun) }
@@ -94,11 +105,13 @@ priv fn result_open(s: App, mut v: ui.View<Msg>, i: u64) {
     let o = s.results[i].clone()
     v.row("open", line_box(mut v, TABS_H, PANEL)) { mut v =>
         let a = s.look
-        tab(mut v, "r", "Response", a is .Reply, .LookAt(.Reply))
-        tab(mut v, "h", "Headers", a is .Head, .LookAt(.Head))
         let n = o.tests.len()
         let label = if n == 0 { "Tests" } else { "Tests $n" }
-        tab(mut v, "t", label, a is .Checks, .LookAt(.Checks))
+        tabs(mut v, [
+            ("r", "Response", a is .Reply, .LookAt(.Reply))
+            ("h", "Headers", a is .Head, .LookAt(.Head))
+            ("t", label, a is .Checks, .LookAt(.Checks))
+        ])
         let st = word(mut v, 12.0, ui.FACE_REGULAR, QUIET)
         v.text_box("name", o.name, .Fill, .Fixed(17.0), st)
         marked(mut v, "go", .Link, "Open request", .Open(o.id))
@@ -160,7 +173,7 @@ priv fn result_row(s: App, mut v: ui.View<Msg>, i: u64) {
 }
 
 fn cookies_page(s: App, mut v: ui.View<Msg>) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "Cookies")
         if !s.cookies.is_empty() {
             marked(mut v, "clear", .Trash, "Remove all", .CookiesClear)
@@ -169,7 +182,7 @@ fn cookies_page(s: App, mut v: ui.View<Msg>) {
     rule(mut v, "edge")
     if s.cookies.is_empty() {
         let text = "Cookies that servers set in this workspace are kept here "
-        text.push("and sent back. Workspace settings turn that off.")
+        text.push("and sent back. Network and cookies, in Settings, turns that off.")
         note(mut v, text)
         return
     }
@@ -192,7 +205,7 @@ fn cookies_page(s: App, mut v: ui.View<Msg>) {
 }
 
 fn mocks_page(s: App, mut v: ui.View<Msg>) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "Mock servers")
         main_button(mut v, "add", "New mock server", .NewMock)
     }
@@ -226,14 +239,13 @@ fn mock_page(s: App, mut v: ui.View<Msg>, h: f32) {
     let .Some(at) = extra_at(s.mocks, id) else { return }
     let m = venule.Mock.read(s.mocks[at].data)
     let on = s.mocks_on.contains(id)
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         name_field(mut v, s.mocks[at].name, "Mock server")
         say(mut v, "l", "Port", SOFT)
         entry(mut v, "port", "4010", .Fixed(64.0), m.port, .Port)
-        marked(mut v, "back", .Back, "All servers", .Page(.Mocks))
-        delete_button(s, mut v)
         let label = if on { "Stop" } else { "Start" }
         main_button(mut v, "go", label, .ToggleMock(id))
+        page_menu(s, mut v)
     }
     rule(mut v, "edge")
     let upper = std.f32.round((h - 46.0) * 0.68)
@@ -301,7 +313,7 @@ priv fn rule_rows(mut v: ui.View<Msg>, i: u64, r: venule.MockRule) {
 }
 
 fn plugins_page(s: App, mut v: ui.View<Msg>) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "Plugins")
         main_button(mut v, "add", "New plugin", .NewPlugin)
     }
@@ -331,11 +343,10 @@ fn plugin_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     let .Plugin(id) = s.page else { return }
     let .Some(i) = extra_at(s.plugins, id) else { return }
     let p = venule.Plugin.read(s.plugins[i].data)
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         name_field(mut v, s.plugins[i].name, "Plugin")
         check_line(mut v, "on", "On", p.on, .PluginOn)
-        marked(mut v, "back", .Back, "All plugins", .Page(.Plugins))
-        delete_button(s, mut v)
+        page_menu(s, mut v)
     }
     rule(mut v, "edge")
     v.row("kind", line_box(mut v, 46.0, BACK)) { mut v =>
@@ -347,7 +358,7 @@ fn plugin_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
 }
 
 fn tools_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "Text tools")
         choice(mut v, "tool", 230.0, venule.TOOLS, .Some(s.tool), s, .Tool)
     }
@@ -359,70 +370,10 @@ fn tools_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
 }
 
 fn compare_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "What changed")
         say(mut v, "how", "- is the one you picked first", QUIET)
     }
     rule(mut v, "edge")
     pane(mut v, "code", s, .Compared, w, h - 45.0)
-}
-
-fn backup_page(s: App, mut v: ui.View<Msg>) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
-        page_title(mut v, "Backup and moving")
-    }
-    rule(mut v, "edge")
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
-    v.col("page", ui.Box { h: .Fill, gap: 8.0, style: pad }) { mut v =>
-        let text = "A backup has every workspace, secrets too, locked with "
-        text.push("a password. Without the password nobody can open it, ")
-        text.push("and that includes you.")
-        say(mut v, "n1", text, QUIET)
-        let word = s.backup_password.clone()
-        let hint = "At least 8 characters"
-        labelled(s, mut v, "Password", hint, word, .BackupPassword)
-        let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
-        v.row("go", line) { mut v =>
-            main_button(mut v, "out", "Back up to a file", .BackUp)
-            marked(mut v, "in", .Import, "Add from a backup", .Restore)
-        }
-        let text = "Restman's database is a file named restman.db in its "
-        text.push("application folder. Moving it only reads that file.")
-        say(mut v, "n2", text, QUIET)
-        v.row("move", line) { mut v =>
-            marked(mut v, "go", .Import, "Move from Restman"
-                .PickFile(.Restman))
-        }
-        if !s.report.is_empty() { say(mut v, "report", s.report, INK) }
-    }
-}
-
-/// How the workspace reaches the network, and where it is synced to.
-fn network(s: App, mut v: ui.View<Msg>) {
-    let t = s.transport.clone()
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
-    v.scroll("network", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
-        let proxy = "http://proxy.example.com:8080"
-        labelled(s, mut v, "Proxy", proxy, t.proxy, .Proxy)
-        let skip = "localhost, .example.com"
-        labelled(s, mut v, "Not through it", skip, t.no_proxy, .NoProxy)
-        let cert = "Path of a client certificate (PEM or P12)"
-        labelled(s, mut v, "Certificate", cert, t.cert, .Cert)
-        labelled(s, mut v, "Its key", "Path of the key", t.key, .Key)
-        labelled(s, mut v, "Key password", "Password", t.pass, .Pass)
-        let keep = "Keep cookies and send them back"
-        check_line(mut v, "cookies", keep, t.cookies, .Flag(.Cookies))
-        let hint = "A folder, such as one in a Git repository"
-        labelled(s, mut v, "Sync folder", hint, s.sync, .Sync)
-        let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
-        v.row("sync", line) { mut v =>
-            let live = "Write after every change"
-            check_line(mut v, "live", live, s.sync_live, .Flag(.SyncLive))
-            marked(mut v, "out", .Export, "Write now", .SyncOut)
-            marked(mut v, "in", .Import, "Read it in", .SyncIn)
-            say(mut v, "how", "Secrets are left out of the files.", QUIET)
-        }
-        say(mut v, "h", "Headers for every request", SOFT)
-        row_list(s, mut v, .Defaults)
-    }
 }

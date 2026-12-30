@@ -70,9 +70,13 @@ works offline, needs no account and keeps your requests on your computer.
 | Escape | Cancels |
 
 Use Command instead of Ctrl on a Mac. Command-Shift-W closes the window there.
-App settings, under More, has a field for each shortcut to change it. It can
-also look for a newer version on GitHub, which it only does when you ask or
-turn it on.
+Settings, at the bottom left, has a page to change the shortcuts. Its General
+page has the text size, and can look for a newer version on GitHub, which it
+only does when you ask or turn it on.
+
+Everything works without a mouse. Tab goes from one thing to the next, the
+arrows go through lists, menus and tabs, Enter opens and Escape closes. On the
+edge between a request and its reply, the arrows move it.
 
 ## On the command line
 
@@ -159,7 +163,7 @@ xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
 | `codegen`, `tools` | Code in nine languages, and the text tools |
 | `store*`, `vault`, `backup` | The database, the keychain, sync and backup |
 | `code` | The text editor |
-| `app`, `update`, `more`, `organize`, `tabs`, `tasks`, `suggest`, `keys`, `engine` | What the window does |
+| `app`, `update`, `more`, `places`, `organize`, `tabs`, `tasks`, `suggest`, `keys`, `engine` | What the window does |
 | `view*`, `style`, `icons`, `pick` | What it shows |
 | `cli`, `main` | The command line, and the start |
 
