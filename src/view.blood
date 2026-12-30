@@ -238,6 +238,16 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
             v.space()
             match s.panel {
                 .Collections => {
+                    if s.search.is_empty() && !s.folders.is_empty() {
+                        let all = s.folded.len() >= s.folders.len()
+                        if all {
+                            bare(mut v, "fold", .UnfoldAll, "Unfold all"
+                                .FoldAll(false))
+                        } else {
+                            bare(mut v, "fold", .FoldAll, "Fold all"
+                                .FoldAll(true))
+                        }
+                    }
                     icon_menu(s, mut v, "add", .Plus, "Add", .Add
                         s.add_deeds())
                 }
@@ -459,8 +469,25 @@ priv fn node_cells(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
         let label = if shut { "Unfold" } else { "Fold" }
         let way: Icon = if shut { .Right } else { .Down }
         bare_sized(mut v, "fold", way, label, 12.0, .Start, .Fold(id))
+        // With Alt, everything below goes the same way. The press is kept
+        // from the button, so that it doesn't fold this one back.
+        v.on_input({ move e =>
+            if !e.mods.opt { return .Pass }
+            match e.kind {
+                .Down { .. } => .Take
+                .Up { .. } => .Send(.FoldBelow(id))
+                _ => .Pass
+            }
+        })
+        let alt = ui.Mods { opt: true }
+        v.on_key(if shut { .Right } else { .Left }, alt, .FoldBelow(id))
         icon(mut v, "mark", .Folder, 14.0, QUIET)
         row_name(mut v, s.folders[n.at].name, s.page == .Folder(id))
+        if on || v.hover_within(v.scope_id()) {
+            bare_sized(mut v, "new", .Plus, "New request", 13.0, .End
+                .RowAdd(i))
+            bare_sized(mut v, "more", .Dots, "More", 13.0, .End, .RowMenu(i))
+        }
         row_menu(s, mut v, i)
         return
     }
@@ -471,6 +498,9 @@ priv fn node_cells(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
     draggable(s, mut v, i)
     method_tag(mut v, s.requests[n.at].method)
     row_name(mut v, s.requests[n.at].name, on)
+    if on || v.hover_within(v.scope_id()) {
+        bare_sized(mut v, "more", .Dots, "More", 13.0, .End, .RowMenu(i))
+    }
     row_menu(s, mut v, i)
 }
 

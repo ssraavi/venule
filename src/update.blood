@@ -372,6 +372,22 @@ priv fn App.handle(
             s.sure = false
         }
         .RenameRow(i) => if s.open_row(i, mut db)? { cmds.focus(name_id()) }
+        .RowAdd(i) => if s.open_row(i, mut db)? && s.page is .Folder(_) {
+            s.handle(.NewRequest, mut cmds, mut db)?
+        }
+        .FoldBelow(id) => {
+            let shut = !s.folded.contains(id)
+            for f in s.below(id) {
+                if shut { let _ = s.folded.insert(f) }
+                else { let _ = s.folded.remove(f) }
+            }
+            s.arrange()
+        }
+        .FoldAll(shut) => {
+            s.folded = Set.new()
+            if shut { for f in s.folders { let _ = s.folded.insert(f.id) } }
+            s.arrange()
+        }
         .DragRow { row, kind, y, dy } => s.drag_row(row, kind, y, dy, mut db)?
         .Duplicate => s.duplicate(mut db)?
         .ListMethods => {
