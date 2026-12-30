@@ -314,3 +314,59 @@ test "a method can be typed" {
         assert r.s.request.method == "GET" && !r.s.typing
     }
 }
+
+test "folded folders stay folded, in each workspace and after a restart" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let ws = 1
+        let a = db.add_folder(ws, .None, "A")?
+        let inner = db.add_folder(ws, .Some(a), "Inner")?
+        let b = db.add_folder(ws, .None, "B")?
+        let other = db.add_workspace("Other")?
+        let c = db.add_folder(other, .None, "C")?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.Fold(a), mut db)
+        assert r.s.folded.contains(a) && !r.s.folds_changed
+        let again = App.start(mut db, dir.path())?
+        assert again.folded.contains(a) && !again.folded.contains(b)
+
+        // Each workspace keeps its own, and they are there on coming back.
+        r.tell(.Menu(.Workspace), mut db)
+        r.tell(.Pick(1), mut db)
+        assert r.s.workspace == other
+        assert r.s.folded.is_empty()
+        r.tell(.Fold(c), mut db)
+        r.tell(.Menu(.Workspace), mut db)
+        r.tell(.Pick(0), mut db)
+        assert r.s.folded.contains(a) && !r.s.folded.contains(c)
+
+        // Fold all, and opening one again, are kept too.
+        r.tell(.FoldAll(true), mut db)
+        r.tell(.Fold(b), mut db)
+        let after = App.start(mut db, dir.path())?
+        assert after.folded.contains(a) && after.folded.contains(inner)
+        assert !after.folded.contains(b)
+        r.tell(.FoldAll(false), mut db)
+        assert App.start(mut db, dir.path())?.folded.is_empty()
+
+        // An import shows its first level, with the folders below folded.
+        r.s.look_at(venule.SAMPLE, mut db)?
+        r.tell(.RunImport, mut db)
+        let tops: u64 = 0
+        let shut: u64 = 0
+        for f in r.s.folders {
+            if f.id == a || f.id == b || f.id == inner { continue }
+            let on = r.s.folded.contains(f.id)
+            if f.parent is .None { tops += 1; assert !on }
+            else { shut += 1; assert on }
+        }
+        assert tops == 1 && shut >= 1
+        assert App.start(mut db, dir.path())?.folded.len() == shut
+    }
+}

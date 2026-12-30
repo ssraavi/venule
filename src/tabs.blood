@@ -106,7 +106,7 @@ fn App.show_request(mut s: App, id: i64) {
     let steps: u64 = 0
     while next is .Some(at) && steps <= s.folders.len() {
         steps += 1
-        let _ = s.folded.remove(at)
+        s.fold(at, false)
         let .Some(row) = s.folder_at(at) else { break }
         next = s.folders[row].parent
     }
