@@ -1,6 +1,13 @@
-# Venule
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)"
+      srcset="docs/brand/venule-lockup-dark.svg">
+    <img alt="Venule, REST client" height="96"
+      src="docs/brand/venule-lockup-light.svg">
+  </picture>
+</h1>
 
-A desktop API client written in [Blood](https://blood-lang.org). It works
+A desktop REST and API client written in [Blood](https://blood-lang.org). It works
 offline, needs no account and keeps your requests on your computer.
 
 ![Venule showing a reply](docs/venule.gif)
