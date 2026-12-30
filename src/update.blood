@@ -83,8 +83,11 @@ pub fn App.update(
 ) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
     std.sys.Random } {
     let quit = msg is .Quit
+    let (tab, tabs) = (s.tab, s.tabs.len())
     let done: Result<(), bsqlite.Error> =
         try s.handle(move msg, mut cmds, mut db)
+    // Another tab, a new one or one fewer brings the open one into view.
+    if s.tab != tab || s.tabs.len() != tabs { s.tabs_from = .None }
     let kept: Result<(), bsqlite.Error> = if s.folds_changed {
         try s.keep_folds(mut db)
     } else { .Ok(()) }
@@ -688,6 +691,10 @@ fn App.pick(
         }
         .Workspace => {
             if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
+        }
+        .AllTabs => if i < s.tabs.len() {
+            s.go(.Request, mut db)?
+            s.use_tab(i)
         }
         .Environment => {
             // The first choice is to use none.

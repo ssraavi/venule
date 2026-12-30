@@ -338,6 +338,13 @@ fn App.more(
         }
         .Tab(i) => { s.go(.Request, mut db)?; s.use_tab(i) }
         .CloseTab(i) => { s.go(.Request, mut db)?; s.close_tab(i) }
+        .TabStep(by) => if s.tabs.len() > 1 {
+            let n = s.tabs.len().to_i64()
+            let to = ((s.tab.to_i64() + by) % n + n) % n
+            s.go(.Request, mut db)?
+            s.use_tab(to.to_u64())
+        }
+        .TabsFrom(first) => s.tabs_from = .Some(first)
         .TabMenu(i) => {
             if i >= s.tabs.len() { return }
             s.go(.Request, mut db)?

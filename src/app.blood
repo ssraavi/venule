@@ -40,6 +40,8 @@ pub const SPLIT: f32 = 0.42
 pub enum Menu {
     None, Workspace, Environment, Method, Body, Auth, Lang, Grant, Rpc
     Tool, PluginKind, UsedFor, Keep, TextSize, Theme
+    /// Every open tab, to go to one.
+    AllTabs
     /// What to add to the collections, and what to do with the open page.
     Add, Page
     /// What to do with this row of the side list, which is open.
@@ -224,6 +226,10 @@ pub enum Msg {
     PluginOn
     Tab(u64)
     CloseTab(u64)
+    /// The next tab, or with -1 the one before. The last one goes round.
+    TabStep(i64)
+    /// The first tab to show, when not all of them fit.
+    TabsFrom(u64)
     GetToken
     DropToken
     GetSchema
@@ -389,6 +395,9 @@ pub struct App {
     home: str = ""
     tabs: Vec<Tab> = [Tab {}]
     tab: u64 = 0
+    /// The first tab shown, once the tabs were scrolled. Nothing keeps the
+    /// open one in view.
+    tabs_from: Option<u64> = .None
     /// Goes up with every new tab.
     uids: u64 = 0
     pre: venule.Code = venule.Code { lang: "js" }

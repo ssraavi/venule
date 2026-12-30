@@ -249,3 +249,59 @@ test "Preview follows the reply" {
         assert r.s.answer is .Reply
     }
 }
+
+test "every tab can be reached when not all of them fit" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let open = ui.key("root").child("under").child("main").child("open")
+        assert r.w.rect_of(open.child("all")) is .None
+        let i: u64 = 0
+        while r.s.tabs.len() < 12 && i < 20 {
+            r.tell(.NewRequest, mut db)
+            r.tell(.Url("n${r.s.tab}.test"), mut db)
+            i += 1
+        }
+        assert r.s.tabs.len() == 12 && r.s.tab == 11
+        // The button for all of them, and the open one is in view.
+        let .Some(_) = r.w.rect_of(open.child("all")) else {
+            assert false; return
+        }
+        assert r.w.rect_of(open.index(11)) is .Some(_)
+        assert r.w.rect_of(open.index(0)) is .None
+
+        // The wheel goes along them, until another tab opens.
+        let (first, _) = r.s.tabs_shown(5)
+        r.tell(.TabsFrom(0), mut db)
+        assert r.w.rect_of(open.index(0)) is .Some(_)
+        assert r.w.rect_of(open.index(11)) is .None
+        assert first > 0
+
+        // The list shows each one with its method, and goes to it.
+        r.tell(.Menu(.AllTabs), mut db)
+        let labels = r.s.tab_labels()
+        assert labels.len() == 12 && labels[3] == "GET  n3.test"
+        r.tell(.Pick(3), mut db)
+        assert r.s.tab == 3 && r.s.menu is .None && r.s.tabs_from is .None
+
+        // Ctrl-Tab and Ctrl-PageUp, and round from the last to the first.
+        let ctrl = ui.Mods { cmd: true }
+        r.does(.Key { key: .Tab, mods: ctrl }, mut db)
+        assert r.s.tab == 4
+        r.does(.Key { key: .PageUp, mods: ctrl }, mut db)
+        r.does(.Key { key: .Tab, mods: ui.Mods { cmd: true, shift: true } }
+            mut db)
+        assert r.s.tab == 2
+        r.tell(.Tab(11), mut db)
+        r.tell(.TabStep(1), mut db)
+        assert r.s.tab == 0
+        r.tell(.TabStep(-1), mut db)
+        assert r.s.tab == 11
+    }
+}

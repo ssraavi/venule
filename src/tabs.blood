@@ -126,6 +126,28 @@ pub fn App.tab_name(s: App, i: u64) -> str {
     if here { s.edited_request().title() } else { s.tabs[i].request.title() }
 }
 
+/// Each open tab as the list of all of them shows it: method, then name.
+pub fn App.tab_labels(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..s.tabs.len() {
+        let r = if i == s.tab { s.request } else { s.tabs[i].request }
+        out.push("${r.method}  ${s.tab_name(i)}")
+    }
+    out
+}
+
+/// Which tabs show when `fit` of them fit: the first and the one after the
+/// last.
+pub fn App.tabs_shown(s: App, fit: u64) -> (u64, u64) {
+    let n = s.tabs.len()
+    let most = if n > fit { n - fit } else { 0 }
+    let first = match s.tabs_from {
+        .Some(f) => std.num.min(f, most)
+        .None => if s.tab >= fit { s.tab + 1 - fit } else { 0 }
+    }
+    (first, std.num.min(first + fit, n))
+}
+
 /// Notes which tabs are open, for the next start.
 fn App.keep_tabs(mut s: App, mut db: venule.Store)
     needs { std.sys.Fs } fails { bsqlite.Error }

@@ -129,6 +129,9 @@ struct Choices {
 /// Something a menu can do.
 pub struct Doing { label: str, mark: Icon, msg: Msg }
 
+/// The most lines a menu shows before it scrolls.
+priv const MENU_ROWS: u64 = 14
+
 /// A menu in a box of its own width.
 fn choice(
     mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: Option<u64>,
@@ -183,6 +186,15 @@ fn icon_menu(
     s: App, mut v: ui.View<Msg>, key: str, i: Icon, name: str, menu: Menu,
     move deeds: Vec<Doing>,
 ) {
+    let c = Choices { w: 210.0, deeds: move deeds }
+    icon_choices(s, mut v, key, i, name, menu, c)
+}
+
+/// A menu behind an icon, of any lines.
+fn icon_choices(
+    s: App, mut v: ui.View<Msg>, key: str, i: Icon, name: str, menu: Menu,
+    c: Choices,
+) {
     let open = s.menu == menu
     let whole = ui.Box {
         w: .Fixed(HIT), h: .Fixed(HIT), gap: 4.0, align: .End
@@ -194,11 +206,7 @@ fn icon_menu(
             let id = v.scope_id().child("action")
             if !open && v.is_hovered(id) { tip(mut v, name, .End) }
         }
-        if open {
-            menu_items(s, mut v, .Fixed(210.0), Choices {
-                w: 210.0, deeds: move deeds
-            })
-        }
+        if open { menu_items(s, mut v, .Fixed(c.w), c) }
     }
 }
 
@@ -214,43 +222,14 @@ priv fn menu_items(s: App, mut v: ui.View<Msg>, w: ui.Sizing, c: Choices) {
         blocks_input: false
     })
     let icons = !c.deeds.is_empty()
-    v.col("menu", ui.Box { w, h: .Hug, gap: 2.0, style: look }) { mut v =>
-        for i in 0..count {
-            if i == n && n > 0 { rule(mut v, "split") }
-            // What takes something away stands apart.
-            let last = i + 1 == count && i > n
-            if last && c.deeds[i - n].mark == .Trash { rule(mut v, "apart") }
-            let on = c.at == .Some(i)
-            let (label, mark): (str, Option<Icon>) = if i >= n {
-                (c.deeds[i - n].label.clone(), .Some(c.deeds[i - n].mark))
-            } else { (c.labels[i].clone(), if on { .Some(.Fit) }
-                else { .None }) }
-            v.stack_ix(i, ui.Box { h: .Fixed(HIT) }) { mut v =>
-                let id = v.scope_id().child("item")
-                let here = s.menu_at == .Some(i)
-                let st = v.style(ui.Style {
-                    font: ui.Font.sized(12.5, ui.FACE_REGULAR)
-                    radius: 5.0, pad: ui.Insets {
-                        left: if icons { 30.0 } else { 8.0 }
-                        top: 5.0, right: 8.0, bottom: 5.0
-                    }
-                    bg: .Some(if on || here { rgb(RAISED) }
-                        else { ui.Color.clear() })
-                    border: .Some(if here { rgb(ACCENT) }
-                        else { ui.Color.clear() })
-                    border_w: 1.0, hover_bg: .Some(rgb(RAISED)), focus_for: id
-                    color: .Some(rgb(if on || i >= n { INK } else { SOFT }))
-                })
-                v.button_box("item", label, .Fill, .Fill, st, .Pick(i))
-                if i < n {
-                    v.describe(if on { ui.SELECTABLE | ui.SELECTED }
-                        else { ui.SELECTABLE }, "")
-                }
-                if icons && mark is .Some(m) {
-                    icon_over(mut v, m, 14.0, 8.0, QUIET)
-                }
-            }
-        }
+    // A long one scrolls, so that it stays inside the window.
+    if count > MENU_ROWS {
+        let h = MENU_ROWS.to_f32() * (HIT + 2.0) + 8.0
+        let b = ui.Box { w, h: .Fixed(h), gap: 2.0, style: look }
+        v.scroll("menu", b) { mut v => menu_lines(s, mut v, c, icons) }
+    } else {
+        let b = ui.Box { w, h: .Hug, gap: 2.0, style: look }
+        v.col("menu", b) { mut v => menu_lines(s, mut v, c, icons) }
     }
     let none = ui.Mods {}
     let at = if s.menu_at is .Some(_) { s.menu_at } else { c.at }
@@ -259,4 +238,46 @@ priv fn menu_items(s: App, mut v: ui.View<Msg>, w: ui.Sizing, c: Choices) {
     v.key(.Up, none, .MenuTo(if at is .Some(i) { (i + count - 1) % count }
         else { count - 1 }))
     if s.menu_at is .Some(i) { v.key(.Enter, none, .Pick(i)) }
+}
+
+/// The lines of a menu.
+priv fn menu_lines(s: App, mut v: ui.View<Msg>, c: Choices, icons: bool) {
+    let n = c.labels.len()
+    let count = n + c.deeds.len()
+    for i in 0..count {
+        if i == n && n > 0 { rule(mut v, "split") }
+        // What takes something away stands apart.
+        let last = i + 1 == count && i > n
+        if last && c.deeds[i - n].mark == .Trash { rule(mut v, "apart") }
+        let on = c.at == .Some(i)
+        let (label, mark): (str, Option<Icon>) = if i >= n {
+            (c.deeds[i - n].label.clone(), .Some(c.deeds[i - n].mark))
+        } else { (c.labels[i].clone(), if on { .Some(.Fit) }
+            else { .None }) }
+        v.stack_ix(i, ui.Box { h: .Fixed(HIT) }) { mut v =>
+            let id = v.scope_id().child("item")
+            let here = s.menu_at == .Some(i)
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                radius: 5.0, pad: ui.Insets {
+                    left: if icons { 30.0 } else { 8.0 }
+                    top: 5.0, right: 8.0, bottom: 5.0
+                }
+                bg: .Some(if on || here { rgb(RAISED) }
+                    else { ui.Color.clear() })
+                border: .Some(if here { rgb(ACCENT) }
+                    else { ui.Color.clear() })
+                border_w: 1.0, hover_bg: .Some(rgb(RAISED)), focus_for: id
+                color: .Some(rgb(if on || i >= n { INK } else { SOFT }))
+            })
+            v.button_box("item", label, .Fill, .Fill, st, .Pick(i))
+            if i < n {
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED }
+                    else { ui.SELECTABLE }, "")
+            }
+            if icons && mark is .Some(m) {
+                icon_over(mut v, m, 14.0, 8.0, QUIET)
+            }
+        }
+    }
 }

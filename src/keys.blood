@@ -116,6 +116,32 @@ fn shortcuts(s: App, mut v: ui.View<Msg>) {
     // Another way to a new tab. The first one for a key counts.
     v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .NewRequest)
     v.key(.Escape, ui.Mods {}, .Cancel)
+    tab_keys(mut v)
+}
+
+/// What goes to the next tab and the one before, as in a browser.
+pub const TAB_KEYS: [(str, str, str); 2] = [
+    ("Next tab", "Ctrl-Tab, Ctrl-PageDown", "Cmd-Shift-]")
+    ("Tab before", "Ctrl-Shift-Tab, Ctrl-PageUp", "Cmd-Shift-[")
+]
+
+priv fn tab_keys(mut v: ui.View<Msg>) {
+    // Ctrl is Control on a Mac, and comes as Command elsewhere.
+    let ctrl = if venule.MAC { ui.Mods { ctrl: true } }
+        else { ui.Mods { cmd: true } }
+    let up = if venule.MAC { ui.Mods { ctrl: true, shift: true } }
+        else { ui.Mods { cmd: true, shift: true } }
+    v.key(.Tab, ctrl, .TabStep(1))
+    v.key(.PageDown, ctrl, .TabStep(1))
+    v.key(.Tab, up, .TabStep(-1))
+    v.key(.PageUp, ctrl, .TabStep(-1))
+    if !venule.MAC { return }
+    // With Shift, the brackets can come as braces.
+    let cmd = ui.Mods { cmd: true, shift: true }
+    let next: Vec<u32> = [']', '}']
+    let back: Vec<u32> = ['[', '{']
+    for ch in next { v.key(.Char { ch }, cmd, .TabStep(1)) }
+    for ch in back { v.key(.Char { ch }, cmd, .TabStep(-1)) }
 }
 
 /// The shortcut for sending, in words.

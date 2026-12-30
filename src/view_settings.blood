@@ -76,6 +76,14 @@ fn shortcuts_page(s: App, mut v: ui.View<Msg>) {
                 say(mut v, "trouble", s.key_trouble(i), BAD)
             }
         }
+        for i in 0..TAB_KEYS.len() {
+            let (label, keys, mac) = TAB_KEYS[i].clone()
+            v.row_ix(DEEDS.len() + i, setting_line()) { mut v =>
+                setting_name(mut v, label)
+                let all = if venule.MAC { "$keys, $mac" } else { keys }
+                say(mut v, "keys", all, SOFT)
+            }
+        }
     }
 }
 
