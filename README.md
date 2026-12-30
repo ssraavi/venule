@@ -3,7 +3,7 @@
 A desktop API client written in [Blood](https://blood-lang.org). It works
 offline, needs no account and keeps your requests on your computer.
 
-![Venule showing a reply](docs/venule.png)
+![Venule showing a reply](docs/venule.gif)
 
 > **Early version.** Tested on Linux x64. The macOS and Windows code has
 > never been run.
