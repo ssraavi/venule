@@ -223,6 +223,7 @@ priv fn App.set_field(mut s: App, f: Field, text: str) {
             s.keys[i] = text.clone()
         }
         .Filter => { s.filter = text.clone(); s.lay_out() }
+        .VarFilter => s.var_filter = text.clone()
         .Palette => { s.palette = .Some(text.clone()); s.menu_at = .None }
         .Method => s.request.method = text.trim()
         .Tags => s.request.tags = text.clone()

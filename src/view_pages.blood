@@ -56,6 +56,17 @@ fn vars_page(s: App, mut v: ui.View<Msg>) {
     let how = "Write {{name}} in a request to use one. "
     how.push("Secret values stay out of the database.")
     v.text("how", how, st)
+    // Only a long list gets a filter, so short ones look as they did.
+    if s.rows(.Vars).len() >= 8 || !s.var_filter.is_empty() {
+        let pad = v.style(ui.Style {
+            pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 0.0 }
+        })
+        v.row("sift", ui.Box { h: .Hug, style: pad }) { mut v =>
+            let hint = "Filter by name or value"
+            entry(mut v, "filter", hint, .Fixed(260.0), s.var_filter
+                .VarFilter)
+        }
+    }
     rows(s, mut v, .Vars)
 }
 

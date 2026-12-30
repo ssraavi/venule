@@ -388,6 +388,24 @@ priv fn App.handle(
             s.go(.Move, mut db)?
         }
         .MoveHere(to) => s.move_here(to, mut db)?
+        .KvMenu { list, at } => {
+            s.menu = .KvRow(list, at)
+            s.menu_at = .None
+        }
+        .EnvRowMenu(i) => {
+            if i < 2 || i - 2 >= s.environments.len() { return }
+            s.go(.Environment(s.environments[i - 2].id), mut db)?
+            s.menu = .Row(i)
+            s.menu_at = .None
+            s.sure = false
+        }
+        .UseEnvironment(id) => {
+            s.environment = id
+            db.use_environment(s.workspace, s.environment)?
+        }
+        .CopyEnvTo(ws) => s.copy_environment(ws, mut db)?
+        .AddVarsFrom(id) => s.add_vars_from(id, mut cmds)
+        .VarTo { at, to, keep } => s.var_to(at, to, keep, mut cmds, mut db)?
         .CopyCurl => {
             let made: Result<venule.Call, venule.Refused> = try s.make_call()
             match made {
@@ -655,7 +673,7 @@ fn App.pick(
         return
     }
     match menu {
-        .None | .Add | .Page | .Row(_) | .Tab(_) | .Pane => {}
+        .None | .Add | .Page | .Row(_) | .Tab(_) | .Pane | .KvRow(_, _) => {}
         .MoveSpace => if i < s.workspaces.len() {
             s.move_space = s.workspaces[i].id
             s.move_folders = db.folders(s.move_space)?
@@ -790,6 +808,12 @@ priv fn App.pasted_address(mut s: App) {
 }
 
 priv fn change_row(mut rows: Vec<venule.Kv>, at: u64, move edit: RowEdit) {
+    let places = edit is .Up || edit is .Down || edit is .Top
+        || edit is .Bottom || edit is .Copy
+    if places {
+        place_row(mut rows, at, edit)
+        return
+    }
     // The row after the last one is where a new one is typed.
     if at >= rows.len() { rows.push(venule.Kv {}) }
     let i = std.num.min(at, rows.len() - 1)
@@ -800,7 +824,36 @@ priv fn change_row(mut rows: Vec<venule.Kv>, at: u64, move edit: RowEdit) {
         .Secret => rows[i].secret = !rows[i].secret
         .File => { rows[i].file = !rows[i].file; rows[i].value = "" }
         .Remove => { let _ = try rows.remove(i) }
+        _ => {}
     }
+}
+
+/// Moves a row, or copies it beside itself.
+priv fn place_row(mut rows: Vec<venule.Kv>, at: u64, edit: RowEdit) {
+    let n = rows.len()
+    if at >= n { return }
+    let to = match edit {
+        .Up => if at == 0 { return } else { at - 1 }
+        .Down => if at + 1 >= n { return } else { at + 1 }
+        .Top => 0
+        .Bottom => n - 1
+        _ => n
+    }
+    let out: Vec<venule.Kv> = []
+    if to == n {
+        for i in 0..n {
+            out.push(rows[i].clone())
+            if i == at { out.push(rows[i].clone()) }
+        }
+    } else {
+        let rest: Vec<venule.Kv> = []
+        for i in 0..n { if i != at { rest.push(rows[i].clone()) } }
+        for i in 0..rest.len() + 1 {
+            if i == to { out.push(rows[at].clone()) }
+            if i < rest.len() { out.push(rest[i].clone()) }
+        }
+    }
+    rows = move out
 }
 
 fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {

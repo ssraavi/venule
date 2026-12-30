@@ -49,6 +49,8 @@ pub enum Menu {
     Pane
     /// The workspace to move something to.
     MoveSpace
+    /// What to do with a row of a list such as the variables.
+    KvRow(Rows, u64)
 }
 
 /// Where the menu of a pane was asked for, in the pane.
@@ -81,7 +83,13 @@ pub const CHOICE_LABELS: [str; 11] = [
 @derive(Copy, Eq)
 pub enum Rows { Query, Headers, Fields, Vars, Defaults, Saves }
 
-pub enum RowEdit { Key(str), Value(str), Toggle, Secret, File, Remove }
+pub enum RowEdit {
+    Key(str), Value(str), Toggle, Secret, File, Remove
+    /// Moves it one up or down, or to the top or the bottom.
+    Up, Down, Top, Bottom
+    /// Puts a copy of it right after it.
+    Copy
+}
 
 @derive(Copy, Eq)
 pub enum AuthField {
@@ -94,7 +102,7 @@ pub enum AuthField {
 pub enum Field {
     Proxy, NoProxy, Cert, Key, Pass, Sync, Turns, Delay, Data, Port
     BackupPassword, Filter, Palette, Method, Tags, Team, Visits
-    AtOnce, GqlFind, Shortcut(u64)
+    AtOnce, GqlFind, Shortcut(u64), VarFilter
 }
 
 /// The fields of a mock rule.
@@ -144,6 +152,17 @@ pub enum Msg {
     /// the workspace chosen there, or to its top.
     MoveOpen
     MoveHere(Option<i64>)
+    /// The menu of row `at` of a list, or of row `i` of the environments.
+    KvMenu { list: Rows, at: u64 }
+    EnvRowMenu(u64)
+    UseEnvironment(Option<i64>)
+    /// Copies the open environment to another workspace, or takes in the
+    /// variables of another environment that it doesn't have yet.
+    CopyEnvTo(i64)
+    AddVarsFrom(i64)
+    /// Copies variable `at` of the open environment to another one, or
+    /// moves it there.
+    VarTo { at: u64, to: i64, keep: bool }
     /// Copies the open request as a curl command.
     CopyCurl
     /// A new request in the folder of row `i`.
@@ -367,6 +386,8 @@ pub struct App {
     tested: venule.Outcome = venule.Outcome {}
     checks: venule.Code = venule.Code { editable: false }
     filter: str = ""
+    /// Only the variables with this in their name or value are shown.
+    var_filter: str = ""
     hex: bool = false
     shown: Shown = Shown {}
     /// Where Blood Browser is, or nothing.

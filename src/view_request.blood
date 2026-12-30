@@ -241,12 +241,32 @@ fn rows(s: App, mut v: ui.View<Msg>, list: Rows) {
 
 fn row_list(s: App, mut v: ui.View<Msg>, list: Rows) {
     let all = s.rows(list)
+    let words = venule.lowercase(s.var_filter.trim())
     for i in 0..all.len() + 1 {
         let kv = if i < all.len() { all[i].clone() } else { venule.Kv {} }
+        let real = i < all.len()
+        if real && list is .Vars && !words.is_empty() {
+            let text = venule.lowercase("${kv.key}\n${kv.value}")
+            if kv.secret { text = venule.lowercase(kv.key) }
+            if !text.contains(words) { continue }
+        }
         let line = ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }
         v.row_ix(i, line) { mut v =>
-            one_row(s, mut v, list, i, kv, i < all.len())
+            one_row(s, mut v, list, i, kv, real)
+            if real && s.menu == .KvRow(list, i) { kv_menu(s, mut v, list, i) }
         }
+        if real { v.on_right_click(.KvMenu { list, at: i }) }
+    }
+}
+
+/// The menu of a row of a list, under the row and in line with its end.
+priv fn kv_menu(s: App, mut v: ui.View<Msg>, list: Rows, i: u64) {
+    let none = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .End }
+    v.col("menu", none) { mut v =>
+        v.spacer("under", .Fixed(1.0), .Fixed(17.0))
+        menu_items(s, mut v, .Fixed(210.0), Choices {
+            w: 210.0, deeds: s.kv_deeds(list, i)
+        })
     }
 }
 

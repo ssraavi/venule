@@ -578,3 +578,86 @@ test "requests, folders and collections move, also to another workspace" {
         assert db.environments(other)?.len() == 1
     }
 }
+
+test "variables move, copy and filter, and environments copy" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let vars: Vec<venule.Kv> = [
+            venule.Kv.of("a", "1"), venule.Kv.of("b", "2")
+            venule.Kv { secret: true, ..venule.Kv.of("c", "hunter2") }
+        ]
+        let dev = db.add_environment(1, "Dev", vars)?
+        let live = db.add_environment(1, "Live", [venule.Kv.of("b", "9")])?
+        let other = db.add_workspace("Other")?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+
+        // A right-click on an environment row opens it with its menu.
+        r.tell(.Panel(.Environments), mut db)
+        r.tell(.EnvRowMenu(2), mut db)
+        assert r.s.page == .Environment(dev) && r.s.menu == .Row(2)
+        let first = r.s.row_deeds()
+        assert first[0].label == "Use" && first[1].label == "Duplicate"
+        assert first[2].label == "Copy to Other"
+        assert first[3].label == "Add variables from Live"
+        r.tell(.Pick(0), mut db)
+        assert r.s.environment == .Some(dev)
+
+        // Rows move and copy.
+        r.tell(.Row { list: .Vars, at: 2, edit: .Top }, mut db)
+        assert var_names(r.s) == ["c", "a", "b"]
+        r.tell(.Row { list: .Vars, at: 0, edit: .Down }, mut db)
+        assert var_names(r.s) == ["a", "c", "b"]
+        r.tell(.Row { list: .Vars, at: 0, edit: .Copy }, mut db)
+        assert var_names(r.s) == ["a", "a", "c", "b"]
+        r.tell(.Row { list: .Vars, at: 1, edit: .Remove }, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Bottom }, mut db)
+        assert var_names(r.s) == ["c", "b", "a"]
+        r.tell(.KvMenu { list: .Vars, at: 1 }, mut db)
+        let lines: Vec<str> = []
+        for d in r.s.kv_deeds(.Vars, 1) { lines.push(d.label.clone()) }
+        assert lines.contains("Move up") && lines.contains("Move down")
+            && lines.contains("Copy to Live") && lines.contains("Move to Live")
+        assert lines[lines.len() - 1] == "Remove"
+        // The query rows have the same, without variable lines.
+        r.s.request.query = [venule.Kv.of("q", "1"), venule.Kv.of("p", "2")]
+        let q: Vec<str> = []
+        for d in r.s.kv_deeds(.Query, 0) { q.push(d.label.clone()) }
+        assert !q.contains("Make secret") && q.contains("Move down")
+
+        // b goes to Live in place of its own b; a moves there.
+        r.tell(.VarTo { at: 1, to: live, keep: true }, mut db)
+        r.tell(.VarTo { at: 2, to: live, keep: false }, mut db)
+        assert var_names(r.s) == ["c", "b"]
+        let there = db.environments(1)?
+        for e in there {
+            if e.id != live { continue }
+            assert e.vars.len() == 2 && e.vars[0] == venule.Kv.of("b", "2")
+        }
+        r.tell(.Page(.Environment(live)), mut db)
+        r.tell(.AddVarsFrom(dev), mut db)
+        assert r.s.said.contains("Added 1")
+        assert var_names(r.s) == ["b", "a", "c"]
+
+        // A copy in another workspace keeps its secret.
+        r.tell(.Page(.Environment(dev)), mut db)
+        r.tell(.CopyEnvTo(other), mut db)
+        let copied = db.environments(other)?
+        assert copied.len() == 1 && copied[0].name == "Dev"
+            && copied[0].vars[0].value == "hunter2"
+
+        r.tell(.Field { field: .VarFilter, text: "c" }, mut db)
+        assert r.s.var_filter == "c"
+    }
+}
+
+priv fn var_names(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for kv in s.rows(.Vars) { out.push(kv.key.clone()) }
+    out
+}

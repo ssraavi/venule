@@ -259,6 +259,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
                         s.add_deeds())
                 }
                 .Environments => {
+                    bare(mut v, "import", .Import, "Import", .Page(.Import))
                     bare(mut v, "add", .Plus, "New environment"
                         .NewEnvironment)
                 }
@@ -564,9 +565,12 @@ priv fn environment_row(s: App, mut v: ui.View<Msg>, l: Listed, i: u64) {
     let on = s.page == .Environment(e.id)
     v.row_ix(i, side_row(mut v, on, 0)) { mut v =>
         row_does(s, mut v, l, i, on, .Page(.Environment(e.id)))
+        v.on_right_click(.EnvRowMenu(i))
+        v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .EnvRowMenu(i))
         icon(mut v, "mark", .Environment, 14.0, QUIET)
         row_name(mut v, environment_name(e), on)
         if s.environment == .Some(e.id) { say(mut v, "on", "in use", GOOD) }
+        row_menu(s, mut v, i)
     }
 }
 
