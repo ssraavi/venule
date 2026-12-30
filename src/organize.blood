@@ -131,7 +131,7 @@ priv fn App.move_to(mut s: App, n: Node, to: Drop, mut db: venule.Store)
             if t.open == .Some(id) { t.folder = .Some(folder) }
         }
         if s.open == .Some(id) { s.folder = .Some(folder) }
-        let _ = s.folded.remove(folder)
+        s.fold(folder, false)
         s.relist(mut db)?
         return
     }
@@ -150,7 +150,7 @@ priv fn App.move_to(mut s: App, n: Node, to: Drop, mut db: venule.Store)
     let ids: Vec<i64> = []
     for f in s.folders { if f.parent == parent { ids.push(f.id) } }
     db.place_folder(id, parent, put_beside(ids, id, beside, after))?
-    if parent is .Some(p) { let _ = s.folded.remove(p) }
+    if parent is .Some(p) { s.fold(p, false) }
     s.relist(mut db)?
 }
 
@@ -422,7 +422,7 @@ fn App.move_here(mut s: App, to: Option<i64>, mut db: venule.Store)
         ids.push(m.id)
         db.place_folder(m.id, to, ids)?
     }
-    if to is .Some(f) { let _ = s.folded.remove(f) }
+    if to is .Some(f) { s.fold(f, false) }
     s.relist(mut db)?
     if away {
         let where_ = ""
@@ -579,4 +579,33 @@ fn App.bring_back(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
             s.touched(mut cmds)
         }
     }
+}
+
+/// Folds folder `id`, or opens it.
+fn App.fold(mut s: App, id: i64, shut: bool) {
+    let changed = if shut { s.folded.insert(id) } else { s.folded.remove(id) }
+    if changed { s.folds_changed = true }
+}
+
+/// Reads which folders of the workspace are folded, once for each one.
+fn App.read_folds(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if s.folds_for == s.workspace { return }
+    s.folds_for = s.workspace
+    s.folds_changed = false
+    s.folded = Set.new()
+    let saved = db.setting("folded/${s.workspace}")?
+    let ids: Option<Vec<i64>> = try std.json.decode<Vec<i64>>(saved)
+    for id in ids ?? [] { let _ = s.folded.insert(id) }
+}
+
+/// Saves which folders of the workspace are folded.
+fn App.keep_folds(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    s.folds_changed = false
+    let ids: Vec<i64> = []
+    for f in s.folders { if s.folded.contains(f.id) { ids.push(f.id) } }
+    db.set_setting("folded/${s.workspace}", std.json.encode(ids))?
 }

@@ -26,6 +26,7 @@ pub fn App.reload(mut s: App, mut db: venule.Store)
     let sync = db.setting("sync/${s.workspace}")?
     s.sync_live = sync.starts_with("live ")
     s.sync = if s.sync_live { sync[5..sync.len()].clone() } else { sync }
+    s.read_folds(mut db)?
     s.relist(mut db)?
 }
 
@@ -84,7 +85,11 @@ pub fn App.update(
     let quit = msg is .Quit
     let done: Result<(), bsqlite.Error> =
         try s.handle(move msg, mut cmds, mut db)
+    let kept: Result<(), bsqlite.Error> = if s.folds_changed {
+        try s.keep_folds(mut db)
+    } else { .Ok(()) }
     if done is .Err(e) { s.trouble = trouble_of(e) }
+    else if kept is .Err(e) { s.trouble = trouble_of(e) }
     else if db.lost_secret() {
         s.trouble = "No keychain here. Secrets last until you quit."
     }
@@ -362,7 +367,7 @@ priv fn App.handle(
         }
         .SideWheel(dy) => s.side_top = std.num.max(s.side_top + dy, 0.0)
         .Fold(id) => {
-            if !s.folded.remove(id) { let _ = s.folded.insert(id) }
+            s.fold(id, !s.folded.contains(id))
             s.arrange()
         }
         .Open(id) => s.open_request(id, mut db)?
@@ -424,15 +429,11 @@ priv fn App.handle(
         }
         .FoldBelow(id) => {
             let shut = !s.folded.contains(id)
-            for f in s.below(id) {
-                if shut { let _ = s.folded.insert(f) }
-                else { let _ = s.folded.remove(f) }
-            }
+            for f in s.below(id) { s.fold(f, shut) }
             s.arrange()
         }
         .FoldAll(shut) => {
-            s.folded = Set.new()
-            if shut { for f in s.folders { let _ = s.folded.insert(f.id) } }
+            for f in s.folders { s.fold(f.id, shut) }
             s.arrange()
         }
         .DragRow { row, kind, y, dy } => s.drag_row(row, kind, y, dy, mut db)?
@@ -471,7 +472,7 @@ priv fn App.handle(
             let name = if parent is .None { "New collection" }
                 else { "New folder" }
             let id = db.add_folder(s.workspace, parent, name)?
-            if parent is .Some(p) { let _ = s.folded.remove(p) }
+            if parent is .Some(p) { s.fold(p, false) }
             s.relist(mut db)?
             s.go(.Folder(id), mut db)?
         }
@@ -1167,6 +1168,8 @@ fn App.bring_in(mut s: App, all: venule.Incoming, mut db: venule.Store)
     needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
 {
     s.incoming = .None
+    let had: Set<i64> = Set.new()
+    for f in s.folders { let _ = had.insert(f.id) }
     let (n, e) = db.take_in(s.workspace, all)?
     s.report = "Imported $n ${if n == 1 { "request" } else { "requests" }}"
     if e > 0 {
@@ -1180,6 +1183,11 @@ fn App.bring_in(mut s: App, all: venule.Incoming, mut db: venule.Store)
     s.environments = db.environments(s.workspace)?
     s.panel = if n == 0 && e > 0 { .Environments } else { .Collections }
     s.relist(mut db)?
+    // What came in shows its first level, and what is below that is folded.
+    for f in s.folders.clone() {
+        if !had.contains(f.id) && f.parent is .Some(_) { s.fold(f.id, true) }
+    }
+    s.arrange()
 }
 
 /// The value the filter shows, if it is a path to one.

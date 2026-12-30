@@ -130,7 +130,7 @@ test "menus and lists work with the keyboard" {
         press(mut r, .Left, mut db)
         assert r.s.folded.contains(r.s.folders[0].id)
         press(mut r, .Right, mut db)
-        assert r.s.folded.is_empty()
+        assert !r.s.folded.contains(r.s.folders[0].id)
         press(mut r, .Enter, mut db)
         assert r.s.page == .Folder(r.s.folders[0].id)
 

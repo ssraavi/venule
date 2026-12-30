@@ -358,6 +358,10 @@ pub struct App {
     search: str = ""
     nodes: Vec<Node> = []
     folded: Set<i64> = Set.new()
+    /// The workspace `folded` was read for, and whether it changed since it
+    /// was last saved.
+    folds_for: i64 = -1
+    folds_changed: bool = false
     side_top: f32 = 0.0
     drag: Option<Drag> = .None
     /// The requests that have what is searched for inside them.
