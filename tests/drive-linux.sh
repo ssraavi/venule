@@ -95,6 +95,7 @@ start
 import_ "$here/collection.json"
 shot import
 
+click 120 169                           # Users comes in folded
 click 150 192                           # Users / Add a user
 key ctrl+Return; sleep 1
 has '日本語 é' 'sending an imported body'
