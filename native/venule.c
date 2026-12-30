@@ -143,6 +143,12 @@ void venule_bar_press(uint32_t clicks) {
     }
     if (deed) tell(window, deed, NULL);
 }
+
+void venule_give_way(void) {
+    id app = ask((id)objc_getClass("NSApplication"), "sharedApplication");
+    ask(app, "deactivate");
+}
 #else
 void venule_bar_press(uint32_t clicks) { (void)clicks; }
+void venule_give_way(void) {}
 #endif

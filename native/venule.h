@@ -16,4 +16,8 @@ uint64_t venule_own_path(uint8_t *out, size_t out_len);
 /* What a Mac does for a press on a window's title bar: moves the window with
  * the pointer, or, on a second click, does what the system settings say. */
 void venule_bar_press(uint32_t clicks);
+/* Stops being the active program, so that a dialog that another program is
+ * about to show comes to the front. Newer Macs keep a program from taking
+ * the front unless the one there gives way. */
+void venule_give_way(void);
 #endif
