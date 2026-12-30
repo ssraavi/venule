@@ -192,7 +192,9 @@ priv fn Engine.dialogs(
 }
 
 priv fn Engine.sockets(mut e: Engine, mut s: App) -> bool
-    needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Random }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Random
+    }
 {
     let news = false
     if std.mem.replace(mut s.socket, .None) is .Some(wish) {

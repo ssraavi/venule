@@ -43,7 +43,9 @@ fn host_port(url: str) -> (str, u16) {
 }
 
 pub fn Socket.open(c: Call) -> Socket
-    needs { std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Random }
+    needs {
+        std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Random
+    }
     fails { Refused }
 {
     let url = c.url.clone()
@@ -90,7 +92,18 @@ pub fn Socket.open(c: Call) -> Socket
         fd: .None, tls: .None, ws, lines: [], over: false
     }
     if secure {
-        match try std.sys.spawn_io(tls_command(c, host, port),
+        let program = "openssl"
+        if MAC {
+            let .Some(found) = openssl_path(MAC_OPENSSL) else {
+                Socket.drop(move s)
+                let why = "Secure WebSockets need OpenSSL. The one that comes "
+                why.push("with macOS can't check the server's name. Run: ")
+                why.push("brew install openssl")
+                fail Refused { why }
+            }
+            program = found
+        }
+        match try std.sys.spawn_io(tls_command(program, c, host, port),
             std.sys.SpawnOptions {
             stdin: .Pipe, stdout: .Capture, stderr: .Capture
             own_group: true, reset_sigpipe: true
@@ -124,7 +137,23 @@ pub fn Socket.open(c: Call) -> Socket
     fail Refused { why: "Could not connect to $host" }
 }
 
-priv fn tls_command(c: Call, host: str, port: u16) -> std.sys.Command {
+/// The first OpenSSL that can check a server's name. The one that comes with
+/// a Mac can't, and an app started from the Dock finds no other by itself.
+fn openssl_path(places: [str]) -> Option<str> needs { std.sys.Fs } {
+    for place in places {
+        if std.sys.Fs.exists(place) ?? false { return .Some(place.clone()) }
+    }
+    .None
+}
+
+priv const MAC_OPENSSL: [str; 3] = [
+    "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl"
+    "/opt/local/bin/openssl"
+]
+
+priv fn tls_command(program: str, c: Call, host: str, port: u16)
+    -> std.sys.Command
+{
     let named = !host.contains(":")
     let digits = true
     for i in 0..host.len() {
@@ -134,7 +163,7 @@ priv fn tls_command(c: Call, host: str, port: u16) -> std.sys.Command {
     let ip = digits || !named
     let place = if named { "$host:$port" } else { "[$host]:$port" }
     let words: Vec<str> = [
-        "openssl", "s_client", "-quiet", "-connect", place
+        program.clone(), "s_client", "-quiet", "-connect", place
     ]
     if !ip { words.push("-servername"); words.push(host.clone()) }
     if c.options.verify {

@@ -56,6 +56,8 @@ priv fn run(mut s: App, mut db: venule.Store, own: str)
         kind: .Standard {
             initial_size: ui.Size { w: 1240.0, h: 800.0 }
             min: .Some(ui.Size { w: 940.0, h: 560.0 })
+            // Leaves Command-W to the tabs. Command-Shift-W closes the window.
+            tabbed: true
         }
         capacity: 1024
     }

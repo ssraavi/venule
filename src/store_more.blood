@@ -33,7 +33,7 @@ pub fn Store.save_transport(mut s: Store, workspace: i64, t: Transport)
 }
 
 pub fn Store.token(mut s: Store, id: str) -> Token needs { Vault } {
-    let text = s.held.lookup(id) ?? Vault.get(id) ?? ""
+    let text = s.held.lookup(id) ?? Vault.get(s.slot(id)) ?? ""
     let read: Option<Token> = try std.json.decode<Token>(text)
     read ?? Token {}
 }
@@ -41,7 +41,7 @@ pub fn Store.token(mut s: Store, id: str) -> Token needs { Vault } {
 pub fn Store.save_token(mut s: Store, id: str, t: Token) needs { Vault } {
     let text = std.json.encode(t)
     if s.held.lookup(id) == .Some(text.clone()) { return }
-    let _ = Vault.set(id, text)
+    let _ = Vault.set(s.slot(id), text)
     s.held.insert(id.clone(), text.clone())
 }
 
