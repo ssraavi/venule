@@ -96,6 +96,19 @@ pub fn App.row_deeds(s: App) -> Vec<Doing> {
                 label: "Run", mark: .Play, msg: .Page(.Runner(id))
             })
         }
+        .Environment(id) => {
+            let on = s.environment == .Some(id)
+            out.push(if on {
+                Doing {
+                    label: "Stop using", mark: .Close
+                    msg: .UseEnvironment(.None)
+                }
+            } else {
+                Doing {
+                    label: "Use", mark: .Fit, msg: .UseEnvironment(.Some(id))
+                }
+            })
+        }
         .Request => {
             if s.open is .None { return out }
             out.push(Doing { label: "Send", mark: .Play, msg: .Send })
@@ -106,6 +119,55 @@ pub fn App.row_deeds(s: App) -> Vec<Doing> {
         _ => return out
     }
     for d in s.page_deeds() { out.push(d.clone()) }
+    out
+}
+
+/// A line of a row's menu that changes the row.
+priv fn kv_line(
+    label: str, mark: Icon, list: Rows, at: u64, move edit: RowEdit,
+) -> Doing {
+    let msg: Msg = .Row { list, at, edit: move edit }
+    Doing { label: label.clone(), mark, msg: move msg }
+}
+
+/// What the menu of a row of a list offers: moving it, and for a variable
+/// of an environment, copying or moving it to another one.
+pub fn App.kv_deeds(s: App, list: Rows, at: u64) -> Vec<Doing> {
+    let all = s.rows(list)
+    let out: Vec<Doing> = []
+    if at >= all.len() { return out }
+    if at > 0 {
+        out.push(kv_line("Move up", .Up, list, at, .Up))
+        out.push(kv_line("Move to top", .Up, list, at, .Top))
+    }
+    if at + 1 < all.len() {
+        out.push(kv_line("Move down", .Down, list, at, .Down))
+        out.push(kv_line("Move to bottom", .Down, list, at, .Bottom))
+    }
+    out.push(kv_line("Duplicate", .Copy, list, at, .Copy))
+    let kv = all[at].clone()
+    let flip = if kv.on { "Turn off" } else { "Turn on" }
+    out.push(kv_line(flip, .Fit, list, at, .Toggle))
+    if list is .Vars {
+        let label = if kv.secret { "Make plain" } else { "Make secret" }
+        let mark: Icon = if kv.secret { .Unlock } else { .Lock }
+        out.push(kv_line(label, mark, list, at, .Secret))
+    }
+    if list is .Vars && s.page is .Environment(id) {
+        for e in s.environments {
+            if e.id == id { continue }
+            let name = environment_name(e)
+            out.push(Doing {
+                label: "Copy to $name", mark: .Copy
+                msg: .VarTo { at, to: e.id, keep: true }
+            })
+            out.push(Doing {
+                label: "Move to $name", mark: .Export
+                msg: .VarTo { at, to: e.id, keep: false }
+            })
+        }
+    }
+    out.push(kv_line("Remove", .Trash, list, at, .Remove))
     out
 }
 
@@ -211,7 +273,23 @@ pub fn App.page_deeds(s: App) -> Vec<Doing> {
                 })
             }
         }
-        .Environment(_) => out.push(copy)
+        .Environment(id) => {
+            out.push(copy)
+            for w in s.workspaces {
+                if w.id == s.workspace { continue }
+                out.push(Doing {
+                    label: "Copy to ${w.name}", mark: .Workspace
+                    msg: .CopyEnvTo(w.id)
+                })
+            }
+            for e in s.environments {
+                if e.id == id { continue }
+                out.push(Doing {
+                    label: "Add variables from ${environment_name(e)}"
+                    mark: .Import, msg: .AddVarsFrom(e.id)
+                })
+            }
+        }
         .Workspace | .Mock(_) | .Plugin(_) => {}
         _ => return out
     }
@@ -233,6 +311,7 @@ fn App.deed_at(s: App, menu: Menu, line: u64) -> Option<Msg> {
         .Row(_) => s.row_deeds()
         .Tab(t) => if t < s.tabs.len() { s.tab_deeds(t) } else { [] }
         .Pane => s.pane_deeds()
+        .KvRow(list, at) => s.kv_deeds(list, at)
         .Workspace => {
             if i < s.workspaces.len() { return .None }
             i -= s.workspaces.len()
