@@ -221,6 +221,13 @@ test "Preview follows the reply" {
         r.frame()
         assert !r.s.shown.busy && !r.s.shown.trouble.is_empty()
 
+        // A page too long for one picture is drawn again, as far as is shown.
+        r.s.show_reply(page)
+        assert r.s.page_part() is .Whole
+        r.s.shown.wanted = false
+        r.s.page_drawn(venule.Reply { body: venule.sized_png(1800, 40_000) })
+        assert r.s.shown.busy && r.s.shown.wanted && r.s.page_part() is .Top
+
         // Plain text has nothing to preview, so its text shows.
         let text = venule.Reply {
             status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/plain"

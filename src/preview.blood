@@ -11,7 +11,9 @@ priv const MAX_WIDE: u32 = 2400
 /// A page is drawn this wide, with two dots for each point.
 pub const PAGE_W: u64 = 900
 pub const PAGE_SCALE: u64 = 2
-priv const PAGE_MS: u64 = 20_000
+/// What hasn't come by then, such as a picture from a server that doesn't
+/// answer, is left out of the page.
+priv const PAGE_MS: u64 = 5_000
 
 /// The most of a table that is shown.
 pub const TABLE_ROWS: u64 = 200
@@ -377,9 +379,20 @@ pub fn page_browser() -> str needs { std.sys.Env, std.sys.Fs } {
     ""
 }
 
+/// How much of a page to draw: all of it, only its top, or the drawing in it.
+@derive(Copy, Eq)
+pub enum Draw { Whole, Top, Svg }
+
+/// Whether a picture has more dots than can be read, as a long page has.
+pub fn too_large(bytes: [u8]) -> bool {
+    let all = image.Caps { max_pixels: std.u64.MAX }
+    image.probe(bytes, image.Caps.default()) is .None
+        && image.probe(bytes, all) is .Some(_)
+}
+
 /// Starts to draw the page in the file at `path`. Its scripts don't run.
 /// The picture is the reply's body.
-pub fn Wire.draw_page(browser: str, path: str, drawing: bool) -> Wire
+pub fn Wire.draw_page(browser: str, path: str, how: Draw) -> Wire
     needs { std.sys.Process } fails { std.sys.IoError }
 {
     let words: Vec<str> = [
@@ -387,8 +400,15 @@ pub fn Wire.draw_page(browser: str, path: str, drawing: bool) -> Wire
         "--width", "$PAGE_W", "--scale", "$PAGE_SCALE"
         "--timeout-ms", "$PAGE_MS", "-o", "-"
     ]
-    if drawing { words.push("--selector"); words.push("svg") }
-    else { words.push("--full-page") }
+    match how {
+        .Whole => words.push("--full-page")
+        // One point more than is kept, so that the page shows as cut.
+        .Top => {
+            words.push("--height")
+            words.push("${MAX_TALL.to_u64() / PAGE_SCALE + 1}")
+        }
+        .Svg => { words.push("--selector"); words.push("svg") }
+    }
     let child = std.sys.spawn_io(std.sys.argv_command(words),
         std.sys.SpawnOptions {
             stdin: .Null, stdout: .Capture, stderr: .Capture

@@ -5,6 +5,10 @@ namespace venule
 pub const WINDOWS: bool = std.os.target() == .Windows
 pub const MAC: bool = std.os.target() == .MacOs
 priv const MAX_REPLY: u64 = 268_435_456
+/// How long `pump` waits for more of a reply that is coming, each time, and
+/// how many times.
+priv const FLOW_NS: u64 = 1_000_000
+priv const FLOW_WAITS: u64 = 8
 /// Curl reads settings of up to 10 MB.
 priv const MAX_BODY: u64 = 9_000_000
 
@@ -134,14 +138,24 @@ pub fn Call.too_large(c: Call) -> bool {
     c.payload is .Text { text } && text.len() > MAX_BODY
 }
 
-/// Takes in what has come so far, without waiting. Says if that was all.
+/// Takes in what has come so far. Says if that was all.
 pub fn Wire.pump(mut w: Wire) -> bool {
     let ended = w.pump_notes()
+    // While a large reply comes, the pipe fills faster than the window looks
+    // at it again. A short wait for the next part keeps it coming.
+    let got = false
+    let waits = FLOW_WAITS
     while true {
-        let n: Option<u64> = try w.child.read_stdout_within(mut w.out, 0)
-        let .Some(n) = n else { return false }
+        let wait = if got && waits > 0 { FLOW_NS } else { 0 }
+        if wait > 0 { waits -= 1 }
+        let n: Option<u64> = try w.child.read_stdout_within(mut w.out, wait)
+        let .Some(n) = n else {
+            if wait == 0 { return false }
+            continue
+        }
         if n == 0 { return ended || w.pump_notes() }
         if w.out.len() > MAX_REPLY { return true }
+        got = true
     }
     true
 }
