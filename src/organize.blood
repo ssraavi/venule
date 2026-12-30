@@ -516,3 +516,59 @@ fn App.var_to(
     s.said = "Moved ${kv.key} to $name."
     s.touched(mut cmds)
 }
+
+// Undo.
+
+/// Brings back what was deleted last, as a copy with numbers of its own.
+fn App.bring_back(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let .Some(gone) = std.mem.replace(mut s.undo, .None) else { return }
+    s.said = ""
+    match gone {
+        .Request { folder, name, request, order, id } => {
+            if s.folder_at(folder) is .None { return }
+            let made = db.add_request(folder, name, request)?
+            let ids: Vec<i64> = []
+            for one in order { ids.push(if one == id { made } else { one }) }
+            db.place_request(made, folder, ids)?
+            s.relist(mut db)?
+            s.open_request(made, mut db)?
+        }
+        .Folder { parent, folders, places, environments } => {
+            // The folder it was in may be gone too.
+            let gone_up = parent is .Some(p) && s.folder_at(p) is .None
+            let up: Option<i64> = if gone_up { .None } else { parent }
+            let got = venule.Imported { folders, ordered: true }
+            let made = db.import_under(s.workspace, up, got)?
+            for e in environments {
+                let to = db.add_environment(s.workspace, e.name, e.vars)?
+                let at = places.lookup(e.folder ?? 0) ?? 0
+                let own: Option<i64> = if at < made.len() {
+                    .Some(made[at])
+                } else { .None }
+                db.place_environment(to, own, e.team)?
+            }
+            s.environments = db.environments(s.workspace)?
+            s.relist(mut db)?
+            if !made.is_empty() { s.go(.Folder(made[0]), mut db)? }
+        }
+        .Environment(e) => {
+            let to = db.add_environment(s.workspace, e.name, e.vars)?
+            db.place_environment(to, e.folder, e.team)?
+            s.environments = db.environments(s.workspace)?
+            s.go(.Environment(to), mut db)?
+        }
+        .Row { list, at, kv, page } => {
+            if s.page != page { return }
+            let all = s.rows(list)
+            let rows: Vec<venule.Kv> = []
+            for i in 0..all.len() + 1 {
+                if i == at { rows.push(kv.clone()) }
+                if i < all.len() { rows.push(all[i].clone()) }
+            }
+            s.set_rows(list, rows)
+            s.touched(mut cmds)
+        }
+    }
+}

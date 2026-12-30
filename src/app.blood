@@ -64,6 +64,20 @@ pub struct PaneAt {
 @derive(Copy, Eq)
 pub enum Tabs { Others(u64), After(u64), All }
 
+/// What a delete took away, kept so that it can come back.
+pub enum Undone {
+    Request {
+        folder: i64, name: str, request: venule.Request, order: Vec<i64>
+        id: i64
+    }
+    Folder {
+        parent: Option<i64>, folders: Vec<venule.Folder>
+        places: Map<i64, u64>, environments: Vec<venule.Environment>
+    }
+    Environment(venule.Environment)
+    Row { list: Rows, at: u64, kv: venule.Kv, page: Page }
+}
+
 /// What the move page moves.
 @derive(Copy, Eq)
 pub struct Moving { folder: bool = false, id: i64 = 0 }
@@ -152,6 +166,8 @@ pub enum Msg {
     /// the workspace chosen there, or to its top.
     MoveOpen
     MoveHere(Option<i64>)
+    /// Brings back what was deleted last.
+    Undo
     /// The menu of row `at` of a list, or of row `i` of the environments.
     KvMenu { list: Rows, at: u64 }
     EnvRowMenu(u64)
@@ -321,6 +337,7 @@ pub struct App {
     menu_at: Option<u64> = .None
     pane_at: PaneAt = PaneAt {}
     moving: Moving = Moving {}
+    undo: Option<Undone> = .None
     /// The workspace the move page shows, and its folders.
     move_space: i64 = 0
     move_folders: Vec<venule.FolderRow> = []

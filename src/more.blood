@@ -419,7 +419,7 @@ fn App.more(
             s.go(.Compare, mut db)?
         }
         .PickFile(w) => s.wanted = .Some(w)
-        .Hush => { s.trouble = ""; s.said = "" }
+        .Hush => { s.trouble = ""; s.said = ""; s.undo = .None }
         .Look(i) => {
             s.looked = if s.looked == .Some(i) { .None } else { .Some(i) }
             s.show_look()

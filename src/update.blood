@@ -168,6 +168,7 @@ fn App.go(mut s: App, page: Page, mut db: venule.Store)
     s.reveal = false
     if page != s.page { s.report = ""; s.from_file = "" }
     s.said = ""
+    s.undo = .None
     s.palette = .None
     s.page = page
     s.follow(page)
@@ -388,6 +389,7 @@ priv fn App.handle(
             s.go(.Move, mut db)?
         }
         .MoveHere(to) => s.move_here(to, mut db)?
+        .Undo => s.bring_back(mut cmds, mut db)?
         .KvMenu { list, at } => {
             s.menu = .KvRow(list, at)
             s.menu_at = .None
@@ -857,6 +859,16 @@ priv fn place_row(mut rows: Vec<venule.Kv>, at: u64, edit: RowEdit) {
 }
 
 fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {
+    if edit is .Remove {
+        let all = s.rows(list)
+        if at < all.len() {
+            let kv = all[at].clone()
+            let name = if kv.key.trim().is_empty() { "the row" }
+                else { kv.key.trim() }
+            s.said = "Removed $name."
+            s.undo = .Some(.Row { list, at, kv, page: s.page })
+        }
+    }
     match list {
         .Query => change_row(mut s.request.query, at, move edit)
         .Headers => change_row(mut s.request.headers, at, move edit)
@@ -872,6 +884,27 @@ fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {
             }
             .Globals => change_row(mut s.globals, at, move edit)
             _ => change_row(mut s.workspace_vars, at, move edit)
+        }
+    }
+}
+
+/// Puts a whole list of rows in place of the one there.
+fn App.set_rows(mut s: App, list: Rows, rows: Vec<venule.Kv>) {
+    match list {
+        .Query => s.request.query = rows.clone()
+        .Headers => s.request.headers = rows.clone()
+        .Fields => s.request.body.fields = rows.clone()
+        .Defaults => s.transport.headers = rows.clone()
+        .Saves => s.request.saves = rows.clone()
+        .Vars => match s.page {
+            .Folder(id) => if s.folder_at(id) is .Some(k) {
+                s.folders[k].vars = rows.clone()
+            }
+            .Environment(id) => if s.environment_at(id) is .Some(k) {
+                s.environments[k].vars = rows.clone()
+            }
+            .Globals => s.globals = rows.clone()
+            _ => s.workspace_vars = rows.clone()
         }
     }
 }
@@ -939,10 +972,36 @@ fn App.delete(mut s: App, mut db: venule.Store)
             return
         }
         .Request => {
-            if s.open is .Some(id) { db.remove_request(id)? }
+            if s.open is .Some(id) {
+                let order: Vec<i64> = []
+                let folder = s.folder ?? 0
+                for r in s.requests {
+                    if r.folder == folder { order.push(r.id) }
+                }
+                s.undo = .Some(.Request {
+                    folder, name: s.name.clone(), request: s.edited_request()
+                    order, id
+                })
+                s.said = "Deleted ${s.name}."
+                db.remove_request(id)?
+            }
         }
         .Folder(id) => {
             let inside = s.below(id)
+            let (folders, places) = db.gather(s.workspace, .Some(id))?
+            let own: Vec<venule.Environment> = []
+            for e in s.environments {
+                if e.folder is .Some(f) && inside.contains(f) {
+                    own.push(e.clone())
+                }
+            }
+            let parent: Option<i64> = if s.folder_at(id) is .Some(at) {
+                s.folders[at].parent
+            } else { .None }
+            s.said = "Deleted ${folders[0].name}."
+            s.undo = .Some(.Folder {
+                parent, folders, places, environments: own
+            })
             db.remove_folder(id, inside)?
             s.environments = db.environments(s.workspace)?
             for t in mut s.tabs {
@@ -954,6 +1013,11 @@ fn App.delete(mut s: App, mut db: venule.Store)
             s.folder = .None
         }
         .Environment(id) => {
+            if s.environment_at(id) is .Some(at) {
+                let e = s.environments[at].clone()
+                s.said = "Deleted ${e.name}."
+                s.undo = .Some(.Environment(e))
+            }
             db.remove_environment(id)?
             if s.environment == .Some(id) { s.environment = .None }
             s.environments = db.environments(s.workspace)?
