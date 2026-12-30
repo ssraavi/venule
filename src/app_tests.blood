@@ -349,3 +349,61 @@ test "the other pages work" {
         }
     }
 }
+
+test "a row's menu opens on it, and acts on that row" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let one = venule.Request { url: "a.test" }
+        let menu = db.add_request(shop, "Menu", one)?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        assert r.s.nodes.len() == 2 && r.s.nodes[0].folder
+
+        // On the collection: its lines, with what its page's buttons do.
+        r.tell(.RowMenu(0), mut db)
+        assert r.s.page == .Folder(shop) && r.s.menu == .Row(0)
+        let labels: Vec<str> = []
+        for d in r.s.row_deeds() { labels.push(d.label.clone()) }
+        assert labels[0] == "New request" && labels[1] == "Run"
+        assert labels[2] == "New folder" && labels[3] == "Duplicate"
+        assert labels[labels.len() - 1] == "Delete"
+        let grid = ui.key("root").child("under").child("side").child("list")
+        let .Some(_) = r.w.rect_of(grid) else { assert false; return }
+        r.tell(.Pick(3), mut db)
+        assert r.s.folders.len() == 2 && r.s.menu == .None
+
+        // On a request: it opens, and deleting it takes two clicks there.
+        let at: u64 = 0
+        for i in 0..r.s.nodes.len() {
+            let n = r.s.nodes[i]
+            if !n.folder && r.s.requests[n.at].id == menu { at = i }
+        }
+        r.tell(.RowMenu(at), mut db)
+        assert r.s.open == .Some(menu) && r.s.menu == .Row(at)
+        let lines = r.s.row_deeds()
+        assert lines[0].label == "Send" && lines[1].label == "Duplicate"
+        let last = lines.len() - 1
+        r.tell(.Pick(last), mut db)
+        assert r.s.sure && r.s.menu == .Row(at)
+        assert r.s.row_deeds()[last].label == "Click again to delete"
+        r.tell(.Pick(last), mut db)
+        assert r.s.menu == .None
+        let left: u64 = 0
+        for row in r.s.requests { if row.id == menu { left += 1 } }
+        assert left == 0
+
+        // F2 opens the row with its name to type.
+        r.tell(.RenameRow(0), mut db)
+        assert r.s.page == .Folder(shop)
+        let .Some(_) = r.w.rect_of(name_id()) else { assert false; return }
+        // A row that is gone does nothing.
+        r.tell(.RowMenu(99), mut db)
+        assert r.s.menu == .None
+    }
+}

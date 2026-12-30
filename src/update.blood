@@ -365,6 +365,13 @@ priv fn App.handle(
             s.arrange()
         }
         .Open(id) => s.open_request(id, mut db)?
+        .RowMenu(i) => {
+            if !s.open_row(i, mut db)? { return }
+            s.menu = .Row(i)
+            s.menu_at = .None
+            s.sure = false
+        }
+        .RenameRow(i) => if s.open_row(i, mut db)? { cmds.focus(name_id()) }
         .DragRow { row, kind, y, dy } => s.drag_row(row, kind, y, dy, mut db)?
         .Duplicate => s.duplicate(mut db)?
         .ListMethods => {
@@ -602,11 +609,11 @@ fn App.pick(
     if s.deed_at(menu, i) is .Some(msg) {
         s.handle(msg, mut cmds, mut db)?
         // The second click to delete is in the same place.
-        if menu is .Page && s.sure { s.menu = .Page }
+        if (menu is .Page || menu is .Row(_)) && s.sure { s.menu = menu }
         return
     }
     match menu {
-        .None | .Add | .Page => {}
+        .None | .Add | .Page | .Row(_) => {}
         .Workspace => {
             if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
         }
@@ -797,6 +804,18 @@ fn App.keep(mut s: App, mut db: venule.Store)
     s.dirty = false
     s.panel = .Collections
     s.relist(mut db)?
+}
+
+/// Opens a row of the side list as a click on it does. Says whether there
+/// was one.
+fn App.open_row(mut s: App, i: u64, mut db: venule.Store) -> bool
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if i >= s.nodes.len() { return false }
+    let n = s.nodes[i]
+    if n.folder { s.go(.Folder(s.folders[n.at].id), mut db)? }
+    else { s.open_request(s.requests[n.at].id, mut db)? }
+    true
 }
 
 /// Deletes what is open, on the second click.
