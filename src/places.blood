@@ -106,6 +106,82 @@ pub fn App.row_deeds(s: App) -> Vec<Doing> {
     out
 }
 
+/// What the menu of tab `i` offers. The tab is the one on the screen.
+pub fn App.tab_deeds(s: App, i: u64) -> Vec<Doing> {
+    let out: Vec<Doing> = [
+        Doing { label: "Close", mark: .Close, msg: .CloseTab(i) }
+    ]
+    if s.tabs.len() > 1 {
+        out.push(Doing {
+            label: "Close others", mark: .Close, msg: .CloseTabs(.Others(i))
+        })
+    }
+    if i + 1 < s.tabs.len() {
+        out.push(Doing {
+            label: "Close to the right", mark: .Close
+            msg: .CloseTabs(.After(i))
+        })
+    }
+    out.push(Doing {
+        label: "Close all", mark: .Close, msg: .CloseTabs(.All)
+    })
+    out.push(Doing { label: "Duplicate", mark: .Copy, msg: .Duplicate })
+    if s.tabs[i].open is .Some(id) {
+        out.push(Doing {
+            label: "Show in collections", mark: .Folder
+            msg: .ShowRequest(id)
+        })
+    }
+    if !s.request.url.trim().is_empty() {
+        out.push(Doing {
+            label: "Copy address", mark: .Link, msg: .CopyAddress
+        })
+    }
+    out
+}
+
+/// What a key with Command or Ctrl does in a pane.
+priv fn pane_key(at: PaneAt, ch: u32) -> Msg {
+    .Act {
+        which: at.which, pane: at.size
+        act: .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }
+    }
+}
+
+/// What the menu of a pane offers, from what its keys already do.
+pub fn App.pane_deeds(s: App) -> Vec<Doing> {
+    let at = s.pane_at
+    let edits = match at.which {
+        .Body | .Variables | .Paste | .Pre | .Post | .Source | .ToolIn => true
+        _ => false
+    }
+    let out: Vec<Doing> = []
+    if edits {
+        out.push(Doing { label: "Cut", mark: .Text, msg: pane_key(at, 'x') })
+    }
+    out.push(Doing { label: "Copy", mark: .Copy, msg: pane_key(at, 'c') })
+    if edits {
+        let paste = pane_key(at, 'v')
+        out.push(Doing { label: "Paste", mark: .Import, msg: paste })
+    }
+    out.push(Doing { label: "Select all", mark: .Fit, msg: pane_key(at, 'a') })
+    if !(at.which is .Reply) { return out }
+    out.push(Doing { label: "Copy all", mark: .Copy, msg: .Copy })
+    out.push(Doing { label: "Save to a file", mark: .Import, msg: .SaveReply })
+    out.push(Doing { label: "Find", mark: .Find, msg: .Focus(filter_id()) })
+    if s.found_value() is .Some(_) {
+        out.push(Doing {
+            label: "Save value as a variable", mark: .Plus, msg: .KeepValue
+        })
+    }
+    if !(s.shown.sight is .None) {
+        out.push(Doing {
+            label: "Open in Preview", mark: .Show, msg: .Answer(.Shown)
+        })
+    }
+    out
+}
+
 /// Everything that can be done with the open page, besides its main button.
 /// Deleting comes last.
 pub fn App.page_deeds(s: App) -> Vec<Doing> {
@@ -148,6 +224,8 @@ fn App.deed_at(s: App, menu: Menu, line: u64) -> Option<Msg> {
         .Add => s.add_deeds()
         .Page => s.page_deeds()
         .Row(_) => s.row_deeds()
+        .Tab(t) => if t < s.tabs.len() { s.tab_deeds(t) } else { [] }
+        .Pane => s.pane_deeds()
         .Workspace => {
             if i < s.workspaces.len() { return .None }
             i -= s.workspaces.len()

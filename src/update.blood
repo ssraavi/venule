@@ -629,7 +629,7 @@ fn App.pick(
         return
     }
     match menu {
-        .None | .Add | .Page | .Row(_) => {}
+        .None | .Add | .Page | .Row(_) | .Tab(_) | .Pane => {}
         .Workspace => {
             if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
         }

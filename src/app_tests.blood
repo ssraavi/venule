@@ -445,3 +445,75 @@ test "folders fold all at once, or everything below one" {
         assert n == 2
     }
 }
+
+test "tabs and panes have menus that do what their keys and buttons do" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let inner = db.add_folder(1, .Some(shop), "Inner")?
+        let one = venule.Request { url: "one.test" }
+        let first = db.add_request(inner, "One", one)?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.Open(first), mut db)
+        for url in ["two.test", "three.test", "four.test"] {
+            r.tell(.NewRequest, mut db)
+            r.tell(.Url(url.clone()), mut db)
+        }
+        assert r.s.tabs.len() == 4
+
+        r.tell(.TabMenu(1), mut db)
+        assert r.s.tab == 1 && r.s.menu == .Tab(1)
+        assert r.s.request.url == "two.test"
+        let labels: Vec<str> = []
+        for d in r.s.tab_deeds(1) { labels.push(d.label.clone()) }
+        assert labels == [
+            "Close", "Close others", "Close to the right", "Close all"
+            "Duplicate", "Copy address"
+        ]
+        r.tell(.Pick(5), mut db)
+        assert r.s.copied == .Some("two.test")
+        r.tell(.CloseTabs(.After(1)), mut db)
+        assert r.s.tabs.len() == 2
+        r.tell(.CloseTabs(.Others(0)), mut db)
+        assert r.s.tabs.len() == 1 && r.s.request.url == "one.test"
+
+        // Where a request lives opens up in the list.
+        r.tell(.Fold(inner), mut db)
+        r.tell(.Fold(shop), mut db)
+        assert r.s.nodes.len() == 1
+        r.tell(.TabMenu(0), mut db)
+        let show = r.s.tab_deeds(0)
+        assert show[show.len() - 2].label == "Show in collections"
+        r.tell(.Pick(show.len() - 2), mut db)
+        assert r.s.panel is .Collections && r.s.nodes.len() == 3
+
+        // A pane offers what its keys do, at the pointer.
+        let at = PaneAt { which: .Body, x: 40.0, y: 30.0 }
+        r.tell(.PaneMenu(at), mut db)
+        assert r.s.menu == .Pane
+        let lines: Vec<str> = []
+        for d in r.s.pane_deeds() { lines.push(d.label.clone()) }
+        assert lines == ["Cut", "Copy", "Paste", "Select all"]
+        r.tell(.PaneMenu(PaneAt { which: .Reply, ..at }), mut db)
+        let reply: Vec<str> = []
+        for d in r.s.pane_deeds() { reply.push(d.label.clone()) }
+        assert reply[0] == "Copy" && reply.contains("Save to a file")
+            && reply.contains("Find")
+        // The filter that Find goes to is there once a reply is.
+        r.tell(.Send, mut db)
+        let .Call(_) = r.s.next_step(mut db) else { assert false; return }
+        r.s.replied(venule.Reply { status: 200, body: [52, 50] }, mut db)
+        let _ = r.s.next_step(mut db)
+        r.frame()
+        assert r.w.rect_of(filter_id()) is .Some(_)
+
+        r.tell(.CloseTabs(.All), mut db)
+        assert r.s.tabs.len() == 1 && r.s.request.url == ""
+    }
+}

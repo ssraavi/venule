@@ -1,6 +1,6 @@
 # Context menus and hover actions
 
-A plan, written on 2026-12-30 for Venule 0.2.0. Phases 1 and 2 are built: a
+A plan, written on 2026-12-30 for Venule 0.2.0. Phases 1 to 3 are built: a
 right-click, Shift+F10 or F2 on a row first opens it, as a click does, so the
 menu's lines are those of its page. Fold all is one button that turns into
 Unfold all once everything is folded.

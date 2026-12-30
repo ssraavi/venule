@@ -80,6 +80,44 @@ fn App.close_tab(mut s: App, i: u64) {
     s.load_tab(at)
 }
 
+/// Closes many tabs, from the last one back, so the numbers still hold.
+fn App.close_tabs(mut s: App, which: Tabs) {
+    let n = s.tabs.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        let shut = match which {
+            .Others(keep) => i != keep
+            .After(at) => i > at
+            .All => true
+        }
+        if shut { s.close_tab(i) }
+    }
+}
+
+/// Opens the folders a request is in, and scrolls the list to it.
+fn App.show_request(mut s: App, id: i64) {
+    let folder: Option<i64> = .None
+    for row in s.requests { if row.id == id { folder = .Some(row.folder) } }
+    let .Some(f) = folder else { return }
+    s.panel = .Collections
+    s.search = ""
+    let next: Option<i64> = .Some(f)
+    let steps: u64 = 0
+    while next is .Some(at) && steps <= s.folders.len() {
+        steps += 1
+        let _ = s.folded.remove(at)
+        let .Some(row) = s.folder_at(at) else { break }
+        next = s.folders[row].parent
+    }
+    s.arrange()
+    for i in 0..s.nodes.len() {
+        let n = s.nodes[i]
+        if n.folder || s.requests[n.at].id != id { continue }
+        s.side_top = std.num.max(i.to_f32() * ROW_H - ROW_H * 3.0, 0.0)
+    }
+}
+
 /// The name a tab shows.
 pub fn App.tab_name(s: App, i: u64) -> str {
     let here = i == s.tab

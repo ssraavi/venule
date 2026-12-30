@@ -60,6 +60,23 @@ fn pane(
                 }
             }
         }
+        if s.menu == .Pane && s.pane_at.which == which {
+            // Where the pointer was, and inside the pane.
+            let deeds = s.pane_deeds()
+            let tall = deeds.len().to_f32() * 30.0 + 8.0
+            let x = std.num.max(std.num.min(s.pane_at.x, w - 214.0), 0.0)
+            let y = s.pane_at.y
+            if y + tall > h { y = std.num.max(y - tall, 0.0) }
+            v.col("menu", ui.Box.fill()) { mut v =>
+                v.spacer("down", .Fill, .Fixed(y))
+                v.row("line", ui.Box { h: .Hug }) { mut v =>
+                    v.spacer("in", .Fixed(x), .Fixed(1.0))
+                    menu_items(s, mut v, .Fixed(210.0), Choices {
+                        w: 210.0, deeds
+                    })
+                }
+            }
+        }
     }
     v.on_input({ move e => input(move e, which, size, c.top, skip,
         c.pressed) })
@@ -130,6 +147,9 @@ priv fn input(move e: ui.InputEvent, which: Which, p: venule.Pane, top: f32,
     let line = (e.y + top - venule.PAD) / venule.LINE_H
     let col = std.num.max((e.x - venule.GUTTER) / p.cw, 0.0) + skip.to_f32()
     let act: venule.Act = match e.kind {
+        .Down { button: .Right, .. } => {
+            return .Send(.PaneMenu(PaneAt { which, x: e.x, y: e.y, size: p }))
+        }
         .Down { button: .Left, clicks } => .Press { row: line, col, clicks,
             extend: e.mods.shift }
         .Move => {
