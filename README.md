@@ -7,13 +7,13 @@
   </picture>
 </h1>
 
-A desktop REST and API client written in [Blood](https://blood-lang.org). It works
-offline, needs no account and keeps your requests on your computer.
+A desktop REST and API client written in [Blood](https://blood-lang.org). It
+works offline, needs no account and keeps your requests on your computer.
 
 ![Venule showing a reply](docs/venule.gif)
 
-> **Early version.** Tested on Linux x64. The macOS and Windows code has
-> never been run.
+> **Early version.** Tested on Linux x64 and on macOS 26 with Apple silicon.
+> The Windows code has never been run.
 
 ## What it does
 
@@ -56,7 +56,7 @@ offline, needs no account and keeps your requests on your computer.
 | Ctrl-S | Saves. Changes to saved requests also save themselves. |
 | Escape | Cancels |
 
-Use Command instead of Ctrl on a Mac.
+Use Command instead of Ctrl on a Mac. Command-Shift-W closes the window there.
 
 ## On the command line
 
@@ -99,7 +99,14 @@ blood build venule.app.main --opt z -o build/venule
 ```
 
 At run time, Linux needs `curl`, plus `zenity` for file dialogs and
-`secret-tool` for secrets and `openssl` for secure WebSockets.
+`secret-tool` for secrets and `openssl` for secure WebSockets. A Mac needs
+OpenSSL from Homebrew for those, as its own can't check a server's name.
+
+To make `build/Venule.app` on a Mac, with its icon:
+
+```sh
+packaging/macos/bundle.sh
+```
 
 To use the real window like a person would, on a virtual screen:
 
