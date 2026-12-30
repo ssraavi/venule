@@ -30,10 +30,10 @@ fn page_menu(s: App, mut v: ui.View<Msg>) {
 }
 
 fn check_line(
-    mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg,
+    s: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg,
 ) {
     let state: ui.kit.CheckState = if on { .Checked } else { .Unchecked }
-    ui.kit.checkbox(mut v, key, label, state, move msg, .Dark)
+    ui.kit.checkbox(mut v, key, label, state, move msg, s.look())
 }
 
 fn note(mut v: ui.View<Msg>, text: str) {

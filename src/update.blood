@@ -728,6 +728,10 @@ fn App.pick(
             s.text_size = TEXT_SIZES[i]
             s.keep_look(mut db)?
         }
+        .Theme => if i < THEMES.len() {
+            s.theme = THEMES[i]
+            s.keep_look(mut db)?
+        }
         .Tool => { s.tool = i; s.use_tool() }
         .PluginKind => if s.page is .Plugin(id) {
             if extra_at(s.plugins, id) is .Some(at) {

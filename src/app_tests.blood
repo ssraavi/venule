@@ -774,3 +774,54 @@ test "search results say which folder they are in, and show it" {
         for d in r.s.row_deeds() { assert d.label != "Show in folder" }
     }
 }
+
+priv fn same(a: ui.Color, b: ui.Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+test "the theme is kept, and a light window has the light palette" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        assert r.s.theme == .Dark && r.s.look() is .Dark
+        r.tell(.Page(.Settings), mut db)
+        r.tell(.Menu(.Theme), mut db)
+        r.tell(.Pick(1), mut db)
+        assert r.s.theme == .Light && r.s.theme_seen != .Some(.Light)
+        r.s.see_theme()
+        assert r.s.light && r.s.look() is .Light
+        r.frame()
+        let again = App.start(mut db, dir.path())?
+        assert again.theme == .Light
+        r.tell(.Menu(.Theme), mut db)
+        r.tell(.Pick(0), mut db)
+        r.s.see_theme()
+        assert !r.s.light
+
+        // Each dark colour has its light one, and keeps its see-through.
+        let p = Relight.new()
+        assert same(p.color(rgb(INK)), rgb(0x1d2129))
+        assert same(p.color(rgb(BACK)), rgb(0xffffff))
+        let half = p.color(rgb(EDGE).with_alpha(0.5))
+        assert same(half, rgb(0xdcdfe6).with_alpha(0.5))
+        assert same(p.color(rgb(ACTION)), rgb(ACTION))
+    }
+}
+
+test "the system's light or dark setting is read as it is written" {
+    assert reads_light(.MacOs, false, "")
+    assert !reads_light(.MacOs, true, "Dark")
+    assert reads_light(.Linux, true, "'default'")
+    assert reads_light(.Linux, true, "'prefer-light'")
+    assert !reads_light(.Linux, true, "'prefer-dark'")
+    assert !reads_light(.Linux, false, "")
+    let set = "AppsUseLightTheme    REG_DWORD    "
+    assert reads_light(.Windows, true, "${set}0x1")
+    assert !reads_light(.Windows, true, "${set}0x0")
+}

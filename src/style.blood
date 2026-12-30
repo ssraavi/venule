@@ -25,6 +25,19 @@ const GOOD: u32 = 0x62c98d
 const WARN: u32 = 0xe9b44c
 const BAD: u32 = 0xf0717b
 const LINK: u32 = 0x6ba4f8
+const PURPLE: u32 = 0xbd95f0
+const GREY: u32 = 0x9aa0af
+const WHITE: u32 = 0xffffff
+const ACTION_HOVER: u32 = 0xb92b2b
+const ACTION_PRESSED: u32 = 0xa32626
+// What code is made of, and the text it marks.
+const KEY_INK: u32 = 0x8ec3f5
+const TEXT_INK: u32 = 0xa5d6a0
+const NUMBER_INK: u32 = 0xf2b880
+const WORD_INK: u32 = 0xd7a6f2
+const MARK_INK: u32 = 0x8a8784
+const MARKED: u32 = 0x4d2733
+const MARKED_IDLE: u32 = 0x2c3140
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
@@ -32,17 +45,17 @@ fn method_ink(m: str) -> u32 {
     match m {
         "GET" => GOOD
         "POST" => WARN
-        "PUT" => 0x6ba4f8
-        "PATCH" => 0xbd95f0
+        "PUT" => LINK
+        "PATCH" => PURPLE
         "DELETE" => BAD
-        _ => 0x9aa0af
+        _ => GREY
     }
 }
 
 fn status_ink(status: i64) -> u32 {
     if status == 0 || status >= 500 { BAD }
     else if status >= 400 { WARN }
-    else if status >= 300 { 0x6ba4f8 }
+    else if status >= 300 { LINK }
     else { GOOD }
 }
 

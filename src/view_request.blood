@@ -227,7 +227,7 @@ priv fn address(s: App, mut v: ui.View<Msg>) {
                 else if s.request.method != "WS" { "Send" }
                 else if s.socket_open { "Close" } else { "Connect" }
             let msg: Msg = if s.sending { .Cancel } else { .Send }
-            ui.kit.button(mut v, "send", label, look, .Dark, move msg)
+            ui.kit.button(mut v, "send", label, look, s.look(), move msg)
         }
     }
 }
@@ -279,7 +279,7 @@ priv fn one_row(
             let state: ui.kit.CheckState =
                 if kv.on { .Checked } else { .Unchecked }
             let msg: Msg = .Row { list, at: i, edit: .Toggle }
-            ui.kit.checkbox(mut v, "box", "", state, move msg, .Dark)
+            ui.kit.checkbox(mut v, "box", "", state, move msg, s.look())
         }
     }
     let st = field_style(mut v, kv.key.is_empty(), ui.FACE_MONO)
@@ -489,7 +489,7 @@ fn sign_in(s: App, mut v: ui.View<Msg>) {
                     if a.in_query { .Checked } else { .Unchecked }
                 let label = "Send it in the address, not in a header"
                 let msg: Msg = .Flag(.InQuery)
-                ui.kit.checkbox(mut v, "place", label, on, move msg, .Dark)
+                ui.kit.checkbox(mut v, "place", label, on, move msg, s.look())
             }
             .OAuth => oauth(s, mut v, a)
             .Aws => {
@@ -565,12 +565,12 @@ priv fn options(s: App, mut v: ui.View<Msg>) {
             if o.follow { .Checked } else { .Unchecked }
         let one = "Follow redirects"
         let flip: Msg = .Flag(.Follow)
-        ui.kit.checkbox(mut v, "follow", one, follow, move flip, .Dark)
+        ui.kit.checkbox(mut v, "follow", one, follow, move flip, s.look())
         let verify: ui.kit.CheckState =
             if o.verify { .Checked } else { .Unchecked }
         let two = "Check the server's certificate"
         let turn: Msg = .Flag(.Verify)
-        ui.kit.checkbox(mut v, "verify", two, verify, move turn, .Dark)
+        ui.kit.checkbox(mut v, "verify", two, verify, move turn, s.look())
         let line = ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }
         v.row("timeout", line) { mut v =>
             say(mut v, "label", "Give up after", SOFT)

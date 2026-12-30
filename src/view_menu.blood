@@ -37,8 +37,9 @@ fn small(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
 fn main_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let st = v.style(ui.Style {
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
-        color: .Some(rgb(0xffffff)), bg: .Some(rgb(ACTION))
-        hover_bg: .Some(rgb(0xb92b2b)), pressed_bg: .Some(rgb(0xa32626))
+        color: .Some(rgb(WHITE)), bg: .Some(rgb(ACTION))
+        hover_bg: .Some(rgb(ACTION_HOVER))
+        pressed_bg: .Some(rgb(ACTION_PRESSED))
         radius: 6.0, pad: ui.Insets.xy(12.0, 6.0)
     })
     v.button_box(key, label, .Hug, .Fixed(HIT), st, move msg)

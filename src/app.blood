@@ -39,7 +39,7 @@ pub const SPLIT: f32 = 0.42
 @derive(Copy, Eq)
 pub enum Menu {
     None, Workspace, Environment, Method, Body, Auth, Lang, Grant, Rpc
-    Tool, PluginKind, UsedFor, Keep, TextSize
+    Tool, PluginKind, UsedFor, Keep, TextSize, Theme
     /// What to add to the collections, and what to do with the open page.
     Add, Page
     /// What to do with this row of the side list, which is open.
@@ -343,6 +343,11 @@ pub struct App {
     move_folders: Vec<venule.FolderRow> = []
     /// How big text is, and how much of the page the request takes.
     text_size: f32 = 1.0
+    /// What the window's look is set to, whether it is light, and the
+    /// setting that was last looked at, if any.
+    theme: Theme = .Dark
+    light: bool = false
+    theme_seen: Option<Theme> = .None
     split: f32 = SPLIT
     /// The rail has only icons.
     narrow: bool = false
@@ -739,8 +744,8 @@ pub fn App.path_of(s: App, id: i64) -> str {
 pub fn App.path_names(s: App, id: i64) -> Vec<str> {
     let names: Vec<str> = []
     let next: Option<i64> = .Some(id)
-    while next is .Some(id) {
-        let .Some(at) = s.folder_at(id) else { break }
+    while next is .Some(here) {
+        let .Some(at) = s.folder_at(here) else { break }
         if names.len() > s.folders.len() { break }
         names.push(s.folders[at].name.clone())
         next = s.folders[at].parent

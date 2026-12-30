@@ -3,12 +3,12 @@ namespace venule.app
 
 priv fn tone_ink(t: syntax.Tone) -> u32 {
     match t {
-        .Property => 0x8ec3f5
-        .StringLit => 0xa5d6a0
-        .Number => 0xf2b880
-        .Keyword | .Constant => 0xd7a6f2
+        .Property => KEY_INK
+        .StringLit => TEXT_INK
+        .Number => NUMBER_INK
+        .Keyword | .Constant => WORD_INK
         .Comment => FAINT
-        .Punctuation | .Operator => 0x8a8784
+        .Punctuation | .Operator => MARK_INK
         _ => INK
     }
 }
@@ -99,8 +99,8 @@ priv fn code_row(
             // A selected line break shows as one more column.
             let r = if to > b { x_of(c.col_of(b) + 1, skip, cw) }
                 else { x_of(c.col_of(to), skip, cw) }
-            let st = v.style(ui.Style { bg: .Some(rgb(if c.focused {
-                0x4d2733 } else { 0x2c3140 })) })
+            let ink = if c.focused { MARKED } else { MARKED_IDLE }
+            let st = v.style(ui.Style { bg: .Some(rgb(ink)) })
             v.row("marked", ui.Box { h: .Fill }) { mut v =>
                 v.spacer("s", .Fixed(l), .Fill)
                 v.rect("r", ui.Box { w: .Fixed(r - l), h: .Fill, style: st })
