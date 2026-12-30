@@ -5,12 +5,12 @@ namespace venule.app
 priv const W: f32 = 1240.0
 priv const H: f32 = 800.0
 
-priv struct Rig { s: App, w: ui.Scene<Msg>, sh: ui.FakeShell }
+struct Rig { s: App, w: ui.Scene<Msg>, sh: ui.FakeShell }
 
 /// Holds the messages an event gives, to pass on once it is over.
-priv struct Said { app: App, msgs: Vec<Msg> = [] }
+struct Said { app: App, msgs: Vec<Msg> = [] }
 
-priv fn Rig.of(move s: App) -> Rig {
+fn Rig.of(move s: App) -> Rig {
     let r = Rig {
         s: move s, w: ui.Scene.open<Msg>(2048, W, H), sh: ui.FakeShell {}
     }
@@ -19,12 +19,12 @@ priv fn Rig.of(move s: App) -> Rig {
     r
 }
 
-priv fn Rig.frame(mut r: Rig) {
+fn Rig.frame(mut r: Rig) {
     r.w.invalidate()
     let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
 }
 
-priv fn Rig.tell(mut r: Rig, move msg: Msg, mut db: venule.Store)
+fn Rig.tell(mut r: Rig, move msg: Msg, mut db: venule.Store)
     needs {
         std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
         std.sys.Random
@@ -35,7 +35,7 @@ priv fn Rig.tell(mut r: Rig, move msg: Msg, mut db: venule.Store)
     r.frame()
 }
 
-priv fn Rig.does(mut r: Rig, ev: ui.Input, mut db: venule.Store)
+fn Rig.does(mut r: Rig, ev: ui.Input, mut db: venule.Store)
     needs {
         std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
         std.sys.Random
@@ -52,7 +52,7 @@ priv fn Rig.does(mut r: Rig, ev: ui.Input, mut db: venule.Store)
     r.frame()
 }
 
-priv fn Rig.click(mut r: Rig, x: f32, y: f32, mut db: venule.Store)
+fn Rig.click(mut r: Rig, x: f32, y: f32, mut db: venule.Store)
     needs {
         std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
         std.sys.Random

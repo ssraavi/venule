@@ -11,6 +11,8 @@ pub struct Check { name: str = "", ok: bool = true, error: str = "" }
 pub struct ScriptResult {
     set: Vec<Kv> = []
     unset: Vec<str> = []
+    gset: Vec<Kv> = []
+    gunset: Vec<str> = []
     /// Headers a script added to the request.
     headers: Vec<Kv> = []
     tests: Vec<Check> = []
@@ -101,7 +103,8 @@ pub fn ScriptResult.read(text: str) -> ScriptResult {
 priv const PRELUDE: str = r##"
 'use strict';
 var __in = JSON.parse(__input);
-var __out = {set: [], unset: [], headers: [], tests: [], logs: [],
+var __out = {set: [], unset: [], gset: [], gunset: [],
+  headers: [], tests: [], logs: [],
   aborted: false, error: ''};
 var __vars = Object.assign({}, __in.vars);
 function __text(v) {
@@ -120,20 +123,20 @@ function __same(a, b) {
   }
   return a !== a && b !== b;
 }
-function __scope(source) {
+function __scope(source, set, unset) {
   return {
     get: function (k) { return source[k]; },
     has: function (k) { return Object.hasOwn(source, k); },
     set: function (k, v) {
       source[k] = __text(v);
-      __out.unset = __out.unset.filter(function (n) { return n !== k; });
-      __out.set = __out.set.filter(function (n) { return n.key !== k; });
-      __out.set.push({key: String(k), value: source[k]});
+      __out[unset] = __out[unset].filter(function (n) { return n !== k; });
+      __out[set] = __out[set].filter(function (n) { return n.key !== k; });
+      __out[set].push({key: String(k), value: source[k]});
     },
     unset: function (k) {
       delete source[k];
-      __out.set = __out.set.filter(function (n) { return n.key !== k; });
-      __out.unset.push(String(k));
+      __out[set] = __out[set].filter(function (n) { return n.key !== k; });
+      __out[unset].push(String(k));
     },
     toObject: function () { return Object.assign({}, source); },
     replaceIn: function (t) {
@@ -275,7 +278,8 @@ function __expect(value, note) {
   return chain;
 }
 var pm = {
-  environment: __scope(__vars),
+  environment: __scope(__vars, 'set', 'unset'),
+  globals: __scope(__vars, 'gset', 'gunset'),
   info: {iteration: __in.turn},
   iterationData: {
     get: function (k) { return __in.data[k]; },
@@ -293,7 +297,7 @@ var pm = {
   },
   abort: function () { __out.aborted = true; }
 };
-pm.variables = pm.globals = pm.collectionVariables = pm.environment;
+pm.variables = pm.collectionVariables = pm.environment;
 pm.execution = {skipRequest: pm.abort};
 if (__in.response) {
   pm.response = {

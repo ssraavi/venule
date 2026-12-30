@@ -7,6 +7,10 @@ priv const RUN_NAME: str = "Venule run"
 /// Starts something that sends calls. It takes the place of what was going on.
 priv fn App.begin(mut s: App, task: Task) {
     s.task = task
+    // Another tab may use another environment by the time this ends.
+    s.used = if s.environment_on() is .Some(at) {
+        .Some(s.environments[at].id)
+    } else { .None }
     s.task_uid = s.tabs[s.tab].uid
     s.sending = true
     s.failure = ""
@@ -217,9 +221,10 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     let delay: Option<u64> = try std.num.parse_u64(s.delay.trim())
     s.load_tokens(plans, mut db)
     let base = Map.new<str, str>()
+    venule.add_vars(mut base, s.globals)
     venule.add_vars(mut base, s.workspace_vars)
     let vars = Map.new<str, str>()
-    if s.environment is .Some(e) && s.environment_at(e) is .Some(at) {
+    if s.environment_on() is .Some(at) {
         venule.add_vars(mut vars, s.environments[at].vars)
     }
     s.run = venule.Run {
@@ -335,29 +340,41 @@ priv fn App.run_ended(mut s: App, mut db: venule.Store)
     if done is .Err(e) { s.trouble = trouble_of(e) }
 }
 
-/// Keeps the variables that scripts set: in the environment in use, or in
-/// the workspace without one.
-priv fn App.keep_changes(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
-{
-    if s.run.set.is_empty() && s.run.unset.is_empty() { return }
-    let at: Option<u64> =
-        if s.environment is .Some(id) { s.environment_at(id) } else { .None }
-    let vars = if at is .Some(i) { s.environments[i].vars.clone() }
-        else { s.workspace_vars.clone() }
+/// A list of variables after a script set some and took others out.
+priv fn with_changes(
+    vars: Vec<venule.Kv>, set: Vec<venule.Kv>, unset: Vec<str>,
+) -> Vec<venule.Kv> {
     let left: Vec<venule.Kv> = []
     for kv in vars {
-        let gone = s.run.unset.contains(kv.key)
-        for new in s.run.set { if new.key == kv.key { gone = false } }
+        let gone = unset.contains(kv.key)
+        for new in set { if new.key == kv.key { gone = false } }
         if !gone { left.push(kv.clone()) }
     }
-    for new in s.run.set {
+    for new in set {
         let found = false
         for kv in mut left {
             if kv.key == new.key { kv.value = new.value.clone(); found = true }
         }
         if !found { left.push(venule.Kv.of(new.key, new.value)) }
     }
+    left
+}
+
+/// Keeps the variables that scripts set: in the environment in use, or in
+/// the workspace without one.
+priv fn App.keep_changes(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if !s.run.gset.is_empty() || !s.run.gunset.is_empty() {
+        s.globals = with_changes(s.globals, s.run.gset, s.run.gunset)
+        db.save_globals(s.globals)?
+    }
+    if s.run.set.is_empty() && s.run.unset.is_empty() { return }
+    let at: Option<u64> =
+        if s.used is .Some(id) { s.environment_at(id) } else { .None }
+    let vars = if at is .Some(i) { s.environments[i].vars.clone() }
+        else { s.workspace_vars.clone() }
+    let left = with_changes(vars, s.run.set, s.run.unset)
     if at is .Some(i) {
         s.environments[i].vars = left
         db.save_environment(s.environments[i])?

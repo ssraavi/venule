@@ -1,0 +1,351 @@
+/// Putting things in order: dragging, copies, tags, and which environments
+/// and variables count where.
+namespace venule.app
+
+/// A press that moves less than this is a click.
+priv const DRAG_START: f32 = 5.0
+
+/// A row of the list that is being dragged.
+@derive(Copy, Eq)
+pub struct Drag {
+    node: Node
+    /// The row's place, and how far down the list was when it was pressed.
+    row: u64
+    top: f32
+    /// It has moved enough to be more than a click.
+    moved: bool = false
+    drop: Option<Drop> = .None
+}
+
+/// Where a dragged row would go: beside a row, or inside a folder.
+@derive(Copy, Eq)
+pub struct Drop { row: u64, side: Side }
+
+@derive(Copy, Eq)
+pub enum Side { Before, Inside, After }
+
+/// Whether the rows of the list can be moved. What a search finds has no
+/// order of its own.
+pub fn App.can_drag(s: App) -> bool {
+    s.panel is .Collections && s.search.trim().is_empty()
+}
+
+fn App.drag_row(
+    mut s: App, row: u64, kind: ui.DragKind, y: f32, dy: f32,
+    mut db: venule.Store,
+) needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error } {
+    match kind {
+        .Start => if row < s.nodes.len() {
+            s.drag = .Some(Drag { node: s.nodes[row], row, top: s.side_top })
+        }
+        .Cancel => s.drag = .None
+        .Move => {
+            let .Some(d) = s.drag else { return }
+            if std.f32.abs(dy) >= DRAG_START { d.moved = true }
+            d.drop = if d.moved { s.drop_at(d, y + s.side_top - d.top) }
+                else { .None }
+            s.drag = .Some(d)
+        }
+        .End => {
+            let .Some(d) = s.drag else { return }
+            s.drag = .None
+            if !d.moved {
+                // The list may have changed since the press.
+                if row >= s.nodes.len() || s.nodes[row] != d.node { return }
+                if d.node.folder {
+                    s.go(.Folder(s.folders[d.node.at].id), mut db)?
+                } else { s.open_request(s.requests[d.node.at].id, mut db)? }
+                return
+            }
+            let drop = s.drop_at(d, y + s.side_top - d.top)
+            if drop is .Some(to) { s.move_to(d.node, to, mut db)? }
+        }
+    }
+}
+
+/// Where a row lands if it is let go at `y`, counted from the top of the row
+/// it started in.
+priv fn App.drop_at(s: App, d: Drag, y: f32) -> Option<Drop> {
+    let down = y + d.row.to_f32() * ROW_H
+    if down < 0.0 || s.nodes.is_empty() { return .None }
+    let row = (down / ROW_H).to_u64()
+    if row >= s.nodes.len() {
+        // Below the list is the end of it, where only folders can go.
+        if !d.node.folder { return .None }
+        return .Some(Drop { row: s.nodes.len(), side: .After })
+    }
+    let part = down / ROW_H - row.to_f32()
+    let to = s.nodes[row]
+    let side: Side = if to.folder {
+        if !d.node.folder { .Inside }
+        else if part < 0.27 { .Before }
+        else if part > 0.73 { .After }
+        else { .Inside }
+    } else if part < 0.5 { .Before } else { .After }
+    if to == d.node { return .None }
+    // A folder can't go inside itself.
+    if d.node.folder {
+        let inside = s.below(s.folders[d.node.at].id)
+        let into = if to.folder { s.folders[to.at].id }
+            else { s.requests[to.at].folder }
+        if inside.contains(into) { return .None }
+    }
+    .Some(Drop { row, side })
+}
+
+/// `id` put into `ids`, before or after `beside`, or at the end.
+priv fn put_beside(
+    ids: Vec<i64>, id: i64, beside: Option<i64>, after: bool,
+) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let done = false
+    for each in ids {
+        if each == id { continue }
+        let here = beside == .Some(each)
+        if here && !after { out.push(id); done = true }
+        out.push(each)
+        if here && after { out.push(id); done = true }
+    }
+    if !done { out.push(id) }
+    out
+}
+
+priv fn App.move_to(mut s: App, n: Node, to: Drop, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    // What was typed goes with it.
+    s.store(mut db)?
+    let after = to.side is .After
+    if !n.folder {
+        if to.row >= s.nodes.len() { return }
+        let id = s.requests[n.at].id
+        let at = s.nodes[to.row]
+        let folder = if at.folder { s.folders[at.at].id }
+            else { s.requests[at.at].folder }
+        let beside: Option<i64> =
+            if at.folder { .None } else { .Some(s.requests[at.at].id) }
+        let ids: Vec<i64> = []
+        for r in s.requests { if r.folder == folder { ids.push(r.id) } }
+        db.place_request(id, folder, put_beside(ids, id, beside, after))?
+        for t in mut s.tabs {
+            if t.open == .Some(id) { t.folder = .Some(folder) }
+        }
+        if s.open == .Some(id) { s.folder = .Some(folder) }
+        let _ = s.folded.remove(folder)
+        s.relist(mut db)?
+        return
+    }
+    let id = s.folders[n.at].id
+    let parent: Option<i64> = .None
+    let beside: Option<i64> = .None
+    if to.row < s.nodes.len() {
+        let at = s.nodes[to.row]
+        if !at.folder { parent = .Some(s.requests[at.at].folder) }
+        else if to.side is .Inside { parent = .Some(s.folders[at.at].id) }
+        else {
+            parent = s.folders[at.at].parent
+            beside = .Some(s.folders[at.at].id)
+        }
+    }
+    let ids: Vec<i64> = []
+    for f in s.folders { if f.parent == parent { ids.push(f.id) } }
+    db.place_folder(id, parent, put_beside(ids, id, beside, after))?
+    if parent is .Some(p) { let _ = s.folded.remove(p) }
+    s.relist(mut db)?
+}
+
+// Copies.
+
+fn App.duplicate(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.store(mut db)?
+    match s.page {
+        .Request => {
+            let r = s.edited_request()
+            let name = "${s.name.trim()} copy"
+            let .Some(id) = s.open else {
+                s.fresh_tab()
+                s.show(r)
+                return
+            }
+            let .Some(folder) = s.folder else { return }
+            let ids: Vec<i64> = []
+            for row in s.requests {
+                if row.folder == folder { ids.push(row.id) }
+            }
+            let made = db.add_request(folder, name, r)?
+            db.place_request(made, folder,
+                put_beside(ids, made, .Some(id), true))?
+            s.relist(mut db)?
+            s.open_request(made, mut db)?
+        }
+        .Folder(id) => {
+            let .Some(at) = s.folder_at(id) else { return }
+            let parent = s.folders[at].parent
+            let (all, places) = db.gather(s.workspace, .Some(id))?
+            all[0].name = "${s.folders[at].name} copy"
+            let ids: Vec<i64> = []
+            for f in s.folders {
+                if f.parent == parent { ids.push(f.id) }
+            }
+            let got = venule.Imported { folders: all, ordered: true }
+            let made = db.import_under(s.workspace, parent, got)?
+            // Its own environments are a part of it.
+            for e in s.environments {
+                let .Some(own) = places.lookup(e.folder ?? 0) else {
+                    continue
+                }
+                let to = db.add_environment(s.workspace, e.name, e.vars)?
+                db.place_environment(to, .Some(made[own]), e.team)?
+            }
+            db.place_folder(made[0], parent,
+                put_beside(ids, made[0], .Some(id), true))?
+            s.environments = db.environments(s.workspace)?
+            s.relist(mut db)?
+            s.go(.Folder(made[0]), mut db)?
+        }
+        .Environment(id) => {
+            let .Some(at) = s.environment_at(id) else { return }
+            let e = s.environments[at].clone()
+            let name = "${e.name} copy"
+            let made = db.add_environment(s.workspace, name, e.vars)?
+            db.place_environment(made, e.folder, e.team)?
+            s.environments = db.environments(s.workspace)?
+            s.go(.Environment(made), mut db)?
+        }
+        _ => {}
+    }
+}
+
+// Tags and searching.
+
+/// The tags in a text with commas between them.
+pub fn tags_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let tag = part.trim().clone()
+        if tag.starts_with("#") { tag = tag[1..tag.len()].trim().clone() }
+        if !tag.is_empty() && !out.contains(tag) { out.push(tag) }
+    }
+    out
+}
+
+/// Whether a request fits a search. `#name` only looks at tags.
+fn fits(r: venule.RequestRow, words: str) -> bool {
+    if words.starts_with("#") {
+        let wanted = words[1..words.len()].trim()
+        for tag in tags_of(venule.lowercase(r.tags)) {
+            if tag.starts_with(wanted) { return true }
+        }
+        return false
+    }
+    let text = "${r.name} ${r.method} ${r.url} ${r.tags}"
+    venule.lowercase(text).contains(words)
+}
+
+/// Looks inside the requests too, once there is enough to look for.
+fn App.look_inside(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let words = s.search.trim().clone()
+    s.inside = if words.len() < 2 || words.starts_with("#") { Set.new() }
+        else { db.search(s.workspace, words)? }
+}
+
+// History.
+
+fn App.set_visits(mut s: App, move visits: Vec<venule.Visit>) {
+    s.visits = move visits
+    s.sift()
+}
+
+/// Works out which part of the history fits what is searched for.
+fn App.sift(mut s: App) {
+    let words = venule.lowercase(s.visit_search.trim())
+    let out: Vec<u64> = []
+    for i in 0..s.visits.len() {
+        let v = s.visits[i].clone()
+        let status = if v.status == 0 { "failed" } else { "${v.status}" }
+        let text = venule.lowercase("${v.method} ${v.url} $status")
+        if words.is_empty() || text.contains(words) { out.push(i) }
+    }
+    s.sifted = move out
+}
+
+// Environments.
+
+/// The folder that what is on the screen is in.
+pub fn App.place(s: App) -> Option<i64> {
+    match s.page {
+        .Folder(id) | .Runner(id) => .Some(id)
+        _ => s.folder
+    }
+}
+
+/// The collection around a folder.
+pub fn App.collection_of(s: App, folder: Option<i64>) -> Option<i64> {
+    let next = folder
+    for _ in 0..s.folders.len() + 1 {
+        let .Some(id) = next else { return .None }
+        let .Some(at) = s.folder_at(id) else { return .None }
+        if s.folders[at].parent is .None { return .Some(id) }
+        next = s.folders[at].parent
+    }
+    .None
+}
+
+/// The environments that can be used here: those for every collection, and
+/// those of the one around `folder`.
+pub fn App.environments_for(s: App, folder: Option<i64>) -> Vec<u64> {
+    let around = s.collection_of(folder)
+    let out: Vec<u64> = []
+    for i in 0..s.environments.len() {
+        let own = s.environments[i].folder
+        if own is .None || own == around { out.push(i) }
+    }
+    out
+}
+
+/// The environment in use, if it counts for what is on the screen.
+pub fn App.environment_on(s: App) -> Option<u64> {
+    let .Some(id) = s.environment else { return .None }
+    let .Some(at) = s.environment_at(id) else { return .None }
+    let own = s.environments[at].folder
+    if own is .None || own == s.collection_of(s.place()) { .Some(at) }
+    else { .None }
+}
+
+/// An environment's name with its group in front.
+pub fn environment_name(e: venule.Environment) -> str {
+    if e.team.is_empty() { e.name.clone() } else { "${e.team} / ${e.name}" }
+}
+
+/// The collections an environment can be for. The first choice is all.
+pub fn App.collections(s: App) -> Vec<(i64, str)> {
+    let out: Vec<(i64, str)> = [(0, "Every collection")]
+    for f in s.folders {
+        if f.parent is .None { out.push((f.id, "Only ${f.name}")) }
+    }
+    out
+}
+
+fn App.use_for(mut s: App, i: u64, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let .Environment(id) = s.page else { return }
+    let .Some(at) = s.environment_at(id) else { return }
+    let all = s.collections()
+    if i >= all.len() { return }
+    s.store(mut db)?
+    s.environments[at].folder =
+        if all[i].0 == 0 { .None } else { .Some(all[i].0) }
+    let e = s.environments[at].clone()
+    db.place_environment(id, e.folder, e.team)?
+}
+
+/// Whether the method is picked from the list or typed.
+pub fn known_method(method: str) -> bool {
+    for m in CHOICES { if m == method { return true } }
+    false
+}

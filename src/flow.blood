@@ -61,6 +61,9 @@ pub struct Run {
     /// What scripts set and unset, to keep in the environment.
     set: Vec<Kv> = []
     unset: Vec<str> = []
+    /// The same for variables of every workspace.
+    gset: Vec<Kv> = []
+    gunset: Vec<str> = []
 
     turn: u64 = 0
     at: u64 = 0
@@ -212,6 +215,20 @@ pub fn Run.scripted(mut r: Run, text: str) {
     for name in got.unset {
         let _ = r.vars.remove(name)
         r.unset.push(name.clone())
+    }
+    for kv in got.gset {
+        r.base.insert(kv.key.clone(), kv.value.clone())
+        r.gset.push(kv.clone())
+        let kept: Vec<str> = []
+        for name in r.gunset { if name != kv.key { kept.push(name.clone()) } }
+        r.gunset = move kept
+    }
+    for name in got.gunset {
+        let _ = r.base.remove(name)
+        let kept: Vec<Kv> = []
+        for old in r.gset { if old.key != name { kept.push(old.clone()) } }
+        r.gset = move kept
+        r.gunset.push(name.clone())
     }
     for kv in got.headers { r.extra.push(kv.clone()) }
     for t in got.tests { r.now.tests.push(t.clone()) }

@@ -16,6 +16,7 @@ pub enum Panel { Collections, History, Environments }
 pub enum Page {
     Request, Folder(i64), Environment(i64), Workspace, Import, Runner(i64)
     Cookies, Mocks, Mock(i64), Plugins, Plugin(i64), Tools, Backup, Compare
+    Globals, Settings
 }
 
 @derive(Copy, Eq)
@@ -28,20 +29,26 @@ pub enum Answer { Reply, Head, Checks, Snippet }
 @derive(Copy, Eq)
 pub enum Menu {
     None, Workspace, Environment, Method, Body, Auth, Lang, Grant, More, Rpc
-    Export, Tool, PluginKind
+    Export, Tool, PluginKind, UsedFor, Keep
 }
 
-pub const MORE: [str; 6] = [
+pub const MORE: [str; 8] = [
     "Import", "Cookies", "Mock servers", "Plugins", "Text tools"
-    "Backup and moving",
+    "Backup and moving", "Global variables", "App settings",
 ]
-pub const MORE_PAGES: [Page; 6] = [
-    .Import, .Cookies, .Mocks, .Plugins, .Tools, .Backup,
+pub const MORE_PAGES: [Page; 8] = [
+    .Import, .Cookies, .Mocks, .Plugins, .Tools, .Backup, .Globals
+    .Settings,
 ]
 
 /// The methods to choose from. The last two aren't HTTP requests.
 pub const CHOICES: [str; 9] = [
     "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC",
+]
+/// The same, with a way to type another one.
+pub const CHOICE_LABELS: [str; 10] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC"
+    "Other",
 ]
 
 /// The lists of rows that can be edited.
@@ -60,7 +67,7 @@ pub enum AuthField {
 @derive(Copy, Eq)
 pub enum Field {
     Proxy, NoProxy, Cert, Key, Pass, Sync, Turns, Delay, Data, Port
-    BackupPassword, Filter, Palette
+    BackupPassword, Filter, Palette, Method, Tags, Team, Visits
 }
 
 /// The fields of a mock rule.
@@ -81,6 +88,10 @@ pub enum Msg {
     Search(str)
     SideWheel(f32)
     Fold(i64)
+    DragRow { row: u64, kind: ui.DragKind, y: f32, dy: f32 }
+    Duplicate
+    /// Goes back from typing a method to the list of them.
+    ListMethods
     Open(i64)
     Visit(i64)
     ClearHistory
@@ -179,11 +190,18 @@ pub struct App {
     workspaces: Vec<venule.Workspace> = []
     workspace: i64 = 0
     workspace_vars: Vec<venule.Kv> = []
+    /// Variables for every workspace.
+    globals: Vec<venule.Kv> = []
     folders: Vec<venule.FolderRow> = []
     requests: Vec<venule.RequestRow> = []
     environments: Vec<venule.Environment> = []
     environment: Option<i64> = .None
     visits: Vec<venule.Visit> = []
+    /// The part of the history that fits the search.
+    sifted: Vec<u64> = []
+    visit_search: str = ""
+    /// How many requests the history keeps, or 0 for all.
+    kept: i64 = 0
 
     panel: Panel = .Collections
     page: Page = .Request
@@ -192,6 +210,9 @@ pub struct App {
     nodes: Vec<Node> = []
     folded: Set<i64> = Set.new()
     side_top: f32 = 0.0
+    drag: Option<Drag> = .None
+    /// The requests that have what is searched for inside them.
+    inside: Set<i64> = Set.new()
 
     /// The saved request that is open, and the folder new ones go into.
     open: Option<i64> = .None
@@ -199,6 +220,8 @@ pub struct App {
     name: str = ""
     request: venule.Request = venule.Request {}
     timeout: str = "30"
+    /// A method is typed, not picked.
+    typing: bool = false
     body: venule.Code = venule.Code { lang: "json" }
     variables: venule.Code = venule.Code { lang: "json" }
     ask: Ask = .Params
@@ -222,6 +245,8 @@ pub struct App {
     /// What is going on, and the tab that asked for it.
     task: Task = .Idle
     task_uid: u64 = 0
+    /// The environment it started with.
+    used: Option<i64> = .None
     run: venule.Run = venule.Run { plans: [] }
     /// The request that was sent, for the history.
     sent: venule.Request = venule.Request {}
@@ -358,14 +383,16 @@ pub fn App.around(s: App) -> Vec<u64> {
 }
 
 /// Every variable the open request can use. The nearest one wins: first the
-/// environment, then its folders from the inside out, then the workspace.
+/// environment, then its folders from the inside out, then the workspace,
+/// then the ones for every workspace.
 pub fn App.vars(s: App) -> Map<str, str> {
     let all = Map.new<str, str>()
+    venule.add_vars(mut all, s.globals)
     venule.add_vars(mut all, s.workspace_vars)
     let around = s.around()
     around.reverse()
     for at in around { venule.add_vars(mut all, s.folders[at].vars) }
-    if s.environment is .Some(id) && s.environment_at(id) is .Some(at) {
+    if s.environment_on() is .Some(at) {
         venule.add_vars(mut all, s.environments[at].vars)
     }
     all
@@ -430,6 +457,7 @@ pub fn App.rows(s: App, list: Rows) -> Vec<venule.Kv> {
                 let .Some(at) = s.environment_at(id) else { return [] }
                 s.environments[at].vars.clone()
             }
+            .Globals => s.globals.clone()
             _ => s.workspace_vars.clone()
         }
     }
@@ -442,8 +470,7 @@ pub fn App.arrange(mut s: App) {
     if !words.is_empty() {
         for i in 0..s.requests.len() {
             let r = s.requests[i].clone()
-            let text = venule.lowercase("${r.name} ${r.method} ${r.url}")
-            if text.contains(words) {
+            if fits(r, words) || s.inside.contains(r.id) {
                 nodes.push(Node { depth: 0, folder: false, at: i })
             }
         }
@@ -533,6 +560,8 @@ pub fn App.palette_rows(s: App) -> Vec<(str, Msg)> {
         ("Cookies", .Page(.Cookies)), ("Mock servers", .Page(.Mocks))
         ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
         ("Backup and moving", .Page(.Backup))
+        ("Global variables", .Page(.Globals))
+        ("App settings", .Page(.Settings)), ("Duplicate", .Duplicate)
     ]
     let out: Vec<(str, Msg)> = []
     for (name, msg) in all {

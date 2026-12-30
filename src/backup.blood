@@ -16,7 +16,13 @@ priv struct SavedFolder {
 }
 
 @derive(std.Json)
-priv struct SavedEnvironment { name: str, vars: Vec<Kv> }
+priv struct SavedEnvironment {
+    name: str
+    vars: Vec<Kv>
+    /// The collection it is for, as an index in the list of folders.
+    folder: i64 = -1
+    team: str = ""
+}
 
 @derive(std.Json)
 priv struct SavedExtra { kind: str, name: str, data: str }
@@ -29,11 +35,21 @@ priv struct SavedWorkspace {
     folders: Vec<SavedFolder>
     environments: Vec<SavedEnvironment>
     extras: Vec<SavedExtra>
+    /// Variables for every workspace. Only the first one has them.
+    globals: Vec<Kv> = []
 }
 
 /// A folder of the database and all below it, in the order of an import.
 pub fn Store.collect(mut s: Store, workspace: i64, top: Option<i64>)
     -> Vec<Folder> needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    s.gather(workspace, top)?.0
+}
+
+/// The same, with the place in the list that each folder's row got.
+pub fn Store.gather(mut s: Store, workspace: i64, top: Option<i64>)
+    -> (Vec<Folder>, Map<i64, u64>)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
 {
     let rows = s.folders(workspace)?
     let places = Map.new<i64, u64>()
@@ -64,7 +80,7 @@ pub fn Store.collect(mut s: Store, workspace: i64, top: Option<i64>)
         let request = s.request(r.id)?
         out[at].items.push(Item { name: r.name.clone(), request })
     }
-    out
+    (out, places)
 }
 
 /// Everything in the database, secrets too, as JSON.
@@ -74,7 +90,8 @@ priv fn Store.everything(mut s: Store) -> str
     let out: Vec<SavedWorkspace> = []
     for w in s.workspaces()? {
         let folders: Vec<SavedFolder> = []
-        for f in s.collect(w.id, .None)? {
+        let (all, places) = s.gather(w.id, .None)?
+        for f in all {
             let items: Vec<SavedItem> = []
             for i in f.items {
                 items.push(SavedItem {
@@ -95,6 +112,10 @@ priv fn Store.everything(mut s: Store) -> str
         for e in s.environments(w.id)? {
             environments.push(SavedEnvironment {
                 name: e.name.clone(), vars: e.vars.clone()
+                team: e.team.clone()
+                folder: if places.lookup(e.folder ?? 0) is .Some(at) {
+                    at.to_i64()
+                } else { -1 }
             })
         }
         let extras: Vec<SavedExtra> = []
@@ -109,6 +130,7 @@ priv fn Store.everything(mut s: Store) -> str
         out.push(SavedWorkspace {
             name: w.name.clone(), vars: s.workspace_vars(w.id)?.0
             transport: s.transport(w.id)?, folders, environments, extras
+            globals: if out.is_empty() { s.globals()? } else { [] }
         })
     }
     std.json.encode(out)
@@ -198,7 +220,7 @@ pub fn Store.restore(mut s: Store, path: str, password: str) -> u64
         let id = s.add_workspace(w.name)?
         s.save_workspace_vars(id, w.vars)?
         s.save_transport(id, w.transport)?
-        let got = Imported {}
+        let got = Imported { ordered: true }
         for f in w.folders {
             let items: Vec<Item> = []
             for i in f.items {
@@ -213,10 +235,24 @@ pub fn Store.restore(mut s: Store, path: str, password: str) -> u64
                 vars: f.vars.clone(), items
             })
         }
+        let ids = s.import_under(id, .None, got)?
         for e in w.environments {
-            got.environments.push((e.name.clone(), e.vars.clone()))
+            let made = s.add_environment(id, e.name, e.vars)?
+            let own: Option<i64> = .None
+            if e.folder >= 0 && e.folder.to_u64() < ids.len() {
+                own = .Some(ids[e.folder.to_u64()])
+            }
+            s.place_environment(made, own, e.team)?
         }
-        s.import(id, got)?
+        // What is here already stays as it is.
+        let mine = s.globals()?
+        let before = mine.len()
+        for kv in w.globals {
+            let known = false
+            for m in mine { if m.key == kv.key { known = true } }
+            if !known { mine.push(kv.clone()) }
+        }
+        if mine.len() > before { s.save_globals(mine)? }
         for e in w.extras { let _ = s.add_extra(id, e.kind, e.name, e.data)? }
     }
     all.len()
@@ -371,6 +407,8 @@ priv fn Store.replace_folder(mut s: Store, workspace: i64, mut got: Imported)
                     for o in old[k].items {
                         if o.name == item.name {
                             keep_auth(mut item.request.auth, o.request.auth)
+                            // Postman's files have no place for tags.
+                            item.request.tags = o.request.tags.clone()
                         }
                     }
                 }

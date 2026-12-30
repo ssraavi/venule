@@ -1,10 +1,15 @@
 /// Draws the window: the bar, the side and the page beside it.
 namespace venule.app
 
-priv const ROW_H: f32 = 28.0
+const ROW_H: f32 = 28.0
 
 fn url_id() -> ui.Id {
     ui.key("root").child("under").child("main").child("address").child("url")
+}
+
+fn method_id() -> ui.Id {
+    ui.key("root").child("under").child("main").child("address")
+        .child("typed")
 }
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
@@ -34,7 +39,9 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
                     .Tools => tools_page(s, mut v, w, h)
                     .Backup => backup_page(s, mut v)
                     .Compare => compare_page(s, mut v, w, h)
-                    .Environment(_) | .Workspace => vars_page(s, mut v, h)
+                    .Settings => settings_page(s, mut v)
+                    .Environment(_) | .Workspace
+                        | .Globals => vars_page(s, mut v, h)
                 }
             }
         }
@@ -73,9 +80,11 @@ priv fn bar(s: App, mut v: ui.View<Msg>) {
         if !s.trouble.is_empty() { say(mut v, "trouble", s.trouble, BAD) }
         let choices: Vec<str> = ["No environment"]
         let at: u64 = 0
-        for i in 0..s.environments.len() {
-            choices.push(s.environments[i].name.clone())
-            if s.environment == .Some(s.environments[i].id) { at = i + 1 }
+        for i in s.environments_for(s.place()) {
+            choices.push(environment_name(s.environments[i]))
+            if s.environment == .Some(s.environments[i].id) {
+                at = choices.len() - 1
+            }
         }
         choice(mut v, "environment", 190.0, choices, .Some(at), s,
             .Environment)
@@ -116,8 +125,14 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
                     small(mut v, "folder", "+ Folder", .NewFolder(.None))
                 }
                 .History => {
-                    say(mut v, "count", "${s.visits.len()} sent", QUIET)
-                    v.space()
+                    let hint = "Search ${s.visits.len()} sent"
+                    let st = field_style(
+                        mut v, s.visit_search.is_empty(), ui.FACE_REGULAR,
+                    )
+                    let spec = ui.FieldSpec { h: .Fixed(28.0), style: st }
+                    v.field("search", hint, s.visit_search, spec, {
+                        move t => Msg.Field { field: .Visits, text: move t }
+                    })
                     if !s.visits.is_empty() {
                         let sure = s.sure
                         let label = if sure { "Click again" } else { "Clear" }
@@ -126,6 +141,8 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
                 }
                 .Environments => {
                     small(mut v, "add", "+ Environment", .NewEnvironment)
+                    v.space()
+                    small(mut v, "globals", "Globals", .Page(.Globals))
                 }
             }
         }
@@ -137,7 +154,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
 priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
     let count = match s.panel {
         .Collections => s.nodes.len()
-        .History => s.visits.len()
+        .History => s.sifted.len()
         .Environments => s.environments.len()
     }
     if count == 0 {
@@ -150,7 +167,11 @@ priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
                 if s.search.is_empty() { "Saved requests are kept here." }
                 else { "No request matches." }
             }
-            .History => "Every request you send is noted here."
+            .History => {
+                if s.visits.is_empty() {
+                    "Every request you send is noted here."
+                } else { "Nothing in the history matches." }
+            }
             .Environments => {
                 "An environment is a set of values for {{names}}."
             }
@@ -173,7 +194,7 @@ priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
             for i in first..end {
                 match s.panel {
                     .Collections => node_row(s, mut v, i)
-                    .History => visit_row(s, mut v, i)
+                    .History => visit_row(s, mut v, i, s.sifted[i])
                     .Environments => environment_row(s, mut v, i)
                 }
             }
@@ -212,36 +233,84 @@ priv fn method_tag(mut v: ui.View<Msg>, method: str) {
     v.text_box("method", short, .Fixed(34.0), .Hug, st)
 }
 
+/// Lets a row be dragged to another place.
+priv fn draggable(s: App, mut v: ui.View<Msg>, i: u64) {
+    if !s.can_drag() { return }
+    v.on_drag({ e => .Some(Msg.DragRow {
+        row: i, kind: e.kind, y: e.y - e.rect.y, dy: e.dy
+    }) })
+}
+
+/// Where a line goes beside row `i`, if something dragged would land there.
+priv fn drop_line(s: App, i: u64) -> Option<Side> {
+    let .Some(d) = s.drag else { return .None }
+    let .Some(to) = d.drop else { return .None }
+    // Past the end of the list is after its last row.
+    if to.row >= s.nodes.len() && i + 1 == s.nodes.len() {
+        return .Some(.After)
+    }
+    if to.row == i { .Some(to.side) } else { .None }
+}
+
 priv fn node_row(s: App, mut v: ui.View<Msg>, i: u64) {
+    let side = drop_line(s, i)
+    let b = node_box(s, mut v, i)
+    if side is .Some(.Inside) {
+        let st = v.lookup_style(b.style)
+        st.border = .Some(rgb(ACCENT))
+        st.border_w = 1.0
+        b.style = v.style(st)
+    }
+    let beside = side is .Some(.Before) || side is .Some(.After)
+    if !beside {
+        v.row_ix(i, b) { mut v => node_cells(s, mut v, i) }
+        return
+    }
+    let st = v.style(ui.Style { bg: .Some(rgb(ACCENT)) })
+    let line = ui.Box { h: .Fixed(2.0), style: st }
+    b.h = .Fixed(ROW_H - 2.0)
+    v.col_ix(i, ui.Box { h: .Fixed(ROW_H) }) { mut v =>
+        if side is .Some(.Before) { v.rect("line", line) }
+        v.row("row", b) { mut v => node_cells(s, mut v, i) }
+        if side is .Some(.After) { v.rect("line", line) }
+    }
+}
+
+priv fn node_box(s: App, mut v: ui.View<Msg>, i: u64) -> ui.Box {
+    let n = s.nodes[i]
+    let on = if n.folder { s.page == .Folder(s.folders[n.at].id) }
+        else { s.page is .Request && s.open == .Some(s.requests[n.at].id) }
+    let held = s.drag is .Some(d) && d.moved && d.node == n
+    side_row(mut v, on || held, n.depth)
+}
+
+priv fn node_cells(s: App, mut v: ui.View<Msg>, i: u64) {
     let n = s.nodes[i]
     if n.folder {
         let id = s.folders[n.at].id
-        let on = s.page == .Folder(id)
-        v.row_ix(i, side_row(mut v, on, n.depth)) { mut v =>
-            v.on_click(.Page(.Folder(id)))
-            let shut = s.folded.contains(id)
-            let st = v.style(ui.Style {
-                color: .Some(rgb(QUIET)), pad: ui.Insets.xy(3.0, 2.0)
-                font: ui.Font.sized(11.0, ui.FACE_MONO)
-                bg: .Some(ui.Color.clear())
-            })
-            let mark = if shut { "+" } else { "-" }
-            v.button_styled("fold", mark, st, .Fold(id))
-            row_name(mut v, s.folders[n.at].name, on)
-        }
+        v.on_click(.Page(.Folder(id)))
+        draggable(s, mut v, i)
+        let shut = s.folded.contains(id)
+        let st = v.style(ui.Style {
+            color: .Some(rgb(QUIET)), pad: ui.Insets.xy(3.0, 2.0)
+            font: ui.Font.sized(11.0, ui.FACE_MONO)
+            bg: .Some(ui.Color.clear())
+        })
+        let mark = if shut { "+" } else { "-" }
+        v.button_styled("fold", mark, st, .Fold(id))
+        row_name(mut v, s.folders[n.at].name, s.page == .Folder(id))
         return
     }
     let id = s.requests[n.at].id
     let on = s.page is .Request && s.open == .Some(id)
-    v.row_ix(i, side_row(mut v, on, n.depth)) { mut v =>
-        v.on_click(.Open(id))
-        method_tag(mut v, s.requests[n.at].method)
-        row_name(mut v, s.requests[n.at].name, on)
-    }
+    v.on_click(.Open(id))
+    draggable(s, mut v, i)
+    method_tag(mut v, s.requests[n.at].method)
+    row_name(mut v, s.requests[n.at].name, on)
 }
 
-priv fn visit_row(s: App, mut v: ui.View<Msg>, i: u64) {
-    v.row_ix(i, side_row(mut v, false, 0)) { mut v =>
+priv fn visit_row(s: App, mut v: ui.View<Msg>, row: u64, i: u64) {
+    v.row_ix(row, side_row(mut v, false, 0)) { mut v =>
         v.on_click(.Visit(s.visits[i].id))
         method_tag(mut v, s.visits[i].method)
         row_name(mut v, s.visits[i].url, false)
@@ -261,7 +330,7 @@ priv fn environment_row(s: App, mut v: ui.View<Msg>, i: u64) {
     let on = s.page == .Environment(id)
     v.row_ix(i, side_row(mut v, on, 0)) { mut v =>
         v.on_click(.Page(.Environment(id)))
-        row_name(mut v, s.environments[i].name, on)
+        row_name(mut v, environment_name(s.environments[i]), on)
         if s.environment == .Some(id) { say(mut v, "on", "in use", GOOD) }
     }
 }

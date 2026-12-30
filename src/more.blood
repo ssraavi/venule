@@ -194,6 +194,18 @@ priv fn App.set_field(mut s: App, f: Field, text: str) {
         .BackupPassword => s.backup_password = text.clone()
         .Filter => { s.filter = text.clone(); s.lay_out() }
         .Palette => s.palette = .Some(text.clone())
+        .Method => s.request.method = text.trim()
+        .Tags => s.request.tags = text.clone()
+        .Team => if s.page is .Environment(id) {
+            if s.environment_at(id) is .Some(at) {
+                s.environments[at].team = text.clone()
+            }
+        }
+        .Visits => {
+            s.visit_search = text.clone()
+            s.side_top = 0.0
+            s.sift()
+        }
         .Port => if s.page is .Mock(id) && extra_at(s.mocks, id) is .Some(at) {
             let m = venule.Mock.read(s.mocks[at].data)
             m.port = text.clone()
@@ -221,7 +233,7 @@ fn App.more(
             s.set_field(field, text)
             let saved = match field {
                 .Proxy | .NoProxy | .Cert | .Key | .Pass | .Sync
-                    | .Port => true
+                    | .Port | .Method | .Tags | .Team => true
                 _ => false
             }
             if saved { s.touched(mut cmds) }
