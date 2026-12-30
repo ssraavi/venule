@@ -226,3 +226,11 @@ test "every export reads back" {
         assert !text.contains("\"p\"")
     }
 }
+
+test "numbers in YAML stay numbers, also the long ones" {
+    let long = "123456789012345678901234567890"
+    let v = read_tree("a: 5\nb: 1.5\nc: -$long\nd: '7'\ne: 1.2.3\nf: 2020-01-02")
+    let want = "{\"a\":5,\"b\":1.5,\"c\":-$long,\"d\":\"7\","
+    want.push("\"e\":\"1.2.3\",\"f\":\"2020-01-02\"}")
+    assert std.json.encode(v) == want
+}

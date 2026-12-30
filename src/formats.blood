@@ -41,7 +41,12 @@ priv fn yaml_json(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64)
             if doc.as_bool(id) is .Some(b) { return "$b" }
             if doc.as_i64(id) is .Some(n) { return "$n" }
             let text = doc.as_str(id) ?? ""
-            if doc.as_f64(id) is .Some(_) {
+            // A whole number can be too long for 64 bits.
+            let plain = doc.scalar_style(id) is .Plain && doc.tag(id) is .None
+            let digit = !text.is_empty()
+                && (text.starts_with("-") || (text.byte(0) >= '0'
+                    && text.byte(0) <= '9'))
+            if doc.as_f64(id) is .Some(_) || (plain && digit) {
                 let ok: Option<std.json.Value> =
                     try std.json.decode_value_bytes(std.bytes.of_str(text), 2)
                 if ok is .Some(_) { return text }
