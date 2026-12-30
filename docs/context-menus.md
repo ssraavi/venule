@@ -2,11 +2,11 @@
 
 A plan, written on 2026-12-30 for Venule 0.2.0. All seven phases are
 built, but for the drag grip on variable rows. In search results, the
-folders nearest the top give way first when the path is long. Undo lasts until the note is closed
-or another page opens, not for a set time. A right-click, Shift+F10 or F2 on
-a row first opens it, as a click does, so the menu's lines are those of its
-page. Fold all is one button that turns into
-Unfold all once everything is folded.
+folders nearest the top give way first when the path is long. Undo lasts
+until the note is closed or another page opens, or for 10 or 30 seconds if
+Settings, General says so. A right-click, Shift+F10 or F2 on a row first
+opens it, as a click does, so the menu's lines are those of its page. Fold
+all is one button that turns into Unfold all once everything is folded.
 
 ## Where things stand
 

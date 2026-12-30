@@ -360,7 +360,8 @@ fn App.keep_look(s: App, mut db: venule.Store)
     let size = venule.index_in(TEXT_LABELS, s.size_label())
     let rail = if s.narrow { "1" } else { "0" }
     let theme = s.theme_at()
-    db.set_setting("look", "$part $size $rail $theme")?
+    let undo = s.undo_at()
+    db.set_setting("look", "$part $size $rail $theme $undo")?
 }
 
 pub fn App.size_label(s: App) -> str {
@@ -381,6 +382,11 @@ fn App.read_look(mut s: App, saved: str) {
     if parts.len() < 4 { return }
     let theme: Option<u64> = try std.num.parse_u64(parts[3])
     if theme is .Some(i) && i < THEMES.len() { s.theme = THEMES[i] }
+    if parts.len() < 5 { return }
+    let undo: Option<u64> = try std.num.parse_u64(parts[4])
+    if undo is .Some(i) && i < UNDO_SECONDS.len() {
+        s.undo_for = UNDO_SECONDS[i]
+    }
 }
 
 /// Where the theme is in `THEMES`.

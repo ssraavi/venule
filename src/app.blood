@@ -51,6 +51,8 @@ pub enum Menu {
     MoveSpace
     /// What to do with a row of a list such as the variables.
     KvRow(Rows, u64)
+    /// How long Undo stays.
+    UndoFor
 }
 
 /// Where the menu of a pane was asked for, in the pane.
@@ -170,6 +172,8 @@ pub enum Msg {
     MoveCancel
     /// Brings back what was deleted last.
     Undo
+    /// Takes Undo away, if it is still the one offered this many times.
+    UndoGone(u64)
     /// The menu of row `at` of a list, or of row `i` of the environments.
     KvMenu { list: Rows, at: u64 }
     EnvRowMenu(u64)
@@ -340,6 +344,12 @@ pub struct App {
     pane_at: PaneAt = PaneAt {}
     moving: Moving = Moving {}
     undo: Option<Undone> = .None
+    /// How many times Undo was offered, the last time its time was set, and
+    /// for how many seconds it stays. None of them is until another page
+    /// opens.
+    undo_n: u64 = 0
+    undo_timed: u64 = 0
+    undo_for: u64 = 0
     /// The workspace the move page shows, and its folders.
     move_space: i64 = 0
     move_folders: Vec<venule.FolderRow> = []
