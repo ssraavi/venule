@@ -107,6 +107,11 @@ priv fn request_of(r: std.json.Value, title: str, mut out: Imported)
     }
     made.auth = auth_of(member(r, "auth"), title, mut out)
     made.body = body_of(member(r, "body"))
+    // Either text, or an object with the text in `content`.
+    made.description = text_of(r, "description")
+    if made.description.is_empty() {
+        made.description = text_of(member(r, "description"), "content")
+    }
     made
 }
 
@@ -363,6 +368,9 @@ priv fn rows_json(rows: Vec<Kv>) -> str {
 priv fn request_json(r: Request) -> str {
     let raw = with_query(r.url, raw_pairs(r.query))
     let out = "{\"method\":${json_text(r.method)}"
+    if !r.description.is_empty() {
+        out.push(",\"description\":${json_text(r.description)}")
+    }
     out.push(",\"header\":${rows_json(r.headers)}")
     out.push(",\"url\":{\"raw\":${json_text(raw)}")
     out.push(",\"query\":${rows_json(r.query)}}")

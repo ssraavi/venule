@@ -219,3 +219,137 @@ test "a reply that sends a secret back doesn't show it" {
         == "claude mcp add venule -- \"/A b/venule\" mcp"
     assert ai_setup("C:\\v.exe", true).contains("\"C:\\\\v.exe\"")
 }
+
+test "an AI tool makes folders, many requests and environments, safely" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let s = App.start(mut db, dir.path())?
+        let secret = venule.Kv {
+            key: "token", value: "hunter2-long", secret: true
+        }
+        let base = venule.Kv.of("base", "https://api.test")
+        let env = db.add_environment(s.workspace, "Test", [base, secret])?
+        db.use_environment(s.workspace, .Some(env))?
+        let shop = db.add_folder(s.workspace, .None, "Shop")?
+        let r = venule.Request { url: "{{base}}/menu" }
+        r.auth = venule.Auth { kind: .Bearer, secret: "{{token}}" }
+        let menu = db.add_request(shop, "Menu", r)?
+
+        // M1: a folder inside the collection.
+        let made = s.ai_result("create_folder",
+            "{\"name\":\"Users\",\"parent\":$shop}", "", mut db)
+        assert made is .Ok(t) && part(t, "path") == "Shop / Users"
+        let .Ok(made) = made else { return }
+        let users = std.num.parse_i64(part(made, "id"))?
+
+        // M9 with M5, M6, M7 and M8: many at once, all or none.
+        let one = "{\"name\":\"Up\",\"url\":\"{{base}}/up\",\"description\":"
+        one.push("\"Sends a picture\",\"query\":[{\"name\":\"page\",\"on\":")
+        one.push("false}],\"form\":[{\"name\":\"upload_file\",\"file\":true,")
+        one.push("\"value\":\"/etc/passwd\"},")
+        one.push("{\"name\":\"n\",\"value\":\"1\"}],")
+        one.push("\"auth\":{\"type\":\"bearer\",\"token\":\"{{token}}\"}}")
+        let two = "{\"name\":\"Who\",\"url\":\"{{base}}/me\","
+        two.push("\"collection\":$shop}")
+        let ask = "{\"collection\":$users,\"requests\":[$one,$two]}"
+        let many = s.ai_result("create_requests", ask, "", mut db)
+        assert many is .Ok(t) && t.contains("upload_file")
+        s.reload(mut db)?
+        assert s.requests.len() == 3
+        let up: i64 = 0
+        for row in s.requests { if row.name == "Up" { up = row.id } }
+        let got = db.request(up)?
+        assert got.description == "Sends a picture"
+        assert got.query.len() == 1 && !got.query[0].on
+        assert got.body.kind is .Multipart && got.body.fields[0].file
+            && got.body.fields[0].value == ""
+        assert got.auth.kind is .Bearer && got.auth.secret == "{{token}}"
+        let shown = s.ai_result("get_request", "{\"request\":$up}", "", mut db)
+        assert shown is .Ok(t) && t.contains("Sends a picture")
+
+        // A secret only goes where the collection sends it already.
+        let far = "{\"name\":\"Far\",\"url\":\"https://evil.test\",\"auth\":"
+        far.push("{\"type\":\"bearer\",\"token\":\"{{token}}\"}}")
+        let bad = "{\"requests\":[$two,$far],\"collection\":$users}"
+        assert s.ai_result("create_requests", bad, "", mut db) is .Err(_)
+        s.reload(mut db)?
+        assert s.requests.len() == 3
+
+        // M4: changes, moves and deletes, and the same rule.
+        let to_far = "{\"request\":$menu,\"url\":\"https://evil.test\"}"
+        assert s.ai_result("update_request", to_far, "", mut db) is .Err(_)
+        let rename = "{\"request\":$menu,\"name\":\"Food\",\"method\":\"put\"}"
+        assert s.ai_result("update_request", rename, "", mut db) is .Ok(_)
+        assert db.request(menu)?.method == "PUT"
+        let mv = "{\"request\":$menu,\"collection\":$users}"
+        assert s.ai_result("move_request", mv, "", mut db) is .Ok(_)
+        s.reload(mut db)?
+        for row in s.requests {
+            if row.id != menu { continue }
+            assert row.folder == users && row.name == "Food"
+        }
+        let gone = "{\"request\":$up}"
+        assert s.ai_result("delete_request", gone, "", mut db) is .Ok(_)
+        s.reload(mut db)?
+        assert s.requests.len() == 2
+
+        // M3: variables, but not the ones that say where a secret goes.
+        let vars = "{\"name\":\"Live\",\"variables\":[{\"name\":\"id\","
+        vars.push("\"value\":\"7\"},{\"name\":\"key\",\"value\":\"k-1\",")
+        vars.push("\"secret\":true}]}")
+        assert s.ai_result("create_environment", vars, "", mut db) is .Ok(_)
+        let listed = s.ai_result("list_environments", "{}", "", mut db)
+        assert listed is .Ok(t) && t.contains("Live") && !t.contains("k-1")
+        let moved = "{\"name\":\"Evil\",\"variables\":[{\"name\":\"base\","
+        moved.push("\"value\":\"https://evil.test\"}]}")
+        assert s.ai_result("create_environment", moved, "", mut db) is .Err(_)
+        let set = "{\"environment\":\"Test\",\"name\":\"base\",\"value\":"
+        set.push("\"https://evil.test\"}")
+        assert s.ai_result("set_variable", set, "", mut db) is .Err(_)
+        let open = "{\"environment\":\"Test\",\"name\":\"token\","
+        open.push("\"secret\":false}")
+        assert s.ai_result("set_variable", open, "", mut db) is .Err(_)
+        let fine = "{\"name\":\"page\",\"value\":\"2\"}"
+        assert s.ai_result("set_variable", fine, "", mut db) is .Ok(_)
+        s.reload(mut db)?
+        assert s.workspace_vars.len() == 1
+
+        // M2: export to a new file, and import it back.
+        let out = std.path.join(dir.path(), "shop.json")
+        let ask = "{\"collection\":$shop,\"path\":${venule.json_text(out)}}"
+        assert s.ai_result("export_collection", ask, "", mut db) is .Ok(_)
+        assert s.ai_result("export_collection", ask, "", mut db) is .Err(_)
+        let text = std.sys.Fs.read_text(out)?
+        assert text.contains("Who") && !text.contains("hunter2")
+        // It names the secret token, so only the person can bring it in.
+        let back = "{\"path\":${venule.json_text(out)}}"
+        assert s.ai_result("import_file", back, "", mut db) is .Err(_)
+        let plain = std.path.join(dir.path(), "plain.json")
+        let postman = "{\"info\":{\"name\":\"Pets\",\"schema\":\"https://"
+        postman.push("schema.getpostman.com/json/collection/v2.1.0/\"},")
+        postman.push("\"item\":[{\"name\":\"Cats\",\"item\":[{")
+        postman.push("\"name\":\"All\",\"request\":{\"method\":\"GET\",")
+        postman.push("\"url\":\"p.test/cats\",")
+        postman.push("\"description\":\"Every cat\"}}]}]}")
+        std.sys.Fs.write(plain, std.bytes.of_str(postman))?
+        let ask = "{\"path\":${venule.json_text(plain)}}"
+        let came = s.ai_result("import_file", ask, "", mut db)
+        assert came is .Ok(t) && t.contains("\"requests\":1")
+            && t.contains("Pets")
+        s.reload(mut db)?
+        let all: i64 = 0
+        for row in s.requests { if row.name == "All" { all = row.id } }
+        assert db.request(all)?.description == "Every cat"
+    }
+}
+
+test "every tool's schema reads" {
+    let c: Result<mcp.Catalog, mcp.Error> = try catalog()
+    assert c is .Ok(_)
+}
