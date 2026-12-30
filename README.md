@@ -59,7 +59,9 @@ tar xzf venule-0.2.0-linux-x64.tar.gz
   client credentials, a password, a refresh token or the browser (PKCE)
 - **Scripts** in JavaScript before a request and after its reply, with the
   common parts of Postman's `pm`: `pm.test`, `pm.expect`, `pm.response`,
-  `pm.environment` and more. There is no `pm.sendRequest`.
+  `pm.environment` and more. They can send other requests, send theirs
+  again and choose the next request of a run, as shown
+  [below](#scripts-that-send-requests).
 - **Runner:** a whole folder, many times or once for each row of a CSV or
   JSON file, up to 50 side by side, with results as JUnit XML or JSON.
   Click a result to see its reply and tests. Also on the command line.
@@ -106,6 +108,71 @@ links to.
 Everything works without a mouse. Tab goes from one thing to the next, the
 arrows go through lists, menus and tabs, Enter opens and Escape closes. On the
 edge between a request and its reply, the arrows move it.
+
+## Scripts that send requests
+
+`pm.sendRequest` sends a saved request of the same collection by its name, or
+a request that the script writes out, and gives its reply to a callback, or
+as a promise for `await`. A saved request goes with its own sign-in, scripts
+and tests, and what its scripts set is there from the reply on. A written-out
+request has no sign-in of its own, and its `{{variables}}` are filled in. Both
+go through the workspace's proxy, certificates and shared headers, in the
+window, with `venule run` and over MCP.
+
+`pm.execution.retry({max: 3, delay: 500, after: 'Get token'})`, in the script
+after the reply, sends the request again with the variables as they are now,
+up to `max` more times. With `after`, it sends that saved request first, and
+stops if it fails. `pm.info.attempt` is 1 the first time.
+`pm.execution.setNextRequest('Name')` picks the next request of a folder run,
+and `null` ends this turn of it.
+
+A token that ran out, fetched again before one more try:
+
+```js
+// The script after the reply of the query.
+if (pm.response.code === 400 || pm.response.code === 401) {
+  pm.execution.retry({max: 1, after: 'Get token'});
+}
+```
+
+Here "Get token" is a saved `POST {{base}}/token/` with a form body of
+`grant_type=client_credentials`, `client_id={{client_id}}` and
+`client_secret={{client_secret}}`, and this script after its reply:
+
+```js
+pm.environment.set('access_token', pm.response.json().access_token);
+```
+
+The same with `pm.sendRequest`, which also lets the script look at the reply:
+
+```js
+if (pm.response.code === 400) {
+  pm.sendRequest('Get token', (err, res) => {
+    if (!err && res.code === 200) pm.execution.retry({max: 1});
+  });
+}
+```
+
+Or a written-out request, with Postman's fields:
+
+```js
+const res = await pm.sendRequest({
+  url: '{{base}}/token/', method: 'POST',
+  body: {mode: 'urlencoded', urlencoded: [
+    {key: 'grant_type', value: 'client_credentials'},
+    {key: 'client_id', value: '{{client_id}}'},
+    {key: 'client_secret', value: '{{client_secret}}'}]}
+});
+pm.environment.set('access_token', res.json().access_token);
+```
+
+A script runs without the network, so when it sends a request, Venule sends
+it and runs the script again from the start with the reply. The script should
+send the same requests each time, and `Math.random` and `Date.now` give the
+same values each time for that. A script can send 10 requests, they can go 3
+deep, a request can be sent again 10 times, and `setNextRequest` can choose
+1000 requests in one turn. A request with a secret in it goes only over HTTPS,
+or to this computer, to a host that a request of the collection goes to.
 
 ## On the command line
 

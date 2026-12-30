@@ -1,0 +1,288 @@
+/// Requests that scripts send with `pm.sendRequest`, sending a request again
+/// with `pm.execution.retry`, and `pm.execution.setNextRequest` in a run.
+///
+/// A script runs once in a process of its own, without the network. When it
+/// sends requests, the run sends them, each with its own scripts, and then
+/// runs the same script again with what came back. The script then gets the
+/// replies in the order it sent them.
+namespace venule
+
+/// How deep requests sent by scripts can go inside each other.
+pub const SEND_DEPTH: u64 = 3
+/// The most requests one script can send.
+pub const SENDS_MAX: u64 = 10
+/// The most times a request can be sent again.
+pub const RETRY_MAX: u64 = 10
+/// The most times scripts can choose the next request in one turn.
+pub const JUMP_MAX: u64 = 1000
+
+/// Whether a request's scripts may send other requests.
+pub fn sends_requests(r: Request) -> bool {
+    for code in [r.pre.clone(), r.post.clone()] {
+        if code.contains("sendRequest") || code.contains("retry") {
+            return true
+        }
+    }
+    false
+}
+
+/// Starts a script, and keeps what it was given for when it runs again.
+fn Run.script(
+    mut r: Run, code: str, reply: Option<Reply>, now: std.time.Timestamp,
+) -> Step {
+    let row = r.rows[r.turn].clone()
+    let input = script_input(r.call, r.known(), row, reply, r.number())
+    let name = json_text(r.plans[r.at].name)
+    let seed = now.ns.to_u64() % 4_294_967_291 + 1
+    let more = ",\"name\":$name,\"attempt\":${r.attempt},\"seed\":$seed"
+    more.push(",\"clock\":${now.ns / 1_000_000}")
+    r.input = with_fields(input, more)
+    r.code = code.clone()
+    r.sent = []
+    .Script(script_job(script_code(code), r.input))
+}
+
+/// Takes in the requests a script sent. It runs again when all have replies.
+fn Run.send_all(mut r: Run, wishes: Vec<Wish>) {
+    if r.sent.len() + wishes.len() > SENDS_MAX {
+        r.finish("Script: A script can send $SENDS_MAX requests at most")
+        return
+    }
+    for w in wishes { r.waiting.push(w.clone()) }
+    r.replay = true
+}
+
+/// The next step of the requests that scripts sent, if there are any.
+fn Run.sends_next(
+    mut r: Run, mut tokens: Map<str, Token>, now: std.time.Timestamp,
+) -> Option<Step> {
+    while true {
+        if !r.inner.is_empty() {
+            let step = r.inner[0].next(mut tokens, now)
+            if !(step is .Done) { return .Some(step) }
+            let got = r.adopt()
+            if r.stage is .Again {
+                if r.went_wrong(got) { continue }
+                r.carried = r.now.logs.clone()
+                r.stage = .Pre
+                r.waited = true
+                if r.try_ms > 0 { return .Some(.Wait(r.try_ms)) }
+            } else {
+                r.sent.push(got)
+            }
+            continue
+        }
+        if !r.waiting.is_empty() {
+            let w = r.waiting[0].clone()
+            let _ = try r.waiting.remove(0)
+            match r.child_for(w) {
+                .Ok(child) => r.inner.push(child)
+                .Err(why) => {
+                    if r.stage is .Again { r.finish(why); continue }
+                    r.sent.push(Sent { wish: w.key.clone(), error: why })
+                }
+            }
+            continue
+        }
+        if !r.replay { return .None }
+        r.replay = false
+        let sent = std.json.encode(r.sent)
+        let input = with_fields(r.input, ",\"sent\":$sent")
+        return .Some(.Script(script_job(script_code(r.code), input)))
+    }
+    .None
+}
+
+/// Whether the request to send before trying again failed. It then ends this
+/// request, with the reply it had.
+priv fn Run.went_wrong(mut r: Run, got: Sent) -> bool {
+    let name = r.try_after.clone()
+    let why = if got.code >= 400 { "it answered ${got.code}" }
+        else { got.error.clone() }
+    if why.is_empty() { return false }
+    r.finish("$name went wrong, so this wasn't sent again: $why")
+    true
+}
+
+/// Takes in a request that a script sent, once it is done.
+priv fn Run.adopt(mut r: Run) -> Sent {
+    let child = r.inner[0].clone()
+    r.inner = []
+    r.take_vars(child.set, child.unset, child.gset, child.gunset)
+    let o = child.done[0].clone()
+    let error = if !o.error.is_empty() { o.error.clone() }
+        else if o.skipped { "A script stopped it" }
+        else if !o.planned.is_empty() { "Not sent: this is a dry run" }
+        else { o.reply.error.clone() }
+    let what = if error.is_empty() { "${o.reply.status}" } else { error }
+    r.now.logs.push("Sent ${o.name}: $what")
+    for line in o.logs { r.now.logs.push("${o.name}: $line") }
+    for t in o.tests {
+        r.now.tests.push(Check { name: "${o.name}: ${t.name}", ..t.clone() })
+    }
+    Sent {
+        wish: child.key.clone(), error
+        code: o.reply.status, time: o.reply.micros / 1000
+        headers: head_rows(o.reply.head)
+        body: std.text.from_utf8_lossy(o.reply.body)
+        set: child.set, unset: child.unset, gset: child.gset
+        gunset: child.gunset
+    }
+}
+
+/// A run of its own for a request that a script sent.
+priv fn Run.child_for(r: Run, w: Wish) -> Result<Run, str> {
+    if r.depth + 1 > SEND_DEPTH {
+        return .Err("Requests sent by scripts can go $SEND_DEPTH deep at most")
+    }
+    let here = r.plans[r.at].clone()
+    let saved: Option<Plan> = .None
+    if !w.name.is_empty() {
+        match r.saved_named(w.name) {
+            .Ok(p) => saved = .Some(p)
+            .Err(why) => if !w.either { return .Err(why) }
+        }
+    }
+    let plan = saved ?? made_plan(w, here, r.known())
+    .Ok(Run {
+        key: w.key.clone()
+        plans: [plan], rows: [r.rows[r.turn].clone()], strict: r.strict
+        dry: r.dry, base: r.base.clone(), vars: r.vars.clone()
+        first: r.number(), library: r.library.clone()
+        secrets: r.secrets.clone(), hosts: r.hosts.clone()
+        depth: r.depth + 1
+    })
+}
+
+/// The saved request with this name, or why there is none.
+fn Run.saved_named(r: Run, name: str) -> Result<Plan, str> {
+    let wanted = name.trim()
+    let found: Vec<Plan> = []
+    for p in r.library { if p.name == wanted { found.push(p.clone()) } }
+    if found.is_empty() {
+        for p in r.library {
+            if lowercase(p.name) == lowercase(wanted) { found.push(p.clone()) }
+        }
+    }
+    if found.len() == 1 { return .Ok(found[0].clone()) }
+    if found.is_empty() {
+        return .Err("No saved request in this collection is named $wanted")
+    }
+    .Err("${found.len()} saved requests are named $wanted")
+}
+
+/// A request that a script wrote out. It has no sign-in of its own, and goes
+/// through the same proxy and certificates as the one that sent it.
+priv fn made_plan(w: Wish, here: Plan, vars: Map<str, str>) -> Plan {
+    let body = Body { text: w.body.clone(), fields: w.form.clone() }
+    if w.kind == "raw" { body.kind = .Text }
+    if w.kind == "json" { body.kind = .Json }
+    if w.kind == "urlencoded" { body.kind = .Form }
+    if w.kind == "formdata" { body.kind = .Multipart }
+    let url = full_address(fill(w.url, vars))
+    Plan {
+        name: "${w.method} ${host_of(url)}"
+        request: Request {
+            method: w.method.clone(), url: w.url.clone()
+            headers: w.headers.clone(), body, auth: Auth { kind: .None }
+        }
+        auth: Auth { kind: .None }, transport: here.transport.clone()
+        jar: here.jar.clone(), near: here.near.clone()
+    }
+}
+
+/// Why the call must not go out: it holds a secret, and the server it goes
+/// to is not one that the collection sends to over HTTPS.
+fn Run.leak(r: Run) -> Option<str> {
+    let c = r.call
+    let text = c.url.clone()
+    for (name, value) in c.headers { text.push("\n$name: $value") }
+    match c.payload {
+        .Text { text: t } => text.push("\n$t")
+        .Multipart { fields } => {
+            for kv in fields { text.push("\n${kv.key}=${kv.value}") }
+        }
+        _ => {}
+    }
+    let carries = false
+    // Anything shorter is found in too much that isn't a secret.
+    for one in r.secrets {
+        if one.len() >= 4 && text.contains(one) { carries = true }
+    }
+    if !carries || secret_may_go(c.url, r.hosts) { return .None }
+    let host = lowercase(host_of(c.url))
+    let why = "This would send a secret to $host, which no other request of "
+    why.push("this collection goes to over HTTPS. Only the person can do ")
+    why.push("that, in Venule.")
+    .Some(why)
+}
+
+/// Whether a secret may go to this address: over HTTPS, or to this
+/// computer, and to a host that `hosts` has.
+pub fn secret_may_go(url: str, hosts: Vec<str>) -> bool {
+    let host = lowercase(host_of(url))
+    let near = host == "localhost" || host.starts_with("localhost:")
+        || host.starts_with("127.")
+    (url.starts_with("https://") || near) && hosts.contains(host)
+}
+
+/// Notes that a script asked for its request to be sent again.
+fn Run.want_again(mut r: Run, got: ScriptResult) {
+    if got.retry == 0 { return }
+    // After the last script, the stage is already done.
+    if !(r.stage is .Done) {
+        let why = "pm.execution.retry works in the script after the reply"
+        r.now.logs.push(why)
+        return
+    }
+    r.tries = std.num.min(got.retry, RETRY_MAX)
+    r.try_after = got.retry_after.clone()
+    r.try_ms = got.retry_ms
+}
+
+/// Sends the request again if it may be, or ends it.
+fn Run.try_again(mut r: Run) -> Option<Step> {
+    let most = r.tries
+    r.tries = 0
+    if r.attempt >= most {
+        let n = r.attempt + 1
+        r.now.logs.push("Not sent again: it was sent $n times already")
+        r.finish("")
+        return .None
+    }
+    r.attempt += 1
+    r.now.logs.push("Sending it again (${r.attempt + 1} of ${most + 1})")
+    if !r.try_after.is_empty() {
+        r.waiting.push(Wish { name: r.try_after.clone() })
+        r.stage = .Again
+        return .None
+    }
+    r.carried = r.now.logs.clone()
+    r.stage = .Pre
+    r.waited = true
+    if r.try_ms > 0 { return .Some(.Wait(r.try_ms)) }
+    .None
+}
+
+/// Where the run goes after this request, if a script chose it.
+fn Run.go_to(mut r: Run) -> Option<u64> {
+    let .Some(name) = std.mem.replace(mut r.jump, .None) else { return .None }
+    if !r.runner {
+        r.now.logs.push("setNextRequest only works when a folder is run")
+        return .None
+    }
+    let end = r.plans.len()
+    if name.is_empty() { return .Some(end) }
+    r.jumps += 1
+    if r.jumps > JUMP_MAX {
+        r.now.error = "setNextRequest chose more than $JUMP_MAX requests "
+        r.now.error.push("in one turn, so the turn stopped there")
+        return .Some(end)
+    }
+    for i in 0..end { if r.plans[i].name == name { return .Some(i) } }
+    for i in 0..end {
+        if lowercase(r.plans[i].name) == lowercase(name) { return .Some(i) }
+    }
+    r.now.error = "setNextRequest: no request in this run is named $name"
+    .Some(end)
+}

@@ -139,7 +139,7 @@ priv fn holds_own_secret(a: venule.Auth) -> bool {
 }
 
 /// The top collection a folder is in.
-priv fn App.top_of(s: App, id: i64) -> i64 {
+fn App.top_of(s: App, id: i64) -> i64 {
     let top = id
     let next: Option<i64> = .Some(id)
     let steps: u64 = 0

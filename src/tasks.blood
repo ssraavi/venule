@@ -64,7 +64,63 @@ fn App.send(mut s: App, mut db: venule.Store)
     let plan = s.plan()
     s.load_tokens([plan.clone()], mut db)
     s.run = venule.Run { plans: [plan], vars: s.vars() }
+    s.lend(mut db)?
     s.begin(.Send)
+}
+
+/// What a saved request needs from around it, to be sent in a run.
+fn App.plan_for(mut s: App, at: u64, mut db: venule.Store) -> venule.Plan
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let row = s.requests[at].clone()
+    let own = s.folder
+    s.folder = .Some(row.folder)
+    let r = db.request(row.id)?
+    // Variables of folders further in go into the request itself.
+    let near = Map.new<str, str>()
+    let around = s.around()
+    around.reverse()
+    for f in around { venule.add_vars(mut near, s.folders[f].vars) }
+    let plan = venule.Plan {
+        id: row.id, name: row.name, auth: s.sign_in(r.auth)
+        transport: s.transport.clone(), request: r, near
+    }
+    s.folder = own
+    plan
+}
+
+/// Lets the scripts of the run send the saved requests of the collection
+/// that its requests are in, and keeps secrets to the hosts it uses.
+fn App.lend(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if s.run.plans.is_empty() { return }
+    let id = s.run.plans[0].id
+    let folder = s.folder ?? 0
+    for r in s.requests { if r.id == id { folder = r.folder } }
+    let wants = false
+    for p in s.run.plans {
+        if venule.sends_requests(p.request) { wants = true }
+    }
+    if !wants { return }
+    let library: Vec<venule.Plan> = []
+    let hosts: Vec<str> = []
+    let vars = s.vars()
+    for at in s.requests_in(s.top_of(folder)) {
+        let m = s.requests[at].method
+        if m == "WS" || m == "GRPC" || m == "MCP" { continue }
+        let p = s.plan_for(at, mut db)?
+        let known = vars.clone()
+        p.near.for_each({ k, v => known.insert(k.clone(), v.clone()) })
+        let url = venule.full_address(venule.fill(p.request.url, known))
+        let host = venule.lowercase(venule.host_of(url))
+        if !host.is_empty() && !hosts.contains(host) { hosts.push(host) }
+        library.push(p)
+    }
+    s.load_tokens(library, mut db)
+    s.run.library = move library
+    s.run.hosts = move hosts
+    s.run.secrets = s.secrets()
 }
 
 /// Connects a WebSocket, or closes the one that is open.
@@ -348,7 +404,6 @@ fn App.run_all(mut s: App, mut db: venule.Store)
 {
     let .Runner(id) = s.page else { return }
     let plans: Vec<venule.Plan> = []
-    let own = s.folder
     let only: Vec<str> = []
     for m in s.only_methods.split(",") {
         if !m.trim().is_empty() { only.push(venule.lowercase(m.trim())) }
@@ -360,19 +415,8 @@ fn App.run_all(mut s: App, mut db: venule.Store)
         let wanted = only.is_empty()
             || only.contains(venule.lowercase(row.method))
         if !wanted { continue }
-        s.folder = .Some(row.folder)
-        let r = db.request(row.id)?
-        // Variables of folders further in go into the request itself.
-        let near = Map.new<str, str>()
-        let around = s.around()
-        around.reverse()
-        for f in around { venule.add_vars(mut near, s.folders[f].vars) }
-        plans.push(venule.Plan {
-            id: row.id, name: row.name, auth: s.sign_in(r.auth)
-            transport: s.transport.clone(), request: r, near
-        })
+        plans.push(s.plan_for(at, mut db)?)
     }
-    s.folder = own
     let rows: Vec<Vec<venule.Kv>> = []
     if !s.data.trim().is_empty() {
         let text: Option<str> = try std.sys.Fs.read_text(s.data.trim())
@@ -396,8 +440,9 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     }
     s.run = venule.Run {
         plans, rows, delay_ms: delay ?? 0, stop_early: s.bail, base, vars
-        strict: s.strict, dry: s.dry
+        strict: s.strict, dry: s.dry, runner: true
     }
+    s.lend(mut db)?
     s.total = s.run.total()
     s.results = []
     s.looked = .None

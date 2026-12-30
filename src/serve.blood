@@ -394,7 +394,7 @@ priv fn App.ai_environment(mut s: App, v: std.json.Value)
 }
 
 /// Everything that is marked as secret, as it is now.
-priv fn App.secrets(s: App) -> Vec<str> {
+fn App.secrets(s: App) -> Vec<str> {
     let vars = s.vars()
     let out: Vec<str> = []
     let lists: Vec<Vec<venule.Kv>> = [
@@ -488,6 +488,7 @@ priv fn App.ai_send(
     s.load_tokens([plan.clone()], mut db)
     s.sent = s.edited_request()
     s.run = venule.Run { plans: [plan], rows: [given], vars: s.vars() }
+    s.lend(mut db)?
     s.begin(.Send)
     s.go_on(own, mut db)?
     if s.run.done.is_empty() { no("Nothing was sent. ${s.trouble}")? }
