@@ -1,7 +1,7 @@
 /// A desktop API client.
 Package {
     name: "venule"
-    version: "0.2.0"
+    version: "0.3.0"
     src: "src"
     entry: "venule.app.main"
     deps: [
