@@ -3,6 +3,7 @@ namespace venule.app
 
 priv const USAGE: str = """
     Usage: venule run COLLECTION [options]
+           venule mcp                  lets AI tools use Venule over MCP
 
     COLLECTION is the name of a collection in Venule, or a file that Venule
     can import.
@@ -234,7 +235,7 @@ priv fn run_wishes(
     true
 }
 
-priv fn finish(move w: venule.Wire) -> venule.Reply
+fn finish(move w: venule.Wire) -> venule.Reply
     needs { std.sys.Process, std.sys.Clock }
 {
     while !w.pump() { std.time.sleep(std.time.millis(1)) }

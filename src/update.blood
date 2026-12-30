@@ -62,6 +62,8 @@ pub fn App.start(mut db: venule.Store, home: str) -> App
     s.keys = keys_from(db.setting("keys")?)
     s.news_on = db.setting("news")? == "1"
     s.ask_news = s.news_on
+    s.outside = db.setting("outside")?
+    s.read_look(db.setting("look")?)
     s.reload(mut db)?
     s.open_tabs(mut db)?
     s
@@ -126,7 +128,7 @@ fn App.store(mut s: App, mut db: venule.Store)
             db.place_environment(id, e.folder, e.team)?
         }
         .Globals => db.save_globals(s.globals)?
-        .Workspace => {
+        .Workspace | .Variables | .Network | .Headers | .Sync => {
             db.save_workspace_vars(s.workspace, s.workspace_vars)?
             db.save_transport(s.workspace, s.transport)?
             let mark = if s.sync_live { "live " } else { "" }
@@ -166,7 +168,9 @@ fn App.go(mut s: App, page: Page, mut db: venule.Store)
     s.reveal = false
     if page != s.page { s.report = ""; s.from_file = "" }
     s.said = ""
+    s.palette = .None
     s.page = page
+    s.follow(page)
     s.menu = .None
     match page {
         .Folder(id) => s.folder = .Some(id)
@@ -188,7 +192,7 @@ fn App.show(mut s: App, r: venule.Request) {
     s.pre = venule.Code.of(r.pre, "js", true)
     s.post = venule.Code.of(r.post, "js", true)
     s.color_body()
-    s.ask = if !(r.body.kind is .None) { .Body }
+    s.ask = if !(r.body.kind is .None) || r.method == "MCP" { .Body }
         else if r.query.is_empty() && !r.headers.is_empty() { .Headers }
         else { .Params }
     s.clear_reply()
@@ -196,6 +200,7 @@ fn App.show(mut s: App, r: venule.Request) {
 
 priv fn App.color_body(mut s: App) {
     let json = s.request.body.kind is .Json || s.request.method == "GRPC"
+        || s.request.method == "MCP"
     s.body.lang = if json { "json" } else { "" }
 }
 
@@ -203,6 +208,7 @@ fn App.clear_reply(mut s: App) {
     if s.tabs[s.tab].uid == s.task_uid { s.stop() }
     s.outcome = .None
     s.got = venule.Reply {}
+    s.shown = Shown { id: s.shown.id }
     s.tested = venule.Outcome {}
     s.checks = venule.Code { editable: false }
     s.filter = ""
@@ -222,6 +228,7 @@ pub fn App.show_reply(mut s: App, r: venule.Reply) {
     s.lay_out()
     s.head = venule.Code.of(r.head, "headers", false)
     if s.answer is .Snippet { s.answer = .Reply }
+    s.look_again()
 }
 
 /// Shows the reply again, after its filter or view changed.
@@ -232,7 +239,9 @@ fn App.lay_out(mut s: App) {
     }
     let .Some((text, lang)) = s.got.readable() else {
         let size = venule.size_text(s.got.body.len())
-        let note = "This reply isn't text ($size). Hex shows its bytes."
+        let note = if s.shown.sight is .Picture {
+            "This is a picture ($size). Preview shows it."
+        } else { "This reply isn't text ($size). Hex shows its bytes." }
         s.reply = venule.Code.of(note, "", false)
         return
     }
@@ -322,9 +331,27 @@ priv fn App.handle(
     match move msg {
         .Start => cmds.focus(url_id())
         .Quit => { s.store(mut db)?; s.keep_tabs(mut db)? }
-        .Panel(p) => { s.panel = p; s.side_top = 0.0 }
+        .Panel(p) => s.use_panel(p, mut db)?
         .Page(p) => s.go(p, mut db)?
-        .Menu(m) => s.menu = if menu == m { .None } else { m }
+        .Menu(m) => {
+            s.menu = if menu == m { .None } else { m }
+            s.menu_at = .None
+            s.sure = false
+        }
+        .MenuTo(i) => { s.menu = menu; s.menu_at = .Some(i) }
+        .Focus(id) => cmds.focus(id)
+        .SideTo { id, top } => { s.side_top = top; cmds.focus(id) }
+        .Split { kind, dy, upper, whole } => {
+            s.drag_split(kind, dy, upper, whole, mut db)?
+        }
+        .Rail => { s.narrow = !s.narrow; s.keep_look(mut db)? }
+        .CopySetup(json) => {
+            s.copied = .Some(ai_setup(s.own_path, json))
+            s.said = "Copied."
+        }
+        .BarPress(n) => { s.menu = menu; s.bar_press = n }
+        .Into(trail) => s.look_into(move trail)
+        .SplitTo(part) => { s.split = held(part); s.keep_look(mut db)? }
         .Pick(i) => s.pick(menu, i, mut cmds, mut db)?
         .Search(t) => {
             s.search = move t
@@ -387,7 +414,7 @@ priv fn App.handle(
         .NewWorkspace => {
             let id = db.add_workspace("New workspace")?
             s.enter(id, mut db)?
-            s.page = .Workspace
+            s.go(.Workspace, mut db)?
         }
         .Delete => s.delete(mut db)?
         .Name(t) => { s.rename(t); s.touched(mut cmds) }
@@ -471,6 +498,7 @@ priv fn App.handle(
         .Answer(tab) => {
             s.answer = tab
             if tab is .Snippet { s.write_snippet() }
+            if tab is .Shown { s.get_ready() }
         }
         .Reveal => s.reveal = !s.reveal
         .Act { which, act, pane } => {
@@ -494,6 +522,7 @@ priv fn App.handle(
         .Send => s.send(mut db)?
         .Cancel => {
             if s.palette is .Some(_) { s.palette = .None; return }
+            if !(menu is .None) { s.sure = false }
             if hint is .Some(_) { return }
             if menu is .None { s.stop() }
         }
@@ -519,8 +548,11 @@ priv fn App.handle(
         }
         .ImportCancel => s.incoming = .None
         .KeepValue => s.keep_value(mut cmds, mut db)?
-        .Preview => s.preview()
-        .Export(id) => { s.exporting = .Some(id); s.menu = .Export }
+        .Preview => s.show_file = s.write_page()
+        .ExportAs { id, how } => {
+            s.export_how = how
+            s.wanted = .Some(.Export(id))
+        }
         other => s.more(move other, mut cmds, mut db)?
     }
 }
@@ -567,8 +599,14 @@ fn App.pick(
     mut db: venule.Store,
 ) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
     std.sys.Random } fails { bsqlite.Error } {
+    if s.deed_at(menu, i) is .Some(msg) {
+        s.handle(msg, mut cmds, mut db)?
+        // The second click to delete is in the same place.
+        if menu is .Page && s.sure { s.menu = .Page }
+        return
+    }
     match menu {
-        .None => {}
+        .None | .Add | .Page => {}
         .Workspace => {
             if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
         }
@@ -584,6 +622,7 @@ fn App.pick(
             s.request.method =
                 if i < CHOICES.len() { CHOICES[i].clone() } else { "" }
             s.typing = i >= CHOICES.len()
+            if s.request.method == "MCP" { s.ask = .Body }
             if s.typing { cmds.focus(method_id()) }
             s.color_body()
             s.touched(mut cmds)
@@ -606,16 +645,15 @@ fn App.pick(
             s.set_auth(auth)
             s.touched(mut cmds)
         }
-        .More => s.go(MORE_PAGES[i], mut db)?
         .UsedFor => s.use_for(i, mut db)?
         .Keep => if i < venule.KEEP.len() {
             db.keep_history(venule.KEEP[i])?
             s.kept = venule.KEEP[i]
         }
         .Rpc => { s.use_method(i); s.touched(mut cmds) }
-        .Export => {
-            s.export_how = i
-            if s.exporting is .Some(id) { s.wanted = .Some(.Export(id)) }
+        .TextSize => if i < TEXT_SIZES.len() {
+            s.text_size = TEXT_SIZES[i]
+            s.keep_look(mut db)?
         }
         .Tool => { s.tool = i; s.use_tool() }
         .PluginKind => if s.page is .Plugin(id) {
@@ -976,9 +1014,9 @@ fn App.keep_value(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
     s.set_variable(name, value, mut db)?
 }
 
-/// Gets an HTML reply ready for the browser. Its scripts don't run there,
-/// and it can't send forms.
-fn App.preview(mut s: App) needs { std.sys.Fs } {
+/// Writes the page in the reply to a file for a browser. Its scripts don't
+/// run there, and it can't send forms.
+pub fn App.write_page(mut s: App) -> Option<str> needs { std.sys.Fs } {
     let page = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" "
     page.push("content=\"script-src 'none'; object-src 'none'; frame-src ")
     page.push("'none'; form-action 'none'\">")
@@ -992,15 +1030,14 @@ fn App.preview(mut s: App) needs { std.sys.Fs } {
     let whole = venule.full_address(venule.fill(s.request.url, s.vars()))
     let base = whole.split("?")[0].clone()
     page.push("<base href=\"${venule.xml_text(base)}\">")
+    if s.shown.sight is .Drawing { page.push("<body style=\"margin:0\">") }
     let out = std.bytes.of_str(page)
     for b in s.got.body { out.push(b) }
     let path = std.path.join(s.home, "preview.html")
     let done: Option<()> = try std.sys.Fs.write(path, out)
-    if done is .None { s.trouble = "Could not write to ${s.home}"; return }
-    s.show_file = .Some(path)
-}
-
-/// Whether the reply is a web page.
-pub fn App.is_page(s: App) -> bool {
-    venule.lowercase(s.got.header("content-type")).contains("html")
+    if done is .None {
+        s.trouble = "Could not write to ${s.home}"
+        return .None
+    }
+    .Some(path)
 }

@@ -22,6 +22,7 @@ fn pane(
     let mono = ui.Font.sized(12.5, s.code_face)
     let cw = v.measure_text("00000000000000000000", mono) / 20.0
     if cw <= 0.0 { cw = 7.5 }
+    cw *= s.text_size
     let size = venule.Pane { w, h, cw }
     let count = c.starts.len()
     let top = c.top - venule.PAD

@@ -7,18 +7,26 @@ fn heading(mut v: ui.View<Msg>, key: str, text: str) {
         pad: ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 }
     })
     v.text(key, text, st)
+    v.describe_heading()
 }
 
-/// The top line of a page that has a name of its own.
+/// The name of a page that can't be changed.
 fn page_title(mut v: ui.View<Msg>, text: str) {
     let st = word(mut v, 14.0, ui.FACE_SEMIBOLD, INK)
     v.text("name", text, st)
+    v.describe_heading()
     v.space()
 }
 
-fn main_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
-    let look = ui.kit.ButtonStyle { kind: .Primary, size: .Sm }
-    ui.kit.button(mut v, key, label, look, .Dark, move msg)
+/// The top line of a page: its name, what to do there, and the rest of it
+/// behind an icon.
+fn page_line(mut v: ui.View<Msg>) -> ui.Box { line_box(mut v, 44.0, BACK) }
+
+/// The menu with everything else that can be done with what is open.
+fn page_menu(s: App, mut v: ui.View<Msg>) {
+    let deeds = s.page_deeds()
+    if deeds.is_empty() { return }
+    icon_menu(s, mut v, "more", .Dots, "More", .Page, move deeds)
 }
 
 fn check_line(

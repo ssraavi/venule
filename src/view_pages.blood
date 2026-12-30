@@ -1,65 +1,51 @@
-/// The pages for folders, environments, workspaces and imports.
+/// The pages for folders, variables and imports.
 namespace venule.app
 
 priv fn reveal_button(s: App, mut v: ui.View<Msg>) {
     let label = if s.reveal { "Hide secrets" } else { "Show secrets" }
-    marked(mut v, "reveal", if s.reveal { .Hide } else { .Show }, label
+    bare(mut v, "reveal", if s.reveal { .Hide } else { .Show }, label
         .Reveal)
 }
 
 fn folder_page(s: App, mut v: ui.View<Msg>, _w: f32, h: f32) {
     let .Folder(id) = s.page else { return }
     let .Some(at) = s.folder_at(id) else { return }
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         name_field(mut v, s.folders[at].name, "Folder")
-        marked(mut v, "request", .Plus, "Request", .NewRequest)
-        marked(mut v, "folder", .FolderAdd, "Folder", .NewFolder(.Some(id)))
-        marked(mut v, "run", .Play, "Run", .Page(.Runner(id)))
-        marked(mut v, "mock", .Server, "Mock", .MocksFrom(id))
-        let open = s.menu is .Export
-        drop_menu(
-            mut v, "export", 124.0, .Some(.Export), "Export", s.export_names()
-            .None, open, .Export(id),
-        )
         reveal_button(s, mut v)
-        delete_button(s, mut v)
+        marked(mut v, "request", .Plus, "Request", .NewRequest)
+        main_button(mut v, "run", "Run", .Page(.Runner(id)))
+        page_menu(s, mut v)
     }
     rule(mut v, "edge1")
     let upper = std.num.min(250.0, h * 0.45)
-    v.row("head", ui.Box { align: .Center }) { mut v =>
-        heading(mut v, "h1", "Sign-in for everything in this folder")
-        v.space()
-        marked(mut v, "copy", .Copy, "Duplicate", .Duplicate)
-        v.spacer("end", .Fixed(6.0), .Fixed(1.0))
-    }
+    heading(mut v, "h1", "Sign-in for everything in this folder")
     v.col("sign", ui.Box { h: .Fixed(upper) }) { mut v => sign_in(s, mut v) }
     rule(mut v, "edge2")
     heading(mut v, "h2", "Variables for everything in this folder")
     rows(s, mut v, .Vars)
 }
 
-fn vars_page(s: App, mut v: ui.View<Msg>, h: f32) {
-    let name = ""
-    let hint = "Workspace"
-    let text = "Variables for the whole workspace"
-    match s.page {
-        .Environment(id) => {
-            let .Some(at) = s.environment_at(id) else { return }
-            name = s.environments[at].name.clone()
-            hint = "Environment"
-            text = "Variables while this environment is in use"
+fn vars_page(s: App, mut v: ui.View<Msg>) {
+    let title = "Global variables"
+    let text = "Variables for every workspace"
+    v.row("title", page_line(mut v)) { mut v =>
+        match s.page {
+            .Environment(id) => {
+                let .Some(at) = s.environment_at(id) else { return }
+                text = "Variables while this environment is in use"
+                name_field(mut v, s.environments[at].name, "Environment")
+                used_for(s, mut v)
+            }
+            .Variables => {
+                title = "Workspace variables"
+                text = "Variables for the whole workspace"
+                page_title(mut v, title)
+            }
+            _ => page_title(mut v, title)
         }
-        .Globals => text = "Variables for every workspace"
-        _ => for each in s.workspaces {
-            if each.id == s.workspace { name = each.name.clone() }
-        }
-    }
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
-        if s.page is .Globals { page_title(mut v, "Global variables") }
-        else { name_field(mut v, name, hint) }
-        if s.page is .Environment(_) { used_for(s, mut v) }
         reveal_button(s, mut v)
-        if !(s.page is .Globals) { delete_button(s, mut v) }
+        page_menu(s, mut v)
     }
     rule(mut v, "edge")
     heading(mut v, "h", text)
@@ -70,14 +56,7 @@ fn vars_page(s: App, mut v: ui.View<Msg>, h: f32) {
     let how = "Write {{name}} in a request to use one. "
     how.push("Secret values stay out of the database.")
     v.text("how", how, st)
-    if !(s.page is .Workspace) { rows(s, mut v, .Vars); return }
-    let upper = std.f32.round(h * 0.34)
-    v.col("vars", ui.Box { h: .Fixed(upper) }) { mut v =>
-        rows(s, mut v, .Vars)
-    }
-    rule(mut v, "edge2")
-    heading(mut v, "h2", "Network and files")
-    network(s, mut v)
+    rows(s, mut v, .Vars)
 }
 
 /// The group an environment is in, and the collection it is for.
@@ -93,51 +72,6 @@ priv fn used_for(s: App, mut v: ui.View<Msg>) {
         names.push(name.clone())
     }
     choice(mut v, "for", 190.0, names, .Some(on), s, .UsedFor)
-    marked(mut v, "copy", .Copy, "Duplicate", .Duplicate)
-}
-
-/// What holds for the whole app.
-fn settings_page(s: App, mut v: ui.View<Msg>) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
-        page_title(mut v, "App settings")
-    }
-    rule(mut v, "edge")
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
-    v.scroll("page", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
-        let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
-        v.row("history", line) { mut v =>
-            let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
-            v.text_box("label", "History keeps", .Fixed(120.0), .Hug, st)
-            let at = venule.index_in(venule.KEEP, s.kept)
-            let labels = venule.KEEP_LABELS
-            choice(mut v, "keep", 170.0, labels, .Some(at), s, .Keep)
-            let how = "in each workspace. Sending removes what is over that."
-            say(mut v, "how", how, QUIET)
-        }
-        say(mut v, "keys", "Shortcuts", INK)
-        for i in 0..s.keys.len() {
-            v.row_ix(i, line) { mut v =>
-                let (_, label, usual) = DEEDS[i].clone()
-                let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
-                v.text_box("label", label, .Fixed(120.0), .Hug, st)
-                let hint = if usual.is_empty() { "None" } else { usual }
-                let w: ui.Sizing = .Fixed(170.0)
-                entry(mut v, "keys", hint, w, s.keys[i], .Shortcut(i))
-                say(mut v, "trouble", s.key_trouble(i), BAD)
-            }
-        }
-        say(mut v, "about", "Venule ${venule.VERSION}", INK)
-        v.row("news", line) { mut v =>
-            small(mut v, "ask", "Look for a newer version", .AskNews)
-            say(mut v, "text", s.news.text, SOFT)
-            if !s.news.page.is_empty() {
-                marked(mut v, "open", .Link, "Open its page", .OpenNews)
-            }
-        }
-        let label = "Look at each start. This asks GitHub, and sends "
-        label.push("nothing about you.")
-        check_line(mut v, "start", label, s.news_on, .Flag(.News))
-    }
 }
 
 /// What is in an import, with what to do about each part.
@@ -202,7 +136,7 @@ priv fn coming_row(
 }
 
 fn import_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
-    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+    v.row("title", page_line(mut v)) { mut v =>
         page_title(mut v, "Import")
         marked(mut v, "pick", .File, "Choose a file", .PickImport)
         if s.incoming is .Some(_) {

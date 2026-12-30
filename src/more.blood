@@ -141,7 +141,7 @@ priv fn App.use_file(
         .Import => {
             if venule.is_database(path) { s.use_file(.Restman, path, mut db)? }
             else {
-                s.page = .Import
+                s.go(.Import, mut db)?
                 s.incoming = .None
                 s.report = ""
                 s.from_file = path.clone()
@@ -223,7 +223,7 @@ priv fn App.set_field(mut s: App, f: Field, text: str) {
             s.keys[i] = text.clone()
         }
         .Filter => { s.filter = text.clone(); s.lay_out() }
-        .Palette => s.palette = .Some(text.clone())
+        .Palette => { s.palette = .Some(text.clone()); s.menu_at = .None }
         .Method => s.request.method = text.trim()
         .Tags => s.request.tags = text.clone()
         .Team => if s.page is .Environment(id) {
@@ -343,7 +343,7 @@ fn App.more(
             let _ = s.tokens.remove(id)
             db.drop_token(id)
         }
-        .GetSchema => s.get_schema()
+        .GetSchema => s.get_schema(mut db)
         .ForgetProto => {
             s.request.body.path = ""
             s.schema = .None
@@ -418,6 +418,7 @@ fn App.more(
         }
         .Palette => {
             s.palette = if s.palette is .None { .Some("") } else { .None }
+            s.menu_at = .None
             if s.palette is .Some(_) { cmds.focus(palette_id()) }
         }
         .PaletteGo(i) => {

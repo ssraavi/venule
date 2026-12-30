@@ -379,6 +379,9 @@ pub fn Reply.readable(r: Reply) -> Option<(str, str)> {
     if json && (try std.json.format_pretty(text)) is .Ok(pretty) {
         return .Some((pretty, "json"))
     }
+    let xml = kind.contains("xml") && !kind.contains("html")
+        || start.starts_with("<?xml")
+    if xml { return .Some((lay_out_xml(text), "")) }
     let lang = if kind.contains("javascript") { "js" }
         else if kind.contains("json") { "json" }
         else { "" }

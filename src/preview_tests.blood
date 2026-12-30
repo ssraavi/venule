@@ -1,0 +1,120 @@
+namespace venule
+
+priv fn reply(kind: str, body: str) -> Reply {
+    Reply {
+        status: 200, head: "HTTP/1.1 200 OK\nContent-Type: $kind"
+        body: std.bytes.of_str(body)
+    }
+}
+
+test "a reply knows what it can be shown as" {
+    assert reply("text/html; charset=utf-8", "<p>a").sight() is .Page
+    assert reply("image/svg+xml", "<svg/>").sight() is .Drawing
+    assert reply("image/png", "x").sight() is .Picture
+    assert reply("application/json", "[{\"a\":1}]").sight() is .Table
+    assert reply("text/plain", "hello").sight() is .None
+    assert reply("application/json", "{\"a\":").sight() is .None
+    assert reply("text/html", "").sight() is .None
+}
+
+/// What a table's cells say.
+priv fn said(t: Table) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for row in t.rows {
+        let texts: Vec<str> = []
+        for c in row { texts.push(c.text.clone()) }
+        out.push(texts)
+    }
+    out
+}
+
+test "lists in JSON become tables" {
+    let text = "{\"next\":2,\"data\":[{\"id\":1,\"name\":\"a\\nb\"},"
+    text.push("{\"id\":2,\"tags\":[1,2]}]}")
+    let r = reply("application/json", text)
+    assert r.first_trail() == ["data"]
+    let .Some(t) = r.table(["data"]) else { assert false; return }
+    assert t.names == ["id", "name", "tags"] && t.all == 2 && t.list
+    assert said(t) == [["1", "a b", ""], ["2", "", "1, 2"]]
+    let tool = "{\"content\":[{\"type\":\"text\"}],"
+    tool.push("\"structuredContent\":{\"a\":1,\"days\":[{\"d\":1}]}}")
+    let tool = reply("application/json", tool)
+    assert tool.first_trail() == ["structuredContent", "days"]
+    // What is around the list is one step up.
+    let .Some(t) = r.table([]) else { assert false; return }
+    assert said(t) == [["next", "2"], ["data", "2 items"]]
+    assert !t.rows[0][1].inside && t.rows[1][1].inside && !t.list
+    let one = reply("application/json", "{\"ok\":true,\"n\":null}").table([])
+    let .Some(one) = one else { assert false; return }
+    assert one.names == ["Name", "Value"]
+    assert said(one) == [["ok", "true"], ["n", "null"]]
+    assert reply("application/json", "[]").table([]) is .None
+    assert reply("application/json", "3").table([]) is .None
+}
+
+test "objects in objects are opened step by step" {
+    let text = "[{\"id\":7,\"to\":{\"city\":\"Bonn\",\"at\":{\"x\":1},"
+    text.push("\"no\":{},\"l\":[]}},{\"to\":{\"lines\":[[1,2],\"b\"]}}]")
+    let r = reply("application/json", text)
+    assert r.first_trail().is_empty()
+    let .Some(t) = r.table([]) else { assert false; return }
+    assert t.places == ["0", "1"] && t.names == ["id", "to"]
+    assert t.rows[0][1].text == "city: Bonn, at: {...}, no: {}, l: []"
+    assert t.rows[0][1].inside && t.rows[1][1].text == "lines: 2 items"
+    let .Some(t) = r.table(["0", "to"]) else { assert false; return }
+    assert t.places == ["city", "at", "no", "l"]
+    assert t.rows[1][1].inside && !t.rows[2][1].inside
+    assert !t.rows[3][1].inside
+    let .Some(t) = r.table(["1", "to", "lines"]) else { assert false; return }
+    assert said(t) == [["1, 2"], ["b"]] && t.rows[0][0].inside
+    let .Some(t) = r.table(["1", "to", "lines", "0"]) else {
+        assert false
+        return
+    }
+    assert said(t) == [["1"], ["2"]]
+    // JSON as text inside of JSON opens the same way.
+    let text = "{\"a\":\"{\\\"b\\\":[3]}\",\"c\":\"[no\"}"
+    let packed = reply("application/json", text)
+    let .Some(t) = packed.table([]) else { assert false; return }
+    assert said(t) == [["a", "b: 1 item"], ["c", "[no"]]
+    assert t.rows[0][1].inside && !t.rows[1][1].inside
+    let .Some(t) = packed.table(["a", "b"]) else { assert false; return }
+    assert said(t) == [["3"]]
+    // A trail that leads nowhere.
+    for bad in ["2", "x", "-1"] { assert r.table([bad.clone()]) is .None }
+    assert r.table(["0", "id"]) is .None
+    assert r.table(["0", "to", "no"]) is .None
+}
+
+test "XML gets a line for each element" {
+    let text = "<?xml version=\"1.0\"?><a k=\"x>y\"><b>one two</b><c/>"
+    text.push("<!-- <n> --><d><e></e></d></a>")
+    let want = "<?xml version=\"1.0\"?>\n<a k=\"x>y\">\n  <b>one two</b>\n"
+    want.push("  <c/>\n  <!-- <n> -->\n  <d>\n    <e></e>\n  </d>\n</a>")
+    assert lay_out_xml(text) == want
+    // Text among elements, and things that aren't whole, don't get lost.
+    assert lay_out_xml("<p>a <b>c</b> d</p>") == "<p>a <b>c</b> d</p>"
+    assert lay_out_xml("<a><![CDATA[1 < 2]]></a>") == "<a><![CDATA[1 < 2]]></a>"
+    assert lay_out_xml("</a><b") == "</a>\n<b"
+    assert reply("application/xml", "<a><b/></a>").readable()
+        is .Some((shown, _)) && shown == "<a>\n  <b/>\n</a>"
+}
+
+test "pictures get a size that fits" {
+    let px: Vec<u8> = Vec.filled<u8>(3000 * 2 * 4, 200)
+    let wide = image.Image { w: 3000, h: 2, pixels: px }
+    let bytes = image.png_encode(wide)?
+    assert read_picture(bytes, false)?.w == 2400
+    let px: Vec<u8> = Vec.filled<u8>(9000 * 4, 200)
+    let tall = image.png_encode(image.Image { w: 1, h: 9000, pixels: px })?
+    let page = read_picture(tall, true)?
+    assert page.cut && page.h == 8192 && page.pixels.len() == 8192 * 4
+    let bad: Result<Bitmap, Refused> =
+        try read_picture(std.bytes.of_str("no"), false)
+    assert bad is .Err(_)
+}
+
+test "a path with spaces becomes an address" {
+    assert file_address("/A b/é.html") == "file:///A%20b/%C3%A9.html"
+    assert file_address("C:\\x\\p.html") == "file:///C:/x/p.html"
+}

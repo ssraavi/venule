@@ -1,0 +1,402 @@
+/// What a reply looks like: a picture, a web page or a table.
+namespace venule
+
+/// The ways to show a reply, besides its text.
+@derive(Copy, Eq)
+pub enum Sight { None, Picture, Page, Drawing, Table }
+
+/// The size graphics cards take for certain, and enough for any window.
+priv const MAX_TALL: u32 = 8192
+priv const MAX_WIDE: u32 = 2400
+/// A page is drawn this wide, with two dots for each point.
+pub const PAGE_W: u64 = 900
+pub const PAGE_SCALE: u64 = 2
+priv const PAGE_MS: u64 = 20_000
+
+/// The most of a table that is shown.
+pub const TABLE_ROWS: u64 = 200
+priv const CELL_MAX: u64 = 200
+/// A larger reply stays text.
+priv const TABLE_MAX: u64 = 4_000_000
+
+priv const PICTURES: [str; 10] = [
+    "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"
+    "image/bmp", "image/x-ms-bmp", "image/tiff", "image/qoi", "image/x-tga"
+]
+
+pub fn Reply.sight(r: Reply) -> Sight {
+    if r.body.is_empty() { return .None }
+    let kind = lowercase(r.header("content-type"))
+    let kind = kind.split(";")[0].trim()
+    if kind.contains("svg") { return .Drawing }
+    if kind.contains("html") { return .Page }
+    for p in PICTURES { if kind == p { return .Picture } }
+    // Some servers send every file as plain bytes.
+    if (kind.is_empty() || kind == "application/octet-stream")
+        && image.probe(r.body, image.Caps.default()) is .Some(_) {
+        return .Picture
+    }
+    if r.table([]) is .Some(_) { return .Table }
+    .None
+}
+
+/// A picture that is ready to draw.
+pub struct Bitmap {
+    w: u64, h: u64, pixels: Vec<u8>
+    /// Only the top of it fits.
+    cut: bool = false
+}
+
+/// Reads a picture. A large one gets smaller, and a page that is too long
+/// keeps its top.
+pub fn read_picture(bytes: [u8], page: bool) -> Bitmap fails { Refused } {
+    let read: Result<image.Image, image.Error> =
+        try image.decode(bytes, image.Caps.default())
+    if read is .Err(e) {
+        let why = if e is .PixelLimit { w, h } {
+            "It is too large to show here: $w by $h"
+        } else { "This picture can't be read" }
+        fail Refused { why }
+    }
+    let .Some(p) = move (move read).ok() else {
+        fail Refused { why: "This picture can't be read" }
+    }
+    if page && p.h > MAX_TALL {
+        let size = p.w.to_u64() * MAX_TALL.to_u64() * 4
+        return Bitmap {
+            w: p.w.to_u64(), h: MAX_TALL.to_u64()
+            pixels: p.pixels.slice(0, size), cut: true
+        }
+    }
+    if p.w <= MAX_WIDE && p.h <= MAX_TALL {
+        let (w, h) = (p.w.to_u64(), p.h.to_u64())
+        return Bitmap { w, h, pixels: move p.pixels }
+    }
+    let by = std.num.min(
+        MAX_WIDE.to_f64() / p.w.to_f64(), MAX_TALL.to_f64() / p.h.to_f64())
+    let w = std.num.max((p.w.to_f64() * by).to_u32(), 1)
+    let h = std.num.max((p.h.to_f64() * by).to_u32(), 1)
+    let made: Option<image.Image> = try image.resample(p, w, h, .Bilinear)
+    let .Some(small) = made else {
+        fail Refused { why: "This picture can't be read" }
+    }
+    Bitmap { w: w.to_u64(), h: h.to_u64(), pixels: move small.pixels }
+}
+
+/// JSON as rows under the names of their parts.
+pub struct Table {
+    names: Vec<str>, rows: Vec<Vec<Cell>>
+    /// The place of each row: a name, or a number from 0.
+    places: Vec<str>
+    /// Whether these are things in a list, each with parts of its own.
+    list: bool
+    all: u64
+}
+
+/// A value on one line. `inside` says there is more to open in it.
+@derive(Eq)
+pub struct Cell { text: str = "", inside: bool = false }
+
+/// The JSON in a reply, unless it is large or something else.
+priv fn Reply.json(r: Reply) -> Option<std.json.Value> {
+    if r.body.len() > TABLE_MAX { return .None }
+    let kind = lowercase(r.header("content-type"))
+    let first: u8 = 0
+    for b in r.body {
+        if b != ' ' && b != '\n' && b != '\r' && b != '\t' {
+            first = b
+            break
+        }
+    }
+    if first != '{' && first != '[' { return .None }
+    if !kind.is_empty() && !kind.contains("json") && !kind.contains("text") {
+        return .None
+    }
+    try std.json.Value.parse_bytes(r.body)
+}
+
+/// Where a table is best to start: at the list in something such as
+/// `{"data": [...]}`, or at the top.
+pub fn Reply.first_trail(r: Reply) -> Vec<str> {
+    let .Some(v) = r.json() else { return [] }
+    // What an MCP tool gives, beside the same thing as text.
+    let given = "structuredContent"
+    if v.get_first_view(given) is .Some(part) {
+        let trail: Vec<str> = [given]
+        for name in first_list(part) { trail.push(name.clone()) }
+        return trail
+    }
+    first_list(v)
+}
+
+/// The name of the first list of things in an object, if it has one.
+priv fn first_list(v: std.json.Value) -> Vec<str> {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if things(values[i]) { return [keys[i].clone()] }
+        }
+    }
+    []
+}
+
+/// The part of the JSON at the end of a trail of names and numbers, as a
+/// table. A list has a row for each thing in it, and an object one for each
+/// part.
+pub fn Reply.table(r: Reply, trail: Vec<str>) -> Option<Table> {
+    let .Some(v) = r.json() else { return .None }
+    table_at(v, trail, 0)
+}
+
+priv fn table_at(v: std.json.Value, trail: Vec<str>, i: u64)
+    -> Option<Table>
+{
+    if unpacked(v) is .Some(inner) { return table_at(inner, trail, i) }
+    if i >= trail.len() { return table_of(v) }
+    if v.is_array() {
+        let at: Option<u64> = try std.num.parse_u64(trail[i])
+        let .Some(part) = v.at_view(at?) else { return .None }
+        return table_at(part, trail, i + 1)
+    }
+    let .Some(part) = v.get_first_view(trail[i]) else { return .None }
+    table_at(part, trail, i + 1)
+}
+
+/// The JSON that some servers send as text inside of JSON.
+priv fn unpacked(v: std.json.Value) -> Option<std.json.Value> {
+    let .Some(t) = v.as_str_view() else { return .None }
+    if !t.starts_with("{") && !t.starts_with("[") { return .None }
+    try std.json.Value.parse(t)
+}
+
+/// Whether this is a list of objects.
+priv fn things(v: std.json.Value) -> bool {
+    let .List { items } = v else { return false }
+    if items.len() == 0 { return false }
+    for i in 0..items.len() { if !items[i].is_object() { return false } }
+    true
+}
+
+priv fn table_of(v: std.json.Value) -> Option<Table> {
+    let shown = std.num.min(v.len(), TABLE_ROWS)
+    let rows: Vec<Vec<Cell>> = []
+    let places: Vec<str> = []
+    if things(v) {
+        let names: Vec<str> = []
+        for i in 0..shown {
+            places.push("$i")
+            if v.at_view(i) is .Some(one) {
+                for name in keys_of(one) {
+                    if !names.contains(name) { names.push(name.clone()) }
+                }
+            }
+        }
+        for i in 0..shown {
+            let row: Vec<Cell> = []
+            for name in names {
+                let c = Cell {}
+                if v.at_view(i) is .Some(one) {
+                    if one.get_first_view(name) is .Some(part) {
+                        c = cell(part)
+                    }
+                }
+                row.push(move c)
+            }
+            rows.push(move row)
+        }
+        return .Some(Table { names, rows, places, list: true, all: v.len() })
+    }
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { return .None }
+            for i in 0..shown {
+                places.push(keys[i].clone())
+                rows.push([Cell { text: keys[i].clone() }, cell(values[i])])
+            }
+            let names: Vec<str> = ["Name", "Value"]
+            .Some(Table { names, rows, places, list: false, all: v.len() })
+        }
+        .List { items } => {
+            if items.len() == 0 { return .None }
+            for i in 0..shown {
+                places.push("$i")
+                rows.push([cell(items[i])])
+            }
+            let names: Vec<str> = ["Value"]
+            .Some(Table { names, rows, places, list: false, all: v.len() })
+        }
+        _ => .None
+    }
+}
+
+/// A value on one line, to read and not to copy.
+priv fn cell(v: std.json.Value) -> Cell {
+    if unpacked(v) is .Some(inner) { return cell(inner) }
+    let inside = (v.is_object() || v.is_array()) && v.len() > 0
+    let text = short(v, 0)
+    let text = text.replace("\n", " ")
+    if text.len() > CELL_MAX {
+        text = "${text[0..text.floor_char_boundary(CELL_MAX)]}..."
+    }
+    Cell { text, inside }
+}
+
+/// What is in a value, in a few words: `city: Berlin, zip: 10115`.
+priv fn short(v: std.json.Value, depth: u64) -> str {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { return "{}" }
+            if depth > 0 { return "{...}" }
+            let out = ""
+            for i in 0..keys.len() {
+                if out.len() > CELL_MAX { break }
+                if i > 0 { out.push(", ") }
+                out.push("${keys[i]}: ${short(values[i], 1)}")
+            }
+            out
+        }
+        .List { items } => {
+            let n = items.len()
+            if n == 0 { return "[]" }
+            let count = if n == 1 { "1 item" } else { "$n items" }
+            if depth > 0 { return count }
+            let out = ""
+            for i in 0..n {
+                if items[i].is_object() || items[i].is_array() { return count }
+                if out.len() > CELL_MAX { break }
+                if i > 0 { out.push(", ") }
+                out.push(short(items[i], 1))
+            }
+            out
+        }
+        _ => if v.as_str() is .Some(t) { t } else { v.encode() }
+    }
+}
+
+/// XML with every element on a line of its own, and elements in others set
+/// in. Text stays as it is.
+pub fn lay_out_xml(text: str) -> str {
+    let out = ""
+    let depth: u64 = 0
+    let at: u64 = 0
+    // What came before: text, or the end of an element.
+    let after_text = false
+    let after_end = true
+    while at < text.len() {
+        if text.byte(at) != '<' {
+            let end = text.find_from("<", at) ?? text.len()
+            let part = text[at..end]
+            if !part.trim().is_empty() {
+                out.push(part)
+                after_text = true
+            }
+            at = end
+            continue
+        }
+        let rest = text[at..text.len()]
+        let stop = if rest.starts_with("<!--") { "-->" }
+            else if rest.starts_with("<![CDATA[") { "]]>" }
+            else if rest.starts_with("<?") { "?>" }
+            else { ">" }
+        let end = if stop == ">" { tag_end(text, at) }
+            else { (text.find_from(stop, at) ?? text.len()) + stop.len() }
+        let end = std.num.min(end, text.len())
+        let tag = text[at..end]
+        at = end
+        if stop == "]]>" { out.push(tag); after_text = true; continue }
+        let closes = tag.starts_with("</")
+        if closes { depth = if depth == 0 { 0 } else { depth - 1 } }
+        // An element with only text, or nothing, stays on its line.
+        let inline = after_text || closes && !after_end
+        if !inline && !out.is_empty() {
+            out.push("\n")
+            for _ in 0..depth { out.push("  ") }
+        }
+        out.push(tag)
+        after_text = false
+        let opens = !closes && stop == ">" && !tag.ends_with("/>")
+            && !tag.starts_with("<!")
+        if opens { depth += 1 }
+        after_end = !opens
+    }
+    out
+}
+
+/// Where the tag that starts at `at` ends. A value in quotes can have a >.
+priv fn tag_end(text: str, at: u64) -> u64 {
+    let quote: u8 = 0
+    let i = at
+    while i < text.len() {
+        let b = text.byte(i)
+        if quote != 0 { if b == quote { quote = 0 } }
+        else if b == '"' || b == '\'' { quote = b }
+        else if b == '>' { return i + 1 }
+        i += 1
+    }
+    text.len()
+}
+
+/// The address of a file, for a browser.
+pub fn file_address(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(if path.starts_with("/") { "file://" } else { "file:///" })
+    for b in std.bytes.of_str(path.replace("\\", "/")) {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+            || b >= '0' && b <= '9' || b == '/' || b == '.' || b == '-'
+            || b == '_' || b == '~' || b == ':'
+        if plain { out.push_byte(b); continue }
+        let digits = std.bytes.of_str("0123456789ABCDEF")
+        out.push_byte('%')
+        out.push_byte(digits[(b / 16).to_u64()])
+        out.push_byte(digits[(b % 16).to_u64()])
+    }
+    out.to_str() ?? ""
+}
+
+/// Where Blood Browser is, which draws web pages without a window. An app
+/// that wasn't started from a terminal doesn't get the whole PATH, so this
+/// also looks where its installer and Homebrew put things.
+pub fn page_browser() -> str needs { std.sys.Env, std.sys.Fs } {
+    let name = if std.os.target() is .Windows { "blood-browser.exe" }
+        else { "blood-browser" }
+    let places: Vec<str> = []
+    let mark = if std.os.target() is .Windows { ";" } else { ":" }
+    for p in (std.sys.Env.var("PATH") ?? "").split(mark) {
+        // A folder without its whole path could be anywhere.
+        if p.starts_with("/") || p.contains(":\\") { places.push(p.clone()) }
+    }
+    let home = std.sys.home_dir() ?? ""
+    if !home.is_empty() { places.push(std.path.join(home, ".local/bin")) }
+    if !(std.os.target() is .Windows) {
+        places.push("/opt/homebrew/bin")
+        places.push("/usr/local/bin")
+    }
+    for p in places {
+        let path = std.path.join(p, name)
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    ""
+}
+
+/// Starts to draw the page in the file at `path`. Its scripts don't run.
+/// The picture is the reply's body.
+pub fn Wire.draw_page(browser: str, path: str, drawing: bool) -> Wire
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let words: Vec<str> = [
+        browser.clone(), "screenshot", file_address(path), "--no-js"
+        "--width", "$PAGE_W", "--scale", "$PAGE_SCALE"
+        "--timeout-ms", "$PAGE_MS", "-o", "-"
+    ]
+    if drawing { words.push("--selector"); words.push("svg") }
+    else { words.push("--full-page") }
+    let child = std.sys.spawn_io(std.sys.argv_command(words),
+        std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Capture, stderr: .Capture
+            own_group: true, reset_sigpipe: true
+        })?
+    Wire {
+        child: move child
+        out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new()
+        script: true
+    }
+}

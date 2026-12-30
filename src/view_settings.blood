@@ -1,0 +1,197 @@
+/// The pages under Settings.
+namespace venule.app
+
+/// The body of a page of settings.
+priv fn sheet(mut v: ui.View<Msg>) -> ui.Box {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
+    ui.Box { h: .Fill, gap: 8.0, style: pad }
+}
+
+priv fn setting_line() -> ui.Box {
+    ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
+}
+
+priv fn setting_name(mut v: ui.View<Msg>, text: str) {
+    let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+    v.text_box("label", text, .Fixed(120.0), .Hug, st)
+}
+
+priv fn title_only(mut v: ui.View<Msg>, text: str) {
+    v.row("title", page_line(mut v)) { mut v => page_title(mut v, text) }
+    rule(mut v, "edge")
+}
+
+/// What holds for the whole app.
+fn app_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "General")
+    v.scroll("page", sheet(mut v)) { mut v =>
+        v.row("size", setting_line()) { mut v =>
+            setting_name(mut v, "Text size")
+            let at = venule.index_in(TEXT_LABELS, s.size_label())
+            choice(mut v, "size", 170.0, TEXT_LABELS, .Some(at), s, .TextSize)
+        }
+        v.row("history", setting_line()) { mut v =>
+            setting_name(mut v, "History keeps")
+            let at = venule.index_in(venule.KEEP, s.kept)
+            let labels = venule.KEEP_LABELS
+            choice(mut v, "keep", 170.0, labels, .Some(at), s, .Keep)
+            let how = "in each workspace. Sending removes what is over that."
+            say(mut v, "how", how, QUIET)
+        }
+        v.row("news", setting_line()) { mut v =>
+            setting_name(mut v, "Venule ${venule.VERSION}")
+            small(mut v, "ask", "Look for a newer version", .AskNews)
+            say(mut v, "text", s.news.text, SOFT)
+            if !s.news.page.is_empty() {
+                marked(mut v, "open", .Link, "Open its page", .OpenNews)
+            }
+        }
+        let label = "Look at each start. This asks GitHub, and sends "
+        label.push("nothing about you.")
+        check_line(mut v, "start", label, s.news_on, .Flag(.News))
+    }
+}
+
+fn shortcuts_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "Shortcuts")
+    v.scroll("page", sheet(mut v)) { mut v =>
+        let how = "Type one like cmd+shift+d or f5. An empty one is off."
+        say(mut v, "how", how, QUIET)
+        for i in 0..s.keys.len() {
+            v.row_ix(i, setting_line()) { mut v =>
+                let (_, label, usual) = DEEDS[i].clone()
+                setting_name(mut v, label)
+                let hint = if usual.is_empty() { "None" } else { usual }
+                let w: ui.Sizing = .Fixed(170.0)
+                entry(mut v, "keys", hint, w, s.keys[i], .Shortcut(i))
+                say(mut v, "trouble", s.key_trouble(i), BAD)
+            }
+        }
+    }
+}
+
+/// How AI tools get to use Venule.
+fn ai_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "AI tools")
+    v.scroll("page", sheet(mut v)) { mut v =>
+        let text = "Claude Code, Cursor and others can use your saved "
+        text.push("requests over MCP: find them, send them and add new ones.")
+        say(mut v, "what", text, SOFT)
+        let text = "They can't see secrets, or send them to another server. "
+        text.push("What they send is in the history.")
+        say(mut v, "safe", text, QUIET)
+        let all: [(str, str, bool); 2] = [
+            ("claude", "For Claude Code, run this in a terminal:", false)
+            ("other", "For other tools, add this to their MCP settings:", true)
+        ]
+        for (key, how, json) in all {
+            v.row(key, setting_line()) { mut v =>
+                say(mut v, "how", how, SOFT)
+                marked(mut v, "copy", .Copy, "Copy", .CopySetup(json))
+            }
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(rgb(INK))
+                bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0
+                radius: 6.0, pad: ui.Insets.all(12.0)
+            })
+            v.text("$key text", ai_setup(s.own_path, json), st)
+        }
+    }
+}
+
+fn workspace_page(s: App, mut v: ui.View<Msg>) {
+    let name = ""
+    for w in s.workspaces { if w.id == s.workspace { name = w.name.clone() } }
+    v.row("title", page_line(mut v)) { mut v =>
+        name_field(mut v, name, "Workspace")
+        page_menu(s, mut v)
+    }
+    rule(mut v, "edge")
+    v.col("page", sheet(mut v)) { mut v =>
+        let tops: u64 = 0
+        for f in s.folders { if f.parent is .None { tops += 1 } }
+        let text = "Collections: $tops. Requests: ${s.requests.len()}. "
+        text.push("Environments: ${s.environments.len()}.")
+        say(mut v, "facts", text, SOFT)
+        let how = "Click the name above to change it."
+        say(mut v, "how", how, QUIET)
+        v.row("go", setting_line()) { mut v =>
+            marked(mut v, "vars", .Workspace, "Workspace variables"
+                .Page(.Variables))
+        }
+    }
+}
+
+/// How the workspace reaches the network.
+fn network_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "Network and cookies")
+    let t = s.transport.clone()
+    v.scroll("page", sheet(mut v)) { mut v =>
+        let proxy = "http://proxy.example.com:8080"
+        labelled(s, mut v, "Proxy", proxy, t.proxy, .Proxy)
+        let skip = "localhost, .example.com"
+        labelled(s, mut v, "Not through it", skip, t.no_proxy, .NoProxy)
+        let cert = "Path of a client certificate (PEM or P12)"
+        labelled(s, mut v, "Certificate", cert, t.cert, .Cert)
+        labelled(s, mut v, "Its key", "Path of the key", t.key, .Key)
+        labelled(s, mut v, "Key password", "Password", t.pass, .Pass)
+        let keep = "Keep cookies and send them back"
+        check_line(mut v, "cookies", keep, t.cookies, .Flag(.Cookies))
+    }
+}
+
+fn headers_page(s: App, mut v: ui.View<Msg>) {
+    title_only(mut v, "Headers for every request")
+    rows(s, mut v, .Defaults)
+}
+
+fn sync_page(s: App, mut v: ui.View<Msg>) {
+    v.row("title", page_line(mut v)) { mut v =>
+        page_title(mut v, "Sync with a folder")
+        marked(mut v, "in", .Import, "Read it in", .SyncIn)
+        main_button(mut v, "out", "Write now", .SyncOut)
+    }
+    rule(mut v, "edge")
+    v.scroll("page", sheet(mut v)) { mut v =>
+        let text = "Writes this workspace as readable files, for Git or a "
+        text.push("shared folder. Secrets are left out.")
+        say(mut v, "how", text, QUIET)
+        let hint = "A folder, such as one in a Git repository"
+        labelled(s, mut v, "Folder", hint, s.sync, .Sync)
+        let live = "Write after every change"
+        check_line(mut v, "live", live, s.sync_live, .Flag(.SyncLive))
+    }
+}
+
+fn backup_page(s: App, mut v: ui.View<Msg>) {
+    v.row("title", page_line(mut v)) { mut v =>
+        page_title(mut v, "Backup")
+        marked(mut v, "in", .Import, "Add from a backup", .Restore)
+        main_button(mut v, "out", "Back up to a file", .BackUp)
+    }
+    rule(mut v, "edge")
+    v.col("page", sheet(mut v)) { mut v =>
+        let text = "A backup has every workspace, secrets too, locked with "
+        text.push("a password. Without the password nobody can open it, ")
+        text.push("and that includes you.")
+        say(mut v, "n1", text, QUIET)
+        let word = s.backup_password.clone()
+        let hint = "At least 8 characters"
+        labelled(s, mut v, "Password", hint, word, .BackupPassword)
+        if !s.report.is_empty() { say(mut v, "report", s.report, INK) }
+    }
+}
+
+fn restman_page(s: App, mut v: ui.View<Msg>) {
+    v.row("title", page_line(mut v)) { mut v =>
+        page_title(mut v, "Move from Restman")
+        main_button(mut v, "go", "Choose its database", .PickFile(.Restman))
+    }
+    rule(mut v, "edge")
+    v.col("page", sheet(mut v)) { mut v =>
+        let text = "Restman's database is a file named restman.db in its "
+        text.push("application folder. Moving it only reads that file.")
+        say(mut v, "how", text, QUIET)
+        if !s.report.is_empty() { say(mut v, "report", s.report, INK) }
+    }
+}

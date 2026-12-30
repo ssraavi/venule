@@ -15,6 +15,26 @@ works offline, needs no account and keeps your requests on your computer.
 > **Early version.** Tested on Linux x64 and on macOS 26 with Apple silicon.
 > The Windows code has never been run.
 
+## Download
+
+Get it from [the releases](https://github.com/ssraavi/venule/releases/latest).
+
+**Mac** with Apple silicon, macOS 15 or newer: unpack the zip and move
+`Venule.app` to Applications. It isn't signed with an Apple Developer ID, so
+macOS doesn't open it at first. If you trust it, allow it once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Venule.app
+```
+
+**Linux** x64, Ubuntu 24.04 or as new, with a Vulkan driver:
+
+```sh
+sudo apt install curl zenity libsecret-tools openssl
+tar xzf venule-0.2.0-linux-x64.tar.gz
+./venule-0.2.0-linux-x64/venule
+```
+
 ## What it does
 
 - **Requests:** query, headers and JSON, text, form, multipart, file and
@@ -70,9 +90,19 @@ works offline, needs no account and keeps your requests on your computer.
 | Escape | Cancels |
 
 Use Command instead of Ctrl on a Mac. Command-Shift-W closes the window there.
-App settings, under More, has a field for each shortcut to change it. It can
-also look for a newer version on GitHub, which it only does when you ask or
-turn it on.
+Settings, at the bottom left, has a page to change the shortcuts. Its General
+page has the text size, and can look for a newer version on GitHub, which it
+only does when you ask or turn it on.
+
+Preview, beside a reply's other tabs, shows pictures, and JSON as tables. What
+is inside a value opens with a click, and the line above leads back. Web pages and SVG are drawn there by
+[Blood Browser](https://github.com/context-dot-dev/blood-browser) if it is
+installed, with their scripts off. Without it, they open in your browser. Like
+any browser, both ask for the pictures and styles a page links to.
+
+Everything works without a mouse. Tab goes from one thing to the next, the
+arrows go through lists, menus and tabs, Enter opens and Escape closes. On the
+edge between a request and its reply, the arrows move it.
 
 ## On the command line
 
@@ -83,6 +113,28 @@ venule run collection.json --data users.csv --bail
 
 The exit status is 1 if a request or a test failed, and 2 for a mistake.
 `venule run` alone lists the options.
+
+## With AI tools
+
+Claude Code, Cursor and other tools that speak MCP can use your saved requests:
+find them, look at them, send them, run a collection and add new ones.
+Settings, AI tools has what to copy. For Claude Code it is:
+
+```sh
+claude mcp add venule -- /path/to/venule mcp
+```
+
+- They get `(secret)` in place of secrets: variables marked **Secret**, sign-ins
+  and headers such as `Authorization`. Requests still use the real ones.
+- They can't send a saved request to another server than its own, and requests
+  they add have no sign-in and can't use secrets.
+- What they send is in the history, and shows in an open window.
+- A reply goes to the AI tool as it came, without the secrets Venule knows. A
+  token that a server gives out in a reply is not one of those.
+
+To test an MCP server, choose `MCP` as the method and type its address. **Get
+its tools** asks what it can do, and Send calls the tool you choose. This works
+over HTTP, not with servers that are started as a program.
 
 ## Where things are kept
 
@@ -109,7 +161,7 @@ start Venule from a terminal, it is the terminal that needs this.
 
 ## Build
 
-You need Blood 0.0.26 and Clang 19 or newer. On Linux you also need a Vulkan
+You need Blood 0.0.27 and Clang 19 or newer. On Linux you also need a Vulkan
 driver, `wgpu-native` v29 in `/usr/local` and the development packages listed
 in [the workflow](.github/workflows/check.yml).
 
@@ -128,14 +180,6 @@ To make `build/Venule.app` on a Mac, with its icon:
 packaging/macos/bundle.sh
 ```
 
-A copy that was downloaded doesn't open at first, because it isn't signed with
-an Apple Developer ID. If you trust where it came from, move it to
-Applications and allow it once:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Venule.app
-```
-
 To use the real window like a person would, on a virtual screen:
 
 ```sh
@@ -152,16 +196,18 @@ xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
 | File | Holds |
 |---|---|
 | `model`, `vars`, `call`, `aws`, `oauth` | Requests and their calls |
-| `net`, `socket`, `grpc`, `live`, `remote`, `mock`, `news` | The network, and curl |
+| `net`, `socket`, `grpc`, `mcp_call`, `live`, `remote`, `mock`, `news` | The network, and curl |
 | `script`, `native`, `flow`, `lanes` | Scripts, and running many requests |
 | `shell`, `postman`, `formats`, `export`, `tree`, `incoming`, `files` | Import and export |
 | `graphql` | GraphQL schemas |
 | `codegen`, `tools` | Code in nine languages, and the text tools |
+| `preview` | Replies as pictures, pages and tables |
 | `store*`, `vault`, `backup` | The database, the keychain, sync and backup |
 | `code` | The text editor |
-| `app`, `update`, `more`, `organize`, `tabs`, `tasks`, `suggest`, `keys`, `engine` | What the window does |
+| `app`, `update`, `more`, `places`, `organize`, `tabs`, `tasks`, `suggest`, `keys`, `engine` | What the window does |
 | `view*`, `style`, `icons`, `pick` | What it shows |
 | `cli`, `main` | The command line, and the start |
+| `serve` | What AI tools can use |
 
 ## License
 

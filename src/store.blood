@@ -116,20 +116,20 @@ pub struct Visit {
 }
 
 pub fn Store.open(path: str) -> Store
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error }
 {
     Store.ready(bsqlite.Database.open_rw(path)?)?
 }
 
 /// A database that is gone once it is closed.
 pub fn Store.open_memory() -> Store
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error }
 {
     Store.ready(bsqlite.Database.open_memory_rw()?)?
 }
 
 priv fn Store.ready(move db: bsqlite.Database) -> Store
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error }
 {
     let s = Store { db: move db, held: Map.new() }
     let ready: Result<(), bsqlite.Error> = try s.prepare()
@@ -149,7 +149,7 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
 }
 
 priv fn Store.prepare(mut s: Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error }
 {
     let _ = s.db.exec("PRAGMA foreign_keys = ON")?
     let rows = s.db.query("PRAGMA user_version")?
@@ -163,6 +163,8 @@ priv fn Store.prepare(mut s: Store)
         s.finish(done)?
     }
     if at == 0 {
+        // SQL has no random values without this.
+        s.db.seed_random()?
         let sql = "INSERT INTO settings "
         sql.push("VALUES ('keychain', lower(hex(randomblob(8))) || '/')")
         let _ = s.db.exec(sql)?

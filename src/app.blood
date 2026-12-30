@@ -9,49 +9,48 @@ pub enum Which {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Collections, History, Environments }
+pub enum Panel { Collections, Environments, History, Mocks, Tools, Settings }
 
 /// What fills the main part of the window.
 @derive(Copy, Eq)
 pub enum Page {
     Request, Folder(i64), Environment(i64), Workspace, Import, Runner(i64)
     Cookies, Mocks, Mock(i64), Plugins, Plugin(i64), Tools, Backup, Compare
-    Globals, Settings
+    Globals, Variables, Settings, Shortcuts, Network, Headers, Sync, Restman
+    Ai
 }
 
 @derive(Copy, Eq)
 pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
 
 @derive(Copy, Eq)
-pub enum Answer { Reply, Head, Checks, Snippet, Timing, Docs }
+pub enum Answer { Reply, Shown, Head, Checks, Snippet, Timing, Docs }
+
+/// How big text can be.
+pub const TEXT_SIZES: [f32; 3] = [0.92, 1.0, 1.15]
+pub const TEXT_LABELS: [str; 3] = ["Small", "Normal", "Large"]
+
+/// The part of the page the request takes, until it is dragged.
+pub const SPLIT: f32 = 0.42
 
 /// The menu that is open.
 @derive(Copy, Eq)
 pub enum Menu {
-    None, Workspace, Environment, Method, Body, Auth, Lang, Grant, More, Rpc
-    Export, Tool, PluginKind, UsedFor, Keep
+    None, Workspace, Environment, Method, Body, Auth, Lang, Grant, Rpc
+    Tool, PluginKind, UsedFor, Keep, TextSize
+    /// What to add to the collections, and what to do with the open page.
+    Add, Page
 }
 
-pub const MORE: [str; 8] = [
-    "Import", "Cookies", "Mock servers", "Plugins", "Text tools"
-    "Backup and moving", "Global variables", "App settings",
-]
-pub const MORE_PAGES: [Page; 8] = [
-    .Import, .Cookies, .Mocks, .Plugins, .Tools, .Backup, .Globals
-    .Settings,
-]
-pub const MORE_ICONS: [Icon; 8] = [
-    .Import, .Cookie, .Server, .Plugin, .Text, .Save, .Globe, .Settings,
-]
-
-/// The methods to choose from. The last two aren't HTTP requests.
-pub const CHOICES: [str; 9] = [
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC",
+/// The methods to choose from. The last three aren't plain HTTP requests.
+pub const CHOICES: [str; 10] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC"
+    "MCP",
 ]
 /// The same, with a way to type another one.
-pub const CHOICE_LABELS: [str; 10] = [
+pub const CHOICE_LABELS: [str; 11] = [
     "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC"
-    "Other",
+    "MCP", "Other",
 ]
 
 /// The lists of rows that can be edited.
@@ -91,6 +90,21 @@ pub enum Msg {
     Menu(Menu)
     /// Something was picked from the menu that is open.
     Pick(u64)
+    /// The arrows went to this line of the menu or the palette.
+    MenuTo(u64)
+    Focus(ui.Id)
+    /// The arrows went to a row of the list, which is this far down then.
+    SideTo { id: ui.Id, top: f32 }
+    /// The line between the request and its reply was dragged. `upper` of
+    /// the `whole` height was above it.
+    Split { kind: ui.DragKind, dy: f32, upper: f32, whole: f32 }
+    SplitTo(f32)
+    /// Makes the rail narrow, or wide again.
+    Rail
+    /// The empty part of the top bar was pressed, this often in a row.
+    BarPress(u32)
+    /// Opens the part of the reply at this place in Preview.
+    Into(Vec<str>)
     Search(str)
     SideWheel(f32)
     Fold(i64)
@@ -174,8 +188,10 @@ pub enum Msg {
     GqlOpen(str)
     GqlBack
     AskNews
+    /// Copies what an AI tool needs to find Venule, as JSON or a command.
+    CopySetup(bool)
     OpenNews
-    Export(i64)
+    ExportAs { id: i64, how: u64 }
 }
 
 /// What a file dialog is for.
@@ -198,7 +214,7 @@ pub struct Tab {
 
 /// What the engine is doing for the window.
 @derive(Copy, Eq)
-pub enum Task { Idle, Send, Runner, Token, Graphql, Reflect, Grpc }
+pub enum Task { Idle, Send, Runner, Token, Graphql, Reflect, Grpc, Mcp }
 
 /// What the window wants from the open WebSocket or gRPC call.
 pub enum SocketWish {
@@ -235,6 +251,15 @@ pub struct App {
     panel: Panel = .Collections
     page: Page = .Request
     menu: Menu = .None
+    /// The line of the menu or the palette the arrows went to.
+    menu_at: Option<u64> = .None
+    /// How big text is, and how much of the page the request takes.
+    text_size: f32 = 1.0
+    split: f32 = SPLIT
+    /// The rail has only icons.
+    narrow: bool = false
+    /// How tall the request was when its edge was pressed.
+    split_from: Option<f32> = .None
     search: str = ""
     nodes: Vec<Node> = []
     folded: Set<i64> = Set.new()
@@ -291,7 +316,14 @@ pub struct App {
     checks: venule.Code = venule.Code { editable: false }
     filter: str = ""
     hex: bool = false
+    shown: Shown = Shown {}
+    /// Where Blood Browser is, or nothing.
+    browser: str = ""
 
+    /// The conversation with an MCP server, its tools and its address.
+    talking: venule.Talking = venule.Talking {}
+    tools_there: Vec<venule.McpTool> = []
+    tools_url: str = ""
     reflecting: venule.Reflecting = venule.Reflecting {}
     methods: Vec<venule.Method> = []
     schema: Option<proto.gen.Schema> = .None
@@ -331,7 +363,6 @@ pub struct App {
     first_pick: Option<i64> = .None
     compared: venule.Code = venule.Code { editable: false }
     export_how: u64 = 0
-    exporting: Option<i64> = .None
     sync: str = ""
     sync_live: bool = false
     backup_password: str = ""
@@ -365,6 +396,11 @@ pub struct App {
     news: venule.News = venule.News {}
     /// A page to show in the browser.
     show_file: Option<str> = .None
+    /// Presses on the top bar, for the window to act on.
+    bar_press: u32 = 0
+    /// Where this program is, and when an AI tool last changed something.
+    own_path: str = ""
+    outside: str = ""
     trouble: str = ""
     /// What went well, where nothing else shows it.
     said: str = ""
@@ -397,7 +433,7 @@ pub fn App.code(s: App, which: Which) -> view venule.Code {
 
 pub fn App.answer_pane(s: App) -> Which {
     match s.answer {
-        .Reply => .Reply
+        .Reply | .Shown => .Reply
         .Head => .Head
         .Checks => .Checks
         .Snippet => .Snippet
@@ -621,9 +657,13 @@ pub fn App.palette_rows(s: App) -> Vec<(str, Msg)> {
         ("New environment", .NewEnvironment), ("New workspace", .NewWorkspace)
         ("Send", .Send), ("Save", .Save), ("Import", .Page(.Import))
         ("Workspace settings", .Page(.Workspace))
+        ("Workspace variables", .Page(.Variables))
+        ("Proxy, certificates and cookies", .Page(.Network))
+        ("Headers for every request", .Page(.Headers))
+        ("Sync with a folder", .Page(.Sync)), ("Shortcuts", .Page(.Shortcuts))
         ("Cookies", .Page(.Cookies)), ("Mock servers", .Page(.Mocks))
-        ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
-        ("Backup and moving", .Page(.Backup))
+        ("AI tools (MCP)", .Page(.Ai)), ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
+        ("Backup", .Page(.Backup)), ("Move from Restman", .Page(.Restman))
         ("Global variables", .Page(.Globals))
         ("App settings", .Page(.Settings)), ("Duplicate", .Duplicate)
     ]

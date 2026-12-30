@@ -6,6 +6,8 @@ namespace venule.app
 priv const FAST_MS: u64 = 4
 priv const SLOW_MS: u64 = 20
 priv const DIALOG_MS: u64 = 50
+/// How often to look for changes from an AI tool.
+priv const LOOK_MS: u64 = 1000
 /// How long a sign-in in the browser may take.
 priv const DOOR_NS: i64 = 600_000_000_000
 
@@ -30,6 +32,10 @@ pub linear struct Engine {
     live: Option<venule.Live>
     /// The question about a newer version.
     news: Option<venule.Wire>
+    /// The page that is being drawn.
+    drawing: Option<venule.Wire>
+    /// When to see next whether an AI tool changed something.
+    look_at: i64
 }
 
 pub fn Engine.new(own_path: str) -> Engine {
@@ -38,17 +44,17 @@ pub fn Engine.new(own_path: str) -> Engine {
         wanted: .None, socket: .None, servers: Vec.new_linear<Served>()
         door: .None, door_ends: 0, browsing: .None
         own_path: own_path.clone(), lanes: venule.Lanes.new()
-        live: .None, news: .None
+        live: .None, news: .None, drawing: .None, look_at: 0
     }
 }
 
 /// How long the window may sleep.
 pub fn Engine.wait_ms(e: Engine, s: App, otherwise: u64) -> u64 {
     if e.wire is .Some(_) || !(s.task is .Idle) { FAST_MS }
-    else if e.live is .Some(_) { FAST_MS }
+    else if e.live is .Some(_) || e.drawing is .Some(_) { FAST_MS }
     else if e.socket is .Some(_) || e.servers.len_linear() > 0 { SLOW_MS }
     else if e.news is .Some(_) || e.picker is .Some(_) || e.door is .Some(_) { DIALOG_MS }
-    else { otherwise }
+    else { std.num.min(otherwise, LOOK_MS) }
 }
 
 priv fn Engine.set_wire(mut e: Engine, move w: Option<venule.Wire>)
@@ -80,11 +86,12 @@ priv fn Engine.set_picker(mut e: Engine, move w: Option<venule.Picker>)
 }
 
 pub fn Engine.close(move e: Engine) needs { std.sys.Process, std.sys.Net } {
-    let Engine { wire, picker, socket, servers, door, lanes, live, news, .. } =
-        move e
+    let Engine { wire, picker, socket, servers, door, lanes, live, news
+        drawing, .. } = move e
     venule.Lanes.close(move lanes)
     if move live is .Some(l) { venule.Live.drop(move l) }
     if move news is .Some(w) { venule.Wire.drop(move w) }
+    if move drawing is .Some(w) { venule.Wire.drop(move w) }
     if move wire is .Some(w) { venule.Wire.drop(move w) }
     if move picker is .Some(p) { venule.Picker.drop(move p) }
     if move socket is .Some(s) { venule.Socket.drop(move s) }
@@ -115,8 +122,14 @@ pub fn Engine.turn(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
     if e.sockets(mut s) { news = true }
     if e.live_calls(mut s) { news = true }
     if e.updates(mut s) { news = true }
+    if e.pages(mut s) { news = true }
     if e.mocks(mut s) { news = true }
     if e.sign_in(mut s) { news = true }
+    let now = std.sys.Clock.wall().ns
+    if now >= e.look_at {
+        e.look_at = now + LOOK_MS.to_i64() * 1_000_000
+        if s.look_outside(mut db) { news = true }
+    }
     if std.mem.replace(mut s.show_file, .None) is .Some(path) {
         let shown: Option<()> = try open_outside(path)
         if shown is .None { s.trouble = "Could not open the browser" }
@@ -338,6 +351,35 @@ priv fn Engine.updates(mut e: Engine, mut s: App) -> bool
         .Err(_) => s.news = venule.News { text: "Could not start curl" }
     }
     true
+}
+
+/// Has the page in the reply drawn, once Preview asks for it.
+priv fn Engine.pages(mut e: Engine, mut s: App) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let wanted = std.mem.replace(mut s.shown.wanted, false)
+    if move std.mem.replace(mut e.drawing, .None) is .Some(w) {
+        // Another reply took the place of the one it is for.
+        if wanted || !s.shown.busy { venule.Wire.drop(move w) }
+        else if !w.pump() { e.set_drawing(.Some(move w)); return false }
+        else { s.page_drawn(venule.Wire.finish(move w)); return true }
+    }
+    if !wanted { return false }
+    let drawing = s.shown.sight is .Drawing
+    if s.write_page() is .Some(path) {
+        match try venule.Wire.draw_page(s.browser, path, drawing) {
+            .Ok(w) => e.set_drawing(.Some(move w))
+            .Err(_) => s.page_drawn(venule.Reply {})
+        }
+    } else { s.page_drawn(venule.Reply {}) }
+    true
+}
+
+priv fn Engine.set_drawing(mut e: Engine, move w: Option<venule.Wire>)
+    needs { std.sys.Process }
+{
+    let old = std.mem.replace(mut e.drawing, move w)
+    if move old is .Some(old) { venule.Wire.drop(move old) }
 }
 
 priv fn Engine.set_news(mut e: Engine, move w: Option<venule.Wire>)
