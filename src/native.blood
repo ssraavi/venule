@@ -8,6 +8,9 @@ pub extern service Native {
     priv fn js_take(mut out: [u8]) = "venule_js_take"
     priv fn own_path(mut out: [u8]) -> u64 = "venule_own_path"
     fn bar_press(clicks: u32) = "venule_bar_press"
+    /// Lets another program's window come to the front, as a dialog that
+    /// is about to open. Does nothing but on a Mac.
+    fn give_way() = "venule_give_way"
 }
 
 priv const PATH_MAX: u64 = 8192

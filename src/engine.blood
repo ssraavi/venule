@@ -205,6 +205,9 @@ priv fn Engine.dialogs(
     std.sys.Fs, std.sys.Process, std.sys.Random, venule.Vault, venule.Native
 } {
     let asked = std.mem.replace(mut s.wanted, .None)
+    // Choose pressed again while a dialog is open: that one may be hidden
+    // behind this window, so it gives way to a new one at the front.
+    if asked is .Some(_) { e.set_picker(.None); e.wanted = .None }
     if move std.mem.replace(mut e.picker, .None) is .Some(p) {
         if !p.pump() { e.set_picker(.Some(move p)); return false }
         let path = venule.Picker.finish(move p)
@@ -215,6 +218,7 @@ priv fn Engine.dialogs(
         return true
     }
     let .Some(w) = asked else { return false }
+    venule.Native.give_way()
     match try venule.Picker.open(s.asking(w)) {
         .Ok(p) => {
             e.set_picker(.Some(move p))
