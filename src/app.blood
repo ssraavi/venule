@@ -166,6 +166,8 @@ pub enum Msg {
     /// the workspace chosen there, or to its top.
     MoveOpen
     MoveHere(Option<i64>)
+    /// Leaves the move page with nothing moved.
+    MoveCancel
     /// Brings back what was deleted last.
     Undo
     /// The menu of row `at` of a list, or of row `i` of the environments.

@@ -389,6 +389,7 @@ priv fn App.handle(
             s.go(.Move, mut db)?
         }
         .MoveHere(to) => s.move_here(to, mut db)?
+        .MoveCancel => s.move_cancel(mut db)?
         .Undo => s.bring_back(mut cmds, mut db)?
         .KvMenu { list, at } => {
             s.menu = .KvRow(list, at)
@@ -593,6 +594,10 @@ priv fn App.handle(
             if s.palette is .Some(_) { s.palette = .None; return }
             if !(menu is .None) { s.sure = false }
             if hint is .Some(_) { return }
+            if menu is .None && s.page == .Move {
+                s.move_cancel(mut db)?
+                return
+            }
             if menu is .None { s.stop() }
         }
         .Copy => s.copied = .Some(s.code(s.answer_pane()).text.clone())

@@ -208,7 +208,11 @@ fn restman_page(s: App, mut v: ui.View<Msg>) {
 /// Where to move a request, a folder or a collection: a workspace, then a
 /// folder there, or its top.
 fn move_page(s: App, mut v: ui.View<Msg>) {
-    title_only(mut v, "Move ${s.moving_name()}")
+    v.row("title", page_line(mut v)) { mut v =>
+        page_title(mut v, "Move ${s.moving_name()}")
+        marked(mut v, "back", .Back, "Cancel", .MoveCancel)
+    }
+    rule(mut v, "edge")
     v.scroll("page", sheet(mut v)) { mut v =>
         v.row("space", setting_line()) { mut v =>
             setting_name(mut v, "Workspace")

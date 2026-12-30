@@ -434,6 +434,14 @@ fn App.move_here(mut s: App, to: Option<i64>, mut db: venule.Store)
         if m.folder { s.said.push(" Its own environments went with it.") }
         return
     }
+    s.move_cancel(mut db)?
+}
+
+/// Goes back to what was being moved, as it is now.
+fn App.move_cancel(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let m = s.moving
     if m.folder { s.go(.Folder(m.id), mut db)? }
     else { s.open_request(m.id, mut db)? }
 }
