@@ -370,3 +370,38 @@ test "folded folders stay folded, in each workspace and after a restart" {
         assert App.start(mut db, dir.path())?.folded.len() == shut
     }
 }
+
+test "Undo can go after a set time" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let shop = db.add_folder(1, .None, "Shop")?
+        let one = db.add_request(shop, "One", venule.Request { url: "a" })?
+        let two = db.add_request(shop, "Two", venule.Request { url: "b" })?
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        assert r.s.undo_for == 0
+        r.tell(.Page(.Settings), mut db)
+        r.tell(.Menu(.UndoFor), mut db)
+        r.tell(.Pick(1), mut db)
+        assert r.s.undo_for == 10
+        assert App.start(mut db, dir.path())?.undo_for == 10
+
+        // Only the time of the last one offered takes it away.
+        r.tell(.Open(one), mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Open(two), mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        let offered = r.s.undo_n
+        r.tell(.UndoGone(offered - 1), mut db)
+        assert r.s.undo is .Some(_)
+        r.tell(.UndoGone(offered), mut db)
+        assert r.s.undo is .None && r.s.requests.is_empty()
+    }
+}

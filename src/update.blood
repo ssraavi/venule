@@ -96,6 +96,12 @@ pub fn App.update(
     else if db.lost_secret() {
         s.trouble = "No keychain here. Secrets last until you quit."
     }
+    // Undo goes away after a while, if the settings say so.
+    if s.undo_timed != s.undo_n {
+        s.undo_timed = s.undo_n
+        let ms = s.undo_for.to_i64() * 1000
+        if ms > 0 { cmds.after(std.time.millis(ms), .UndoGone(s.undo_n)) }
+    }
     if quit { cmds.quit() }
 }
 
@@ -399,6 +405,7 @@ priv fn App.handle(
         .MoveHere(to) => s.move_here(to, mut db)?
         .MoveCancel => s.move_cancel(mut db)?
         .Undo => s.bring_back(mut cmds, mut db)?
+        .UndoGone(n) => if n == s.undo_n { s.undo = .None }
         .KvMenu { list, at } => {
             s.menu = .KvRow(list, at)
             s.menu_at = .None
@@ -763,6 +770,10 @@ fn App.pick(
             s.theme = THEMES[i]
             s.keep_look(mut db)?
         }
+        .UndoFor => if i < UNDO_SECONDS.len() {
+            s.undo_for = UNDO_SECONDS[i]
+            s.keep_look(mut db)?
+        }
         .Tool => { s.tool = i; s.use_tool() }
         .PluginKind => if s.page is .Plugin(id) {
             if extra_at(s.plugins, id) is .Some(at) {
@@ -902,7 +913,7 @@ fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {
             let name = if kv.key.trim().is_empty() { "the row" }
                 else { kv.key.trim() }
             s.said = "Removed $name."
-            s.undo = .Some(.Row { list, at, kv, page: s.page })
+            s.offer_undo(.Row { list, at, kv, page: s.page })
         }
     }
     match list {
@@ -1014,7 +1025,7 @@ fn App.delete(mut s: App, mut db: venule.Store)
                 for r in s.requests {
                     if r.folder == folder { order.push(r.id) }
                 }
-                s.undo = .Some(.Request {
+                s.offer_undo(.Request {
                     folder, name: s.name.clone(), request: s.edited_request()
                     order, id
                 })
@@ -1035,7 +1046,7 @@ fn App.delete(mut s: App, mut db: venule.Store)
                 s.folders[at].parent
             } else { .None }
             s.said = "Deleted ${folders[0].name}."
-            s.undo = .Some(.Folder {
+            s.offer_undo(.Folder {
                 parent, folders, places, environments: own
             })
             db.remove_folder(id, inside)?
@@ -1052,7 +1063,7 @@ fn App.delete(mut s: App, mut db: venule.Store)
             if s.environment_at(id) is .Some(at) {
                 let e = s.environments[at].clone()
                 s.said = "Deleted ${e.name}."
-                s.undo = .Some(.Environment(e))
+                s.offer_undo(.Environment(e))
             }
             db.remove_environment(id)?
             if s.environment == .Some(id) { s.environment = .None }

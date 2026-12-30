@@ -39,6 +39,11 @@ fn app_page(s: App, mut v: ui.View<Msg>) {
                 say(mut v, "how", how, QUIET)
             }
         }
+        v.row("undo", setting_line()) { mut v =>
+            setting_name(mut v, "Undo lasts")
+            let at = s.undo_at()
+            choice(mut v, "undo", 170.0, UNDO_LABELS, .Some(at), s, .UndoFor)
+        }
         v.row("history", setting_line()) { mut v =>
             setting_name(mut v, "History keeps")
             let at = venule.index_in(venule.KEEP, s.kept)
