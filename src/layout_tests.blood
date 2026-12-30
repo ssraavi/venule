@@ -291,12 +291,15 @@ test "every tab can be reached when not all of them fit" {
         assert r.s.tab == 3 && r.s.menu is .None && r.s.tabs_from is .None
 
         // Ctrl-Tab and Ctrl-PageUp, and round from the last to the first.
-        let ctrl = ui.Mods { cmd: true }
+        // Ctrl is Control on a Mac, and comes as Command elsewhere.
+        let ctrl = if venule.MAC { ui.Mods { ctrl: true } }
+            else { ui.Mods { cmd: true } }
+        let back = if venule.MAC { ui.Mods { ctrl: true, shift: true } }
+            else { ui.Mods { cmd: true, shift: true } }
         r.does(.Key { key: .Tab, mods: ctrl }, mut db)
         assert r.s.tab == 4
         r.does(.Key { key: .PageUp, mods: ctrl }, mut db)
-        r.does(.Key { key: .Tab, mods: ui.Mods { cmd: true, shift: true } }
-            mut db)
+        r.does(.Key { key: .Tab, mods: back }, mut db)
         assert r.s.tab == 2
         r.tell(.Tab(11), mut db)
         r.tell(.TabStep(1), mut db)
