@@ -23,7 +23,7 @@ pub enum Page {
 pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
 
 @derive(Copy, Eq)
-pub enum Answer { Reply, Head, Checks, Snippet, Timing, Docs }
+pub enum Answer { Reply, Shown, Head, Checks, Snippet, Timing, Docs }
 
 /// How big text can be.
 pub const TEXT_SIZES: [f32; 3] = [0.92, 1.0, 1.15]
@@ -97,6 +97,8 @@ pub enum Msg {
     /// the `whole` height was above it.
     Split { kind: ui.DragKind, dy: f32, upper: f32, whole: f32 }
     SplitTo(f32)
+    /// Makes the rail narrow, or wide again.
+    Rail
     Search(str)
     SideWheel(f32)
     Fold(i64)
@@ -246,6 +248,8 @@ pub struct App {
     /// How big text is, and how much of the page the request takes.
     text_size: f32 = 1.0
     split: f32 = SPLIT
+    /// The rail has only icons.
+    narrow: bool = false
     /// How tall the request was when its edge was pressed.
     split_from: Option<f32> = .None
     search: str = ""
@@ -304,6 +308,9 @@ pub struct App {
     checks: venule.Code = venule.Code { editable: false }
     filter: str = ""
     hex: bool = false
+    shown: Shown = Shown {}
+    /// Where Blood Browser is, or nothing.
+    browser: str = ""
 
     reflecting: venule.Reflecting = venule.Reflecting {}
     methods: Vec<venule.Method> = []
@@ -409,7 +416,7 @@ pub fn App.code(s: App, which: Which) -> view venule.Code {
 
 pub fn App.answer_pane(s: App) -> Which {
     match s.answer {
-        .Reply => .Reply
+        .Reply | .Shown => .Reply
         .Head => .Head
         .Checks => .Checks
         .Snippet => .Snippet

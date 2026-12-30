@@ -167,6 +167,11 @@ test "the page is divided as it was left, and text has a size" {
         r.tell(.SplitTo(9.0), mut db)
         assert r.s.split == 0.85
         r.tell(.SplitTo(0.6), mut db)
+        let main = ui.key("root").child("under").child("main")
+        let .Some(before) = r.w.rect_of(main) else { assert false; return }
+        r.tell(.Rail, mut db)
+        let .Some(after) = r.w.rect_of(main) else { assert false; return }
+        assert after.w > before.w && after.x < before.x
 
         r.tell(.Page(.Settings), mut db)
         let title = ui.key("root").child("under").child("side").child("head")
@@ -178,7 +183,51 @@ test "the page is divided as it was left, and text has a size" {
         let .Some(big) = r.w.rect_of(title) else { assert false; return }
         assert big.w > small.w * 1.1
         let again = App.start(mut db, dir.path())?
-        assert again.size_label() == "Large"
+        assert again.size_label() == "Large" && again.narrow
         assert std.f32.abs(again.split - 0.6) < 0.01
+    }
+}
+
+test "Preview follows the reply" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        let list = venule.Reply {
+            status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/json"
+            body: std.bytes.of_str("[{\"a\":1},{\"a\":2}]")
+        }
+        r.s.show_reply(list)
+        r.tell(.Answer(.Shown), mut db)
+        assert r.s.shown.table is .Some(t) && t.rows.len() == 2
+
+        // Without Blood Browser a page only says so. With it, it is drawn.
+        let page = venule.Reply {
+            status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/html"
+            body: std.bytes.of_str("<p>Hello")
+        }
+        r.s.show_reply(page)
+        r.frame()
+        assert r.s.answer is .Shown && !r.s.shown.busy
+        r.s.browser = "/a/blood-browser"
+        r.s.show_reply(page)
+        assert r.s.shown.busy && r.s.shown.wanted
+        r.s.page_drawn(venule.Reply {})
+        r.frame()
+        assert !r.s.shown.busy && !r.s.shown.trouble.is_empty()
+
+        // Plain text has nothing to preview, so its text shows.
+        let text = venule.Reply {
+            status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/plain"
+            body: std.bytes.of_str("hi")
+        }
+        r.s.show_reply(text)
+        r.frame()
+        assert r.s.answer is .Reply
     }
 }

@@ -74,24 +74,40 @@ priv fn icon_button(
 
 /// The label of an icon, under it and in line with one side of it.
 priv fn tip(mut v: ui.View<Msg>, label: str, side: ui.Align) {
+    v.col("tip", ui.Box { h: .Hug, align: side }) { mut v =>
+        v.decorative()
+        v.spacer("under", .Fixed(1.0), .Fixed(HIT + 4.0))
+        tip_box(mut v, label)
+    }
+}
+
+/// The label of a part of the rail, beside its icon. It takes no room.
+fn rail_tip(mut v: ui.View<Msg>, label: str) {
+    let on = v.is_hovered(v.scope_id())
+    let whole = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0) }
+    v.row("tip", whole) { mut v =>
+        v.decorative()
+        if !on { return }
+        v.spacer("beside", .Fixed(NARROW_W * 0.5 + 4.0), .Fixed(1.0))
+        v.col("up", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            tip_box(mut v, label)
+        }
+    }
+}
+
+priv fn tip_box(mut v: ui.View<Msg>, label: str) {
     let st = v.style(ui.Style {
         overlay: true, blocks_input: false, bg: .Some(rgb(INK)), radius: 5.0
         pad: ui.Insets.xy(8.0, 4.0), shadow_blur: 10.0, shadow_dy: 3.0
         shadow_alpha: 0.3
     })
-    v.col("tip", ui.Box { h: .Hug, align: side }) { mut v =>
-        v.decorative()
-        v.spacer("under", .Fixed(1.0), .Fixed(HIT + 4.0))
-        // Wide enough for the largest text, or it would wrap.
-        let font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
-        let w = v.measure_text(label, font) * 1.2 + 18.0
-        let whole = ui.Box {
-            w: .Fixed(w), h: .Hug, justify: .Center, style: st
-        }
-        v.row("box", whole) { mut v =>
-            let ink = word(mut v, 11.5, ui.FACE_MEDIUM, BACK)
-            v.text("text", label, ink)
-        }
+    // Wide enough for the largest text, or it would wrap.
+    let font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let w = v.measure_text(label, font) * 1.2 + 18.0
+    let whole = ui.Box { w: .Fixed(w), h: .Hug, justify: .Center, style: st }
+    v.row("box", whole) { mut v =>
+        let ink = word(mut v, 11.5, ui.FACE_MEDIUM, BACK)
+        v.text("text", label, ink)
     }
 }
 

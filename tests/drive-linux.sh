@@ -104,7 +104,7 @@ shot sent
 click 44 132; click 293 68              # A new environment
 shot environment
 click 420 155; say token; click 700 155; say s3cr3t-value
-click 1172 155; sleep 1.5               # Plain becomes Secret
+click 1220 161; sleep 1.5               # Plain becomes secret
 shot secret
 click 1123 24; shot menu; click 1123 93 # Use it
 click 44 80; click 150 192; key ctrl+Return; sleep 1

@@ -5,17 +5,17 @@ namespace venule.app
 @derive(Copy, Eq, Show)
 pub enum Icon {
     Plus, Close, Settings, Find, Dots, Save, Copy, Trash, File, Folder
-    FolderAdd, Export, Import, Play, Stop, Back, Right, Down, Up, Clock
+    FolderAdd, Export, Import, Play, Stop, Back, Left, Right, Down, Up, Clock
     Environment, Workspace, Show, Hide, Globe, Server, Link, Fit, Cookie
-    Plugin, Text, Warning, Tools
+    Plugin, Text, Warning, Tools, Lock, Unlock
 }
 
-pub const ICONS: [Icon; 33] = [
+pub const ICONS: [Icon; 36] = [
     .Plus, .Close, .Settings, .Find, .Dots, .Save, .Copy, .Trash, .File
-    .Folder, .FolderAdd, .Export, .Import, .Play, .Stop, .Back, .Right
+    .Folder, .FolderAdd, .Export, .Import, .Play, .Stop, .Back, .Left, .Right
     .Down, .Up, .Clock, .Environment, .Workspace, .Show, .Hide, .Globe
     .Server, .Link, .Fit, .Cookie, .Plugin, .Text
-    .Warning, .Tools
+    .Warning, .Tools, .Lock, .Unlock
 ]
 
 pub fn Icon.path(i: Icon) -> str {
@@ -54,6 +54,7 @@ pub fn Icon.path(i: Icon) -> str {
         .Play => "M7 4.5L19 12L7 19.5Z"
         .Stop => "M6 6H18V18H6Z"
         .Back => "M20 12H4M10.5 5.5L4 12L10.5 18.5"
+        .Left => "M15 6L9 12L15 18"
         .Right => "M9 6L15 12L9 18"
         .Down => "M6 9L12 15L18 9"
         .Up => "M6 15L12 9L18 15"
@@ -81,6 +82,8 @@ pub fn Icon.path(i: Icon) -> str {
             p.push("M9 9H9.3M14.5 8.5H14.8M8.5 14.5H8.8M14 14H14.3")
             p
         }
+        .Lock => "M5 11H19V20H5ZM8 11V8A4 4 0 1 1 16 8V11M12 14.5V16.5"
+        .Unlock => "M5 11H19V20H5ZM8 11V7A4 4 0 1 1 16 7M12 14.5V16.5"
         .Plugin => "M8 4V9M16 4V9M5 9H19V12L15 16H9L5 12ZM12 16V21"
         .Warning => "M12 4L21 20H3ZM12 10V14.5M12 17H12.2"
         .Text => "M5 7V5H19V7M12 5V19M9 19H15"

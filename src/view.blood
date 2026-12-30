@@ -14,13 +14,12 @@ fn method_id() -> ui.Id {
         .child("typed")
 }
 
-/// The width of what is left of the page.
-priv const LEFT_W: f32 = RAIL_W + SIDE_W + 2.0
+fn App.rail_w(s: App) -> f32 { if s.narrow { NARROW_W } else { RAIL_W } }
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     // Asking for these, not for `vp`, draws again when the window changes.
     let size = ui.Size { w: v.width(), h: v.height() }
-    let w = size.w - LEFT_W
+    let w = size.w - s.rail_w() - SIDE_W - 2.0
     let note = !s.trouble.is_empty() || !s.said.is_empty()
     let h = size.h - BAR_H - 1.0 - if note { NOTE_H + 1.0 } else { 0.0 }
     let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
@@ -155,7 +154,7 @@ priv fn rail(s: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {
         bg: .Some(rgb(PANEL)), pad: ui.Insets.xy(3.0, 6.0)
     })
-    let whole = ui.Box { w: .Fixed(RAIL_W), h: .Fill, gap: 2.0, style: st }
+    let whole = ui.Box { w: .Fixed(s.rail_w()), h: .Fill, gap: 2.0, style: st }
     v.col("rail", whole) { mut v =>
         rail_item(s, mut v, "Collections", .Folder, .Collections)
         rail_item(s, mut v, "Environments", .Environment, .Environments)
@@ -164,6 +163,12 @@ priv fn rail(s: App, mut v: ui.View<Msg>) {
         v.spacer("between", .Fill, .Fill)
         rail_item(s, mut v, "Tools", .Tools, .Tools)
         rail_item(s, mut v, "Settings", .Settings, .Settings)
+        let label = if s.narrow { "Show labels" } else { "Only icons" }
+        let whole = ui.Box { h: .Fixed(HIT), align: .Center }
+        v.col("fold", whole) { mut v =>
+            let way: Icon = if s.narrow { .Right } else { .Left }
+            bare_sized(mut v, "rail", way, label, 14.0, .Start, .Rail)
+        }
     }
 }
 
@@ -174,15 +179,21 @@ priv fn rail_item(
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(RAISED)), radius: 7.0
-        pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }
+        pad: ui.Insets {
+            left: 0.0, top: if s.narrow { 4.0 } else { 8.0 }
+            right: 0.0, bottom: 0.0
+        }
     })
-    let whole = ui.Box { h: .Fixed(50.0), gap: 5.0, align: .Center, style: st }
+    let tall: f32 = if s.narrow { 36.0 } else { 50.0 }
+    let whole = ui.Box { h: .Fixed(tall), gap: 5.0, align: .Center, style: st }
     v.col(label, whole) { mut v =>
         v.on_click(.Panel(p))
         v.describe_label(label)
         v.describe(if on { ui.SELECTABLE | ui.SELECTED }
             else { ui.SELECTABLE }, "")
+        if s.narrow { rail_tip(mut v, label) }
         icon(mut v, "icon", i, 18.0, if on { ACCENT } else { QUIET })
+        if s.narrow { return }
         let ink = if on { INK } else { QUIET }
         let st = word(mut v, 10.0, ui.FACE_MEDIUM, ink)
         v.text("label", label, st)

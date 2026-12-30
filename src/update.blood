@@ -206,6 +206,7 @@ fn App.clear_reply(mut s: App) {
     if s.tabs[s.tab].uid == s.task_uid { s.stop() }
     s.outcome = .None
     s.got = venule.Reply {}
+    s.shown = Shown { id: s.shown.id }
     s.tested = venule.Outcome {}
     s.checks = venule.Code { editable: false }
     s.filter = ""
@@ -225,6 +226,7 @@ pub fn App.show_reply(mut s: App, r: venule.Reply) {
     s.lay_out()
     s.head = venule.Code.of(r.head, "headers", false)
     if s.answer is .Snippet { s.answer = .Reply }
+    s.look_again()
 }
 
 /// Shows the reply again, after its filter or view changed.
@@ -235,7 +237,9 @@ fn App.lay_out(mut s: App) {
     }
     let .Some((text, lang)) = s.got.readable() else {
         let size = venule.size_text(s.got.body.len())
-        let note = "This reply isn't text ($size). Hex shows its bytes."
+        let note = if s.shown.sight is .Picture {
+            "This is a picture ($size). Preview shows it."
+        } else { "This reply isn't text ($size). Hex shows its bytes." }
         s.reply = venule.Code.of(note, "", false)
         return
     }
@@ -338,6 +342,7 @@ priv fn App.handle(
         .Split { kind, dy, upper, whole } => {
             s.drag_split(kind, dy, upper, whole, mut db)?
         }
+        .Rail => { s.narrow = !s.narrow; s.keep_look(mut db)? }
         .SplitTo(part) => { s.split = held(part); s.keep_look(mut db)? }
         .Pick(i) => s.pick(menu, i, mut cmds, mut db)?
         .Search(t) => {
@@ -485,6 +490,7 @@ priv fn App.handle(
         .Answer(tab) => {
             s.answer = tab
             if tab is .Snippet { s.write_snippet() }
+            if tab is .Shown { s.get_ready() }
         }
         .Reveal => s.reveal = !s.reveal
         .Act { which, act, pane } => {
@@ -534,7 +540,7 @@ priv fn App.handle(
         }
         .ImportCancel => s.incoming = .None
         .KeepValue => s.keep_value(mut cmds, mut db)?
-        .Preview => s.preview()
+        .Preview => s.show_file = s.write_page()
         .ExportAs { id, how } => {
             s.export_how = how
             s.wanted = .Some(.Export(id))
@@ -999,9 +1005,9 @@ fn App.keep_value(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
     s.set_variable(name, value, mut db)?
 }
 
-/// Gets an HTML reply ready for the browser. Its scripts don't run there,
-/// and it can't send forms.
-fn App.preview(mut s: App) needs { std.sys.Fs } {
+/// Writes the page in the reply to a file for a browser. Its scripts don't
+/// run there, and it can't send forms.
+pub fn App.write_page(mut s: App) -> Option<str> needs { std.sys.Fs } {
     let page = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" "
     page.push("content=\"script-src 'none'; object-src 'none'; frame-src ")
     page.push("'none'; form-action 'none'\">")
@@ -1015,15 +1021,14 @@ fn App.preview(mut s: App) needs { std.sys.Fs } {
     let whole = venule.full_address(venule.fill(s.request.url, s.vars()))
     let base = whole.split("?")[0].clone()
     page.push("<base href=\"${venule.xml_text(base)}\">")
+    if s.shown.sight is .Drawing { page.push("<body style=\"margin:0\">") }
     let out = std.bytes.of_str(page)
     for b in s.got.body { out.push(b) }
     let path = std.path.join(s.home, "preview.html")
     let done: Option<()> = try std.sys.Fs.write(path, out)
-    if done is .None { s.trouble = "Could not write to ${s.home}"; return }
-    s.show_file = .Some(path)
-}
-
-/// Whether the reply is a web page.
-pub fn App.is_page(s: App) -> bool {
-    venule.lowercase(s.got.header("content-type")).contains("html")
+    if done is .None {
+        s.trouble = "Could not write to ${s.home}"
+        return .None
+    }
+    .Some(path)
 }

@@ -2,6 +2,7 @@
 namespace venule.app
 
 const RAIL_W: f32 = 88.0
+const NARROW_W: f32 = 48.0
 const SIDE_W: f32 = 230.0
 const BAR_H: f32 = 48.0
 const TABS_H: f32 = 38.0

@@ -3,7 +3,7 @@ namespace venule.app
 
 priv fn reveal_button(s: App, mut v: ui.View<Msg>) {
     let label = if s.reveal { "Hide secrets" } else { "Show secrets" }
-    marked(mut v, "reveal", if s.reveal { .Hide } else { .Show }, label
+    bare(mut v, "reveal", if s.reveal { .Hide } else { .Show }, label
         .Reveal)
 }
 

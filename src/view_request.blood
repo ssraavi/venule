@@ -44,12 +44,17 @@ fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     v.row("answers", line_box(mut v, TABS_H, PANEL)) { mut v =>
         let a = s.answer
         let tests = counted("Tests", s.tested.tests.len())
+        let plain = s.shown.sight is .None
         let all: Vec<(str, str, bool, Msg)> = [
-            ("r", "Response", a is .Reply, .Answer(.Reply))
+            ("r", "Response", a is .Reply || a is .Shown && plain
+                .Answer(.Reply))
             ("h", "Headers", a is .Head, .Answer(.Head))
             ("t", tests, a is .Checks, .Answer(.Checks))
             ("c", "Code", a is .Snippet, .Answer(.Snippet))
         ]
+        if !plain {
+            all.push(("s", "Preview", a is .Shown, .Answer(.Shown)))
+        }
         if s.has_docs() {
             all.push(("d", "Docs", a is .Docs, .Answer(.Docs)))
         }
@@ -269,8 +274,11 @@ priv fn one_row(
     }
     if !real { return }
     if list is .Vars {
-        let label = if kv.secret { "Secret" } else { "Plain" }
-        small(mut v, "secret", label, .Row { list, at: i, edit: .Secret })
+        let label = if kv.secret { "Secret. Click to make it plain" }
+            else { "Plain. Click to make it secret" }
+        let mark: Icon = if kv.secret { .Lock } else { .Unlock }
+        bare(mut v, "secret", mark, label
+            .Row { list, at: i, edit: .Secret })
     }
     if list is .Fields && s.request.body.kind is .Multipart {
         if kv.file {
@@ -552,9 +560,14 @@ priv fn outcome(s: App, mut v: ui.View<Msg>, w: f32) {
         if s.found_value() is .Some(_) {
             marked(mut v, "keep", .Plus, "Variable", .KeepValue)
         }
-        if s.is_page() { marked(mut v, "page", .Show, "Preview", .Preview) }
         small(mut v, "hex", if s.hex { "Text" } else { "Hex" }, .Flag(.Hex))
         bare(mut v, "save", .Import, "Save to a file", .SaveReply)
+    }
+    if s.answer is .Shown {
+        let page = s.shown.sight is .Page | .Drawing
+        if page { marked(mut v, "page", .Link, "Open in browser", .Preview) }
+        bare(mut v, "save", .Import, "Save to a file", .SaveReply)
+        return
     }
     if !(s.answer is .Timing) { bare(mut v, "copy", .Copy, "Copy", .Copy) }
 }
@@ -636,6 +649,10 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         return
     }
     if s.answer is .Checks { checks(s, mut v, w, h); return }
+    if s.answer is .Shown && !(s.shown.sight is .None) {
+        preview(s, mut v, w, h)
+        return
+    }
     pane(mut v, "code", s, s.answer_pane(), w, h)
 }
 

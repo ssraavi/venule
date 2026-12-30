@@ -74,6 +74,12 @@ Settings, at the bottom left, has a page to change the shortcuts. Its General
 page has the text size, and can look for a newer version on GitHub, which it
 only does when you ask or turn it on.
 
+Preview, beside a reply's other tabs, shows pictures, and lists in JSON as
+tables. Web pages and SVG are drawn there by
+[Blood Browser](https://github.com/context-dot-dev/blood-browser) if it is
+installed, with their scripts off. Without it, they open in your browser. Like
+any browser, both ask for the pictures and styles a page links to.
+
 Everything works without a mouse. Tab goes from one thing to the next, the
 arrows go through lists, menus and tabs, Enter opens and Escape closes. On the
 edge between a request and its reply, the arrows move it.
@@ -161,6 +167,7 @@ xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
 | `shell`, `postman`, `formats`, `export`, `tree`, `incoming`, `files` | Import and export |
 | `graphql` | GraphQL schemas |
 | `codegen`, `tools` | Code in nine languages, and the text tools |
+| `preview` | Replies as pictures, pages and tables |
 | `store*`, `vault`, `backup` | The database, the keychain, sync and backup |
 | `code` | The text editor |
 | `app`, `update`, `more`, `places`, `organize`, `tabs`, `tasks`, `suggest`, `keys`, `engine` | What the window does |

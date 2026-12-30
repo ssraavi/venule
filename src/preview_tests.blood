@@ -1,0 +1,68 @@
+namespace venule
+
+priv fn reply(kind: str, body: str) -> Reply {
+    Reply {
+        status: 200, head: "HTTP/1.1 200 OK\nContent-Type: $kind"
+        body: std.bytes.of_str(body)
+    }
+}
+
+test "a reply knows what it can be shown as" {
+    assert reply("text/html; charset=utf-8", "<p>a").sight() is .Page
+    assert reply("image/svg+xml", "<svg/>").sight() is .Drawing
+    assert reply("image/png", "x").sight() is .Picture
+    assert reply("application/json", "[{\"a\":1}]").sight() is .Table
+    assert reply("text/plain", "hello").sight() is .None
+    assert reply("application/json", "{\"a\":").sight() is .None
+    assert reply("text/html", "").sight() is .None
+}
+
+test "lists in JSON become tables" {
+    let text = "{\"next\":2,\"data\":[{\"id\":1,\"name\":\"a\\nb\"},"
+    text.push("{\"id\":2,\"tags\":[1,2]}]}")
+    let .Some(t) = reply("application/json", text).table() else {
+        assert false
+        return
+    }
+    assert t.names == ["id", "name", "tags"] && t.all == 2
+    assert t.rows == [["1", "a b", ""], ["2", "", "[1,2]"]]
+    let one = reply("application/json", "{\"ok\":true,\"n\":null}").table()
+    let .Some(one) = one else { assert false; return }
+    assert one.names == ["Name", "Value"]
+    assert one.rows == [["ok", "true"], ["n", "null"]]
+    assert reply("application/json", "[]").table() is .None
+    assert reply("application/json", "3").table() is .None
+}
+
+test "XML gets a line for each element" {
+    let text = "<?xml version=\"1.0\"?><a k=\"x>y\"><b>one two</b><c/>"
+    text.push("<!-- <n> --><d><e></e></d></a>")
+    let want = "<?xml version=\"1.0\"?>\n<a k=\"x>y\">\n  <b>one two</b>\n"
+    want.push("  <c/>\n  <!-- <n> -->\n  <d>\n    <e></e>\n  </d>\n</a>")
+    assert lay_out_xml(text) == want
+    // Text among elements, and things that aren't whole, don't get lost.
+    assert lay_out_xml("<p>a <b>c</b> d</p>") == "<p>a <b>c</b> d</p>"
+    assert lay_out_xml("<a><![CDATA[1 < 2]]></a>") == "<a><![CDATA[1 < 2]]></a>"
+    assert lay_out_xml("</a><b") == "</a>\n<b"
+    assert reply("application/xml", "<a><b/></a>").readable()
+        is .Some((shown, _)) && shown == "<a>\n  <b/>\n</a>"
+}
+
+test "pictures get a size that fits" {
+    let px: Vec<u8> = Vec.filled<u8>(3000 * 2 * 4, 200)
+    let wide = image.Image { w: 3000, h: 2, pixels: px }
+    let bytes = image.png_encode(wide)?
+    assert read_picture(bytes, false)?.w == 2400
+    let px: Vec<u8> = Vec.filled<u8>(9000 * 4, 200)
+    let tall = image.png_encode(image.Image { w: 1, h: 9000, pixels: px })?
+    let page = read_picture(tall, true)?
+    assert page.cut && page.h == 8192 && page.pixels.len() == 8192 * 4
+    let bad: Result<Bitmap, Refused> =
+        try read_picture(std.bytes.of_str("no"), false)
+    assert bad is .Err(_)
+}
+
+test "a path with spaces becomes an address" {
+    assert file_address("/A b/é.html") == "file:///A%20b/%C3%A9.html"
+    assert file_address("C:\\x\\p.html") == "file:///C:/x/p.html"
+}

@@ -163,7 +163,8 @@ fn App.keep_look(s: App, mut db: venule.Store)
 {
     let part = std.f32.round(s.split * 100.0).to_u64()
     let size = venule.index_in(TEXT_LABELS, s.size_label())
-    db.set_setting("look", "$part $size")?
+    let rail = if s.narrow { "1" } else { "0" }
+    db.set_setting("look", "$part $size $rail")?
 }
 
 pub fn App.size_label(s: App) -> str {
@@ -175,7 +176,8 @@ pub fn App.size_label(s: App) -> str {
 
 fn App.read_look(mut s: App, saved: str) {
     let parts = saved.split(" ")
-    if parts.len() != 2 { return }
+    if parts.len() < 2 { return }
+    s.narrow = parts.len() > 2 && parts[2] == "1"
     let part: Option<u64> = try std.num.parse_u64(parts[0])
     if part is .Some(p) && p <= 100 { s.split = held(p.to_f32() / 100.0) }
     let size: Option<u64> = try std.num.parse_u64(parts[1])

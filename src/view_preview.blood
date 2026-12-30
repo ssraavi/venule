@@ -1,0 +1,143 @@
+/// The reply as a picture, a page or a table.
+namespace venule.app
+
+/// What Preview shows.
+pub struct Shown {
+    sight: venule.Sight = .None
+    /// A page should be drawn, or that is going on.
+    wanted: bool = false
+    busy: bool = false
+    /// A picture on its way to the window, and then its name there.
+    bitmap: Option<venule.Bitmap> = .None
+    id: ui.ImageId = ui.ImageId.none()
+    w: f32 = 0.0
+    h: f32 = 0.0
+    cut: bool = false
+    table: Option<venule.Table> = .None
+    trouble: str = ""
+}
+
+/// Looks at a new reply, and gets it ready if Preview is open.
+fn App.look_again(mut s: App) {
+    s.shown = Shown { sight: s.got.sight(), id: s.shown.id }
+    if !(s.answer is .Shown) { return }
+    if s.shown.sight is .None { s.answer = .Reply; return }
+    s.get_ready()
+}
+
+/// Gets the preview ready, unless it already is.
+fn App.get_ready(mut s: App) {
+    let ready = s.shown.busy || s.shown.w > 0.0 || s.shown.table is .Some(_)
+        || !s.shown.trouble.is_empty() || s.shown.bitmap is .Some(_)
+    if ready { return }
+    match s.shown.sight {
+        .None => {}
+        .Table => s.shown.table = s.got.table()
+        .Picture => s.take_picture(s.got.body.clone(), false)
+        .Page | .Drawing => {
+            if s.browser.is_empty() { return }
+            s.shown.wanted = true
+            s.shown.busy = true
+        }
+    }
+}
+
+/// Reads a picture for the window. A page has two dots for each point.
+fn App.take_picture(mut s: App, bytes: Vec<u8>, page: bool) {
+    s.shown.busy = false
+    match try venule.read_picture(bytes, page) {
+        .Ok(b) => {
+            let by: f32 = if page { venule.PAGE_SCALE.to_f32() } else { 1.0 }
+            s.shown.w = b.w.to_f32() / by
+            s.shown.h = b.h.to_f32() / by
+            s.shown.cut = b.cut
+            s.shown.bitmap = .Some(move b)
+        }
+        .Err(e) => s.shown.trouble = e.why.clone()
+    }
+}
+
+/// Takes the picture of a page from the browser.
+pub fn App.page_drawn(mut s: App, r: venule.Reply) {
+    if r.body.is_empty() {
+        s.shown.busy = false
+        s.shown.trouble = "Blood Browser could not draw this page"
+        return
+    }
+    s.take_picture(r.body.clone(), true)
+}
+
+fn preview(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let p = s.shown
+    if !p.trouble.is_empty() { note(mut v, p.trouble); return }
+    if p.table is .Some(t) { table(t, mut v, w, h); return }
+    if p.busy { note(mut v, "Drawing the page..."); return }
+    if p.sight is .Page | .Drawing && s.browser.is_empty() {
+        let text = "Venule draws pages with Blood Browser, which isn't "
+        text.push("installed. Open in browser shows this one in yours.")
+        note(mut v, text)
+        return
+    }
+    if p.id.is_none() || p.w <= 0.0 { return }
+    let room = w - 24.0
+    let by = if p.w > room { room / p.w } else { 1.0 }
+    // A page scrolls. The others fit, with a line for their size.
+    let tall = std.num.max(h - 50.0, 40.0)
+    let by = if p.sight is .Page || p.h * by <= tall { by } else { tall / p.h }
+    let pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    v.scroll("preview", ui.Box { h: .Fixed(h), gap: 8.0, style: pad }) {
+        mut v =>
+        v.image("picture", ui.Size { w: p.w * by, h: p.h * by }, p.id)
+        v.describe_image(if p.sight is .Picture { "The picture in the reply" }
+            else { "The page in the reply" })
+        if p.cut { say(mut v, "cut", "The page goes on below this.", QUIET) }
+        else if p.sight is .Picture {
+            let size = "${p.w.to_u64()} by ${p.h.to_u64()}"
+            say(mut v, "size", size, QUIET)
+        }
+    }
+}
+
+priv fn table(t: venule.Table, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let fit = std.num.max(((w - 24.0) / 140.0).to_u64(), 1)
+    let cols = std.num.min(fit, t.names.len())
+    let wide = std.f32.floor((w - 24.0) / cols.to_f32())
+    let wide = std.num.min(wide, 360.0)
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
+    v.scroll("table", ui.Box { h: .Fixed(h), style: pad }) { mut v =>
+        let line = ui.Box { h: .Fixed(26.0), align: .Center }
+        v.row("names", line) { mut v =>
+            for i in 0..cols {
+                let st = word(mut v, 12.0, ui.FACE_SEMIBOLD, SOFT)
+                v.row_ix(i, ui.Box { w: .Fixed(wide) }) { mut v =>
+                    cut_text(mut v, "name", t.names[i], wide - 12.0, st)
+                }
+            }
+        }
+        rule(mut v, "edge")
+        for r in 0..t.rows.len() {
+            v.row_ix(r, line) { mut v =>
+                for i in 0..cols {
+                    let st = word(mut v, 12.0, ui.FACE_MONO, INK)
+                    v.row_ix(i, ui.Box { w: .Fixed(wide) }) { mut v =>
+                        cut_text(mut v, "cell", t.rows[r][i], wide - 12.0, st)
+                    }
+                }
+            }
+        }
+        let left: Vec<str> = []
+        if t.all > t.rows.len() { left.push("${t.all - t.rows.len()} rows") }
+        if t.names.len() > cols {
+            left.push("${t.names.len() - cols} columns")
+        }
+        if !left.is_empty() {
+            let text = "Not shown: ${std.text.join(left, ", ")}"
+            say(mut v, "left", text, QUIET)
+        }
+    }
+}
+
+/// Text on one line that ends in dots if it doesn't fit.
+priv fn cut_text(
+    mut v: ui.View<Msg>, key: str, text: str, w: f32, st: ui.StyleId,
+) { v.text_box(key, text, .Fixed(w), .Fixed(17.0), st) }
