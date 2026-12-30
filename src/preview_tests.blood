@@ -114,6 +114,29 @@ test "pictures get a size that fits" {
     assert bad is .Err(_)
 }
 
+/// A picture that says it is `w` by `h`, as far as its header goes.
+pub fn sized_png(w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled<u8>(4, 200)
+    let png = image.png_encode(image.Image { w: 1, h: 1, pixels: px }) ?? []
+    let head: Vec<u8> = png.slice(12, 16)
+    for n in [w, h] {
+        for k in [24u32, 16, 8, 0] { head.push((n >> k).to_u8()) }
+    }
+    for b in png.slice(24, 29) { head.push(b) }
+    let out: Vec<u8> = png.slice(0, 12)
+    for b in head { out.push(b) }
+    let sum = std.hash.crc32(head)
+    for k in [24u32, 16, 8, 0] { out.push((sum >> k).to_u8()) }
+    for b in png.slice(33, png.len()) { out.push(b) }
+    out
+}
+
+test "a page too long to read is known by its size" {
+    assert too_large(sized_png(1800, 20_000))
+    assert !too_large(sized_png(1800, 8192))
+    assert !too_large(std.bytes.of_str("no"))
+}
+
 test "a path with spaces becomes an address" {
     assert file_address("/A b/é.html") == "file:///A%20b/%C3%A9.html"
     assert file_address("C:\\x\\p.html") == "file:///C:/x/p.html"

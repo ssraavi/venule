@@ -7,6 +7,8 @@ pub struct Shown {
     /// A page should be drawn, or that is going on.
     wanted: bool = false
     busy: bool = false
+    /// The page was too long to draw whole, so only its top is drawn.
+    top: bool = false
     /// A picture on its way to the window, and then its name there.
     bitmap: Option<venule.Bitmap> = .None
     id: ui.ImageId = ui.ImageId.none()
@@ -74,7 +76,20 @@ pub fn App.page_drawn(mut s: App, r: venule.Reply) {
         s.shown.trouble = "Blood Browser could not draw this page"
         return
     }
+    // A long page's picture is too large to read, so its top is drawn.
+    if s.shown.sight is .Page && !s.shown.top && venule.too_large(r.body) {
+        s.shown.top = true
+        s.shown.wanted = true
+        return
+    }
     s.take_picture(r.body.clone(), true)
+}
+
+/// How much of the reply's page to draw.
+pub fn App.page_part(s: App) -> venule.Draw {
+    if s.shown.sight is .Drawing { .Svg }
+    else if s.shown.top { .Top }
+    else { .Whole }
 }
 
 fn preview(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {

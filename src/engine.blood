@@ -369,9 +369,8 @@ priv fn Engine.pages(mut e: Engine, mut s: App) -> bool
         else { s.page_drawn(venule.Wire.finish(move w)); return true }
     }
     if !wanted { return false }
-    let drawing = s.shown.sight is .Drawing
     if s.write_page() is .Some(path) {
-        match try venule.Wire.draw_page(s.browser, path, drawing) {
+        match try venule.Wire.draw_page(s.browser, path, s.page_part()) {
             .Ok(w) => e.set_drawing(.Some(move w))
             .Err(_) => s.page_drawn(venule.Reply {})
         }
