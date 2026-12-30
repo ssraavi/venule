@@ -9,6 +9,15 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
+      name: "brotli"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.27"
+      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
+      hash: "blake3:c9bfaf604970bd77943cb8ca4060b33ce94ffdf8f4a462d05bc73d8329276c07"
+      path: "pkg/brotli"
+    }
+    LockedDep {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -22,6 +31,7 @@ Lock {
       name: "color"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.27"
       commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
       hash: "blake3:d1ed38cae69bceefd571c1647327a6146c5f1c13ccf3ae5ead16b9911e5b60ff"
       path: "pkg/color"
@@ -229,6 +239,15 @@ Lock {
       commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
       hash: "blake3:31ef755682bc2da878b71a018b72d8f5aeb74424e2382530dba1ae7bb5067b59"
       path: "pkg/ui/tokens"
+    }
+    LockedDep {
+      name: "xml"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.27"
+      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
+      hash: "blake3:3b506fbfcd628df1b25dc3dc103d4e9fce9713cfde75a7734928b69f1f9c1637"
+      path: "pkg/xml"
     }
     LockedDep {
       name: "yaml"

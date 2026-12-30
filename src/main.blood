@@ -30,6 +30,9 @@ pub fn main() -> u8 fails { std.sys.IoError, bsqlite.Error } {
         let words = std.os.args()
         let first = if words.is_empty() { "" } else { words[0].clone() }
         if first == venule.SCRIPT_WORD { return script_main() }
+        if first == venule.PAGE_WORD {
+            return venule.page_main(words.slice(1, words.len()))
+        }
         if first == "--version" || first == "-V" {
             std.sys.Stdio.write_out(std.bytes.of_str("${version_text()}\n"))?
             return 0
@@ -60,7 +63,6 @@ pub fn main() -> u8 fails { std.sys.IoError, bsqlite.Error } {
         }
         defer venule.Store.close(move db)
         let s = App.start(mut db, folder)?
-        s.browser = venule.page_browser()
         s.own_path = own.clone()
         run(mut s, mut db, own)
     }

@@ -4,7 +4,6 @@ Package {
     version: "0.2.0"
     src: "src"
     entry: "venule.app.main"
-    toolchain: "0.0.27"
     deps: [
         Dep {
             name: "bsqlite", source: .Blood
@@ -28,11 +27,15 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "mcp", source: .Blood }
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
-    ]
-    grants: [
-        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        // Draws web pages for Preview: third_party/page.
+        Dep { name: "markup", caps: [] }
+        Dep { name: "css", caps: [] }
+        Dep { name: "dom", caps: [] }
+        Dep { name: "base", caps: [] }
+        Dep { name: "layout", caps: [] }
+        Dep { name: "fonts", caps: [] }
+        Dep { name: "paint", caps: [] }
+        Dep { name: "raster", caps: [] }
     ]
     ffi: Ffi {
         symbols: ["venule_*"]

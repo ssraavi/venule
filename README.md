@@ -95,10 +95,13 @@ page has the text size, and can look for a newer version on GitHub, which it
 only does when you ask or turn it on.
 
 Preview, beside a reply's other tabs, shows pictures, and JSON as tables. What
-is inside a value opens with a click, and the line above leads back. Web pages and SVG are drawn there by
-[Blood Browser](https://github.com/context-dot-dev/blood-browser) if it is
-installed, with their scripts off. Without it, they open in your browser. Like
-any browser, both ask for the pictures and styles a page links to.
+is inside a value opens with a click, and the line above leads back. Web pages and SVG are drawn there
+by the layout and paint parts of
+[Blood Browser](https://github.com/context-dot-dev/blood-browser), which are
+built into Venule. Their scripts don't run, and nothing is fetched: what a page
+links to, such as its style sheets and pictures, stays out, and pictures in
+`data:` addresses show. Open in browser shows a page in yours, with what it
+links to.
 
 Everything works without a mouse. Tab goes from one thing to the next, the
 arrows go through lists, menus and tabs, Enter opens and Escape closes. On the
