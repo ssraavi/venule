@@ -98,24 +98,81 @@ fn system_light() -> bool needs { std.sys.Process } {
         .Windows => [
             "reg", "query", key, "/v", "AppsUseLightTheme"
         ]
-        _ => [
-            "gsettings", "get", "org.gnome.desktop.interface", "color-scheme"
-        ]
+        _ => return linux_light()
     }
-    let got: Option<std.sys.BytesOutput> =
-        try std.sys.run_bytes(std.sys.argv_command(words), 4096)
-    let .Some(out) = got else { return false }
-    let said = std.text.from_utf8_lossy(out.stdout).trim()
-    let ok = out.status is .Code { code: 0 } && out.spawn is .None
-    reads_light(std.os.target(), ok, said)
+    let said = ask(words)
+    reads_light(std.os.target(), said is .Some(_), said ?? "")
 }
 
-/// What the system's answer means. A Mac has no dark setting at all when it
-/// is light, so there the question fails.
+/// Linux has no one place for it. The desktop portal answers on GNOME, KDE
+/// and most others, and GNOME's own settings answer where it doesn't run.
+fn linux_light() -> bool needs { std.sys.Process } {
+    let portal = ask([
+        "gdbus", "call", "--session", "--timeout", "1"
+        "--dest", "org.freedesktop.portal.Desktop"
+        "--object-path", "/org/freedesktop/portal/desktop"
+        "--method", "org.freedesktop.portal.Settings.Read"
+        "org.freedesktop.appearance", "color-scheme"
+    ])
+    if portal_light(portal) is .Some(light) { return light }
+    let gnome = "org.gnome.desktop.interface"
+    let scheme = ask(["gsettings", "get", gnome.clone(), "color-scheme"])
+    if scheme_light(scheme) is .Some(light) { return light }
+    let gtk = ask(["gsettings", "get", gnome, "gtk-theme"])
+    gtk_light(gtk, scheme is .Some(_))
+}
+
+/// What a program prints, when it runs well and soon.
+fn ask(words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    cmd.timeout_ns = ASK_NS
+    let got: Option<std.sys.BytesOutput> = try std.sys.run_bytes(cmd, 4096)
+    let .Some(out) = got else { return .None }
+    if !(out.status is .Code { code: 0 }) || !(out.spawn is .None) {
+        return .None
+    }
+    .Some(std.text.from_utf8_lossy(out.stdout).trim().clone())
+}
+
+/// A question to the system gets this long.
+const ASK_NS: u64 = 2_000_000_000
+
+/// The portal says 1 for dark, 2 for light and 0 for no choice, as
+/// `(<<uint32 1>>,)`, or `(<uint32 1>,)` from some versions.
+fn portal_light(said: Option<str>) -> Option<bool> {
+    let .Some(text) = said else { return .None }
+    let at: Option<u64> = (try text.find("uint32 ")).ok()
+    let .Some(at) = at else { return .None }
+    let rest = text[at + 7..text.len()]
+    if rest.starts_with("1") { .Some(false) }
+    else if rest.starts_with("2") { .Some(true) }
+    else { .None }
+}
+
+/// GNOME's colour scheme, when it says one: `'prefer-dark'` or
+/// `'prefer-light'`. `'default'` leaves it to the GTK theme.
+fn scheme_light(said: Option<str>) -> Option<bool> {
+    let .Some(text) = said else { return .None }
+    if text.contains("prefer-dark") { .Some(false) }
+    else if text.contains("prefer-light") { .Some(true) }
+    else { .None }
+}
+
+/// A GTK theme is dark when its name says so, as `'Adwaita-dark'`. Without
+/// one, GNOME's default is light, if GNOME answered at all.
+fn gtk_light(said: Option<str>, gnome: bool) -> bool {
+    match said {
+        .Some(text) => !venule.lowercase(text).contains("dark")
+        .None => gnome
+    }
+}
+
+/// What a Mac's or Windows's answer means. A Mac has no dark setting at all
+/// when it is light, so there the question fails.
 fn reads_light(os: std.os.Os, ok: bool, said: str) -> bool {
     match os {
         .MacOs => !(ok && said.contains("Dark"))
-        .Windows => ok && said.contains("0x1")
-        _ => ok && (said.contains("light") || said.contains("default"))
+        _ => ok && said.contains("0x1")
     }
 }
