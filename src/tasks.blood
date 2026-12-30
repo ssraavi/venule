@@ -349,10 +349,17 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     let .Runner(id) = s.page else { return }
     let plans: Vec<venule.Plan> = []
     let own = s.folder
+    let only: Vec<str> = []
+    for m in s.only_methods.split(",") {
+        if !m.trim().is_empty() { only.push(venule.lowercase(m.trim())) }
+    }
     for at in s.requests_in(id) {
         let row = s.requests[at].clone()
         if row.method == "WS" || row.method == "GRPC"
             || row.method == "MCP" { continue }
+        let wanted = only.is_empty()
+            || only.contains(venule.lowercase(row.method))
+        if !wanted { continue }
         s.folder = .Some(row.folder)
         let r = db.request(row.id)?
         // Variables of folders further in go into the request itself.
@@ -389,6 +396,7 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     }
     s.run = venule.Run {
         plans, rows, delay_ms: delay ?? 0, stop_early: s.bail, base, vars
+        strict: s.strict, dry: s.dry
     }
     s.total = s.run.total()
     s.results = []
@@ -396,7 +404,9 @@ fn App.run_all(mut s: App, mut db: venule.Store)
     let many: Option<u64> = try std.num.parse_u64(s.at_once.trim())
     s.lanes = []
     if s.total == 0 {
-        s.trouble = "This folder has no requests to run."
+        s.trouble = if only.is_empty() {
+            "This folder has no requests to run."
+        } else { "This folder has no ${s.only_methods.trim()} requests." }
         return
     }
     s.begin(.Runner)

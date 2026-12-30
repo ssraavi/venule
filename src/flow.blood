@@ -39,6 +39,8 @@ pub struct Outcome {
     logs: Vec<str> = []
     error: str = ""
     skipped: bool = false
+    /// In a dry run, the method and address it would have gone to.
+    planned: str = ""
 }
 
 pub fn Outcome.failed(o: Outcome) -> bool {
@@ -54,6 +56,10 @@ pub struct Run {
     rows: Vec<Vec<Kv>> = [[]]
     delay_ms: u64 = 0
     stop_early: bool = false
+    /// A `{{name}}` without a value fails the request instead of going out.
+    strict: bool = false
+    /// Requests are made ready but not sent, and no token is asked for.
+    dry: bool = false
     /// The variables that everything else wins over.
     base: Map<str, str> = Map.new()
     /// Variables, as scripts leave them for the requests after.
@@ -156,7 +162,7 @@ pub fn Run.next(
             .Token => {
                 r.stage = .Send
                 let auth = p.auth.filled(r.known())
-                if !(auth.kind is .OAuth) { continue }
+                if r.dry || !(auth.kind is .OAuth) { continue }
                 let id = auth.token_id()
                 let old = tokens.lookup(id) ?? Token {}
                 if old.fresh(now.ns / 1_000_000_000) { continue }
@@ -179,6 +185,18 @@ pub fn Run.next(
                 if made is .Err(e) { r.finish(e.why); continue }
                 if r.call.too_large() {
                     r.finish("The body is too large. It can be up to 9 MB.")
+                    continue
+                }
+                if r.strict {
+                    let names = r.call.unknown()
+                    if !names.is_empty() {
+                        r.finish(no_value_text(names))
+                        continue
+                    }
+                }
+                if r.dry {
+                    r.now.planned = "${r.call.method} ${r.call.url}"
+                    r.finish("")
                     continue
                 }
                 return .Call(r.call.clone())

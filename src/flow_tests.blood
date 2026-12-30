@@ -130,3 +130,30 @@ test "data for a run comes from CSV or JSON" {
     let more = rows_of_data("[{\"a\":1,\"b\":[2]},{\"a\":\"t\"}]")
     assert more.len() == 2 && more[0][1].value == "[2]"
 }
+
+test "a variable without a value stops a strict run, and is named" {
+    provide { Native } {
+        let p = Plan {
+            request: Request { url: "a.test/{{id}}?page={{page}}&q={{q}}" }
+            near: Map.new()
+        }
+        p.near.insert("q", "1")
+        let tokens = Map.new<str, Token>()
+        let sent: Vec<str> = []
+        let strict = Run { plans: [p.clone()], strict: true }
+        drive(mut strict, mut tokens, { c =>
+            sent.push(c.url.clone())
+            Reply { status: 200 }
+        })
+        assert sent.is_empty()
+        assert strict.done[0].error == "id and page have no value"
+        let loose = Run { plans: [p.clone()] }
+        drive(mut loose, mut tokens, { c =>
+            sent.push(c.url.clone())
+            Reply { status: 200 }
+        })
+        assert sent == ["https://a.test/{{id}}?page={{page}}&q=1"]
+        assert no_value_text(["a"]) == "a has no value"
+        assert no_value_text(["a", "b", "c"]) == "a, b and c have no value"
+    }
+}

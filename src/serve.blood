@@ -79,6 +79,7 @@ pub fn mcp_main(home: str, own: str) -> u8
     try { serve_ai(home, own)? } catch {
         mcp.Error { message, .. } => why = message
         mcp.stdio.Error { message, .. } => why = message
+        venule.Refused { why: w } => why = w
         e => why = trouble_of(e)
     }
     if why.is_empty() { return 0 }
@@ -91,12 +92,12 @@ priv fn serve_ai(home: str, own: str)
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
         std.sys.Random, venule.Vault, venule.Native
     }
-    fails { mcp.Error, mcp.stdio.Error, bsqlite.Error }
+    fails { mcp.Error, mcp.stdio.Error, bsqlite.Error, venule.Refused }
 {
     let config = mcp.Session.Config.new("venule", venule.VERSION.clone())
     let session = mcp.Session.new(move config, catalog()?)?
     let runner = mcp.stdio.Runner.new()
-    let db = venule.Store.open(std.path.join(home, "venule.db"))?
+    let db = open_store(home)?
     defer venule.Store.close(move db)
     let s = App.start(mut db, home)?
     while runner.next(mut session)? is .Some(event) {
@@ -214,20 +215,6 @@ priv struct AiList {
     collections: Vec<AiFolder>, requests: Vec<AiRow>
     /// How many more there are.
     left_out: u64
-}
-
-/// The names of a folder and those around it.
-priv fn App.path_of(s: App, id: i64) -> str {
-    let names: Vec<str> = []
-    let next: Option<i64> = .Some(id)
-    while next is .Some(id) {
-        let .Some(at) = s.folder_at(id) else { break }
-        if names.len() > s.folders.len() { break }
-        names.push(s.folders[at].name.clone())
-        next = s.folders[at].parent
-    }
-    names.reverse()
-    std.text.join(names, " / ")
 }
 
 priv fn App.workspace_name(s: App) -> str {

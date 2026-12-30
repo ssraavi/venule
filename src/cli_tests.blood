@@ -1,0 +1,92 @@
+namespace venule.app
+
+test "the command line reads its words, and asks for help" {
+    let w = read_words(["--help"])?
+    assert w.help && !w.version && w.what.is_empty()
+    assert read_words(["Shop", "-V"])?.version
+    let all = read_words([
+        "Shop", "--dry-run", "--allow-unset", "--folder", "Users / Admin"
+        "--method", "get,HEAD",
+    ])?
+    assert all.what == "Shop" && all.dry && all.loose
+    assert all.folder == "Users / Admin" && all.methods == "get,HEAD"
+    let none: Result<Wishes, venule.Refused> = try read_words([])
+    assert none is .Err(e) && e.why.contains("--dry-run")
+    let wrong: Result<Wishes, venule.Refused> = try read_words(["--nope", "1"])
+    assert wrong is .Err(e) && e.why == "--nope isn't an option"
+    assert version_text() == "Venule ${venule.VERSION}"
+}
+
+test "a database that can't be opened says where and why" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // A file where its folder should be can't be written into.
+        let file = std.path.join(dir.path(), "file")
+        std.sys.Fs.write(file, [])?
+        let gone = std.path.join(file, "venule")
+        let why = ""
+        try { venule.Store.close(move open_store(gone)?) } catch {
+            venule.Refused { why: w } => why = w
+        }
+        assert why.contains("venule.db") && why.contains("can't be")
+            && why.contains("VENULE_HOME")
+    }
+}
+
+test "a dry run sends nothing, and keeps to a folder and methods" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let db = venule.Store.open_memory()?
+        defer venule.Store.close(move db)
+        let s = App.start(mut db, "")?
+        s.import_text(std.sys.Fs.read_text("tests/collection.json")?, mut db)?
+        s.reload(mut db)?
+        let top: i64 = 0
+        for f in s.folders { if f.parent is .None { top = f.id } }
+        let users = s.folder_named(top, "Users")?
+        assert s.folder_named(top, "Shop / Users")? == users
+        let missing: Result<i64, venule.Refused> = try s.folder_named(top, "No")
+        assert missing is .Err(_)
+
+        s.dry = true
+        s.strict = true
+        s.page = .Runner(top)
+        s.only_methods = "get"
+        s.run_all(mut db)?
+        assert s.run.plans.len() == 1 && s.run.plans[0].name == "Private"
+
+        s.only_methods = ""
+        s.page = .Runner(users)
+        s.run_all(mut db)?
+        let tokens = Map.new<str, venule.Token>()
+        let sent: u64 = 0
+        for _ in 0..20u64 {
+            match s.run.next(mut tokens, std.sys.Clock.wall()) {
+                .Call(_) => sent += 1
+                _ => {}
+            }
+        }
+        assert sent == 0 && s.run.done.len() == 1
+        // The collection's sign-in wants a token that nothing gives.
+        assert s.run.done[0].error == "token has no value"
+
+        s.strict = false
+        s.run_all(mut db)?
+        for _ in 0..20u64 {
+            match s.run.next(mut tokens, std.sys.Clock.wall()) {
+                .Call(_) => sent += 1
+                _ => {}
+            }
+        }
+        let o = s.run.done[0].clone()
+        assert sent == 0 && !o.failed()
+        assert o.planned.starts_with("POST http://localhost:8765/users")
+
+        s.only_methods = "PATCH"
+        s.run_all(mut db)?
+        assert s.trouble == "This folder has no PATCH requests."
+    }
+}

@@ -342,6 +342,11 @@ pub struct App {
     lanes: Vec<venule.Run> = []
     data: str = ""
     bail: bool = false
+    /// From the command line: only these methods, with commas between them.
+    only_methods: str = ""
+    /// From the command line: see `venule.Run`.
+    strict: bool = false
+    dry: bool = false
     results: Vec<venule.Outcome> = []
     total: u64 = 0
     /// The result that is open, what of it, and its text.
@@ -635,6 +640,20 @@ pub fn extra_at(list: Vec<venule.Extra>, id: i64) -> Option<u64> {
 }
 
 /// Every request in a folder and below it, in the order of the list.
+/// The names of a folder and those around it.
+pub fn App.path_of(s: App, id: i64) -> str {
+    let names: Vec<str> = []
+    let next: Option<i64> = .Some(id)
+    while next is .Some(id) {
+        let .Some(at) = s.folder_at(id) else { break }
+        if names.len() > s.folders.len() { break }
+        names.push(s.folders[at].name.clone())
+        next = s.folders[at].parent
+    }
+    names.reverse()
+    std.text.join(names, " / ")
+}
+
 pub fn App.requests_in(s: App, id: i64) -> Vec<u64> {
     let ids = s.below(id)
     let all = App { folders: s.folders.clone(), requests: s.requests.clone() }
