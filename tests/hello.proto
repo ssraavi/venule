@@ -20,4 +20,5 @@ service Shop {
   rpc Many (Item) returns (stream Item);
   rpc Join (stream Item) returns (Item);
   rpc Fail (Item) returns (Item);
+  rpc Chat (stream Item) returns (stream Item);
 }

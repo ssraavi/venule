@@ -20,8 +20,11 @@ works offline, needs no account and keeps your requests on your computer.
 - **Requests:** query, headers and JSON, text, form, multipart, file and
   GraphQL bodies, with a timeout, redirects and certificate checks per
   request, and any method you type
+- **GraphQL:** names from the schema are offered as you type, and its types
+  can be looked through and searched
 - **Other protocols:** WebSocket, live event streams, and gRPC with the
-  schema from the server's reflection
+  schema from the server's reflection or a `.proto` file. On Linux and macOS
+  a call can stay open while messages go both ways.
 - **Tabs** that are still there after a restart, and a command palette
 - **Folders:** nested, with a sign-in and variables for everything inside.
   Drag requests and folders to put them in order, or duplicate them.
@@ -39,7 +42,7 @@ works offline, needs no account and keeps your requests on your computer.
   `pm.environment` and more. There is no `pm.sendRequest`.
 - **Runner:** a whole folder, many times or once for each row of a CSV or
   JSON file, up to 50 side by side, with results as JUnit XML or JSON.
-  Also on the command line.
+  Click a result to see its reply and tests. Also on the command line.
 - **Replies:** readable JSON, filters, hex, how long each part of the call
   took, and web pages in your browser with their scripts turned off
 - **Mock servers** on your computer, from a folder or from scratch
@@ -67,6 +70,9 @@ works offline, needs no account and keeps your requests on your computer.
 | Escape | Cancels |
 
 Use Command instead of Ctrl on a Mac. Command-Shift-W closes the window there.
+App settings, under More, has a field for each shortcut to change it. It can
+also look for a newer version on GitHub, which it only does when you ask or
+turn it on.
 
 ## On the command line
 
@@ -96,6 +102,10 @@ unaudited.
 Secure WebSockets go through `openssl` for the same reason. Scripts and
 plugins run in QuickJS, in a process of their own that has no files and no
 network, for up to a few seconds.
+
+If macOS keeps Venule from a file in Documents, Desktop or Downloads, allow
+the folder in System Settings, Privacy & Security, Files and Folders. If you
+start Venule from a terminal, it is the terminal that needs this.
 
 ## Build
 
@@ -142,14 +152,15 @@ xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
 | File | Holds |
 |---|---|
 | `model`, `vars`, `call`, `aws`, `oauth` | Requests and their calls |
-| `net`, `socket`, `grpc`, `remote`, `mock` | The network, and curl |
-| `script`, `native`, `flow` | Scripts, and running many requests |
-| `shell`, `postman`, `formats`, `export`, `tree` | Import and export |
+| `net`, `socket`, `grpc`, `live`, `remote`, `mock`, `news` | The network, and curl |
+| `script`, `native`, `flow`, `lanes` | Scripts, and running many requests |
+| `shell`, `postman`, `formats`, `export`, `tree`, `incoming`, `files` | Import and export |
+| `graphql` | GraphQL schemas |
 | `codegen`, `tools` | Code in nine languages, and the text tools |
 | `store*`, `vault`, `backup` | The database, the keychain, sync and backup |
 | `code` | The text editor |
-| `app`, `update`, `more`, `organize`, `tabs`, `tasks`, `engine` | What the window does |
-| `view*`, `style`, `pick` | What it shows |
+| `app`, `update`, `more`, `organize`, `tabs`, `tasks`, `suggest`, `keys`, `engine` | What the window does |
+| `view*`, `style`, `icons`, `pick` | What it shows |
 | `cli`, `main` | The command line, and the start |
 
 ## License

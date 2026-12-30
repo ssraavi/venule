@@ -48,7 +48,7 @@ pub fn Reply.parts(r: Reply) -> Vec<(str, i64)> {
 }
 
 /// The full path keeps another program with that name out.
-priv fn curl_path() -> str {
+fn curl_path() -> str {
     match std.os.target() {
         .Windows => "C:\\Windows\\System32\\curl.exe"
         .MacOs => "/usr/bin/curl"
@@ -201,7 +201,7 @@ pub fn Call.curl_config(c: Call) -> str {
     out.push("%{time_appconnect} %{time_starttransfer} %{size_header}\"\n")
     setting(mut out, "url", c.url)
     if c.header("user-agent") is .None {
-        setting(mut out, "user-agent", "Venule/0.2")
+        setting(mut out, "user-agent", "Venule/$VERSION")
     }
     for (key, value) in c.headers {
         // Curl removes a header without a value unless it ends like this.

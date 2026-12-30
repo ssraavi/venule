@@ -1,0 +1,128 @@
+/// Shortcuts that can be changed.
+namespace venule.app
+
+@derive(Copy, Eq)
+pub enum Deed { Send, New, Close, Find, Save, Duplicate, Import, Settings }
+
+pub const DEEDS: [(Deed, str, str); 8] = [
+    (.Send, "Send", "cmd+enter"), (.New, "New request", "cmd+n")
+    (.Close, "Close the tab", "cmd+w"), (.Find, "Find anything", "cmd+k")
+    (.Save, "Save", "cmd+s"), (.Duplicate, "Duplicate", "")
+    (.Import, "Import", ""), (.Settings, "App settings", ""),
+]
+
+/// What the fields for text already use.
+priv const EDITING: [u8; 6] = ['a', 'c', 'v', 'x', 'y', 'z']
+
+/// Reads a shortcut such as `cmd+shift+d`. Command is Ctrl on systems that
+/// have no Command key.
+fn read_keys(text: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let mods = ui.Mods {}
+    let key: Option<ui.KeyIn> = .None
+    let words = venule.lowercase(text).replace(" ", "").split("+")
+    for i in 0..words.len() {
+        let word = words[i].clone()
+        if i + 1 < words.len() {
+            match word {
+                "cmd" | "command" => mods.cmd = true
+                "ctrl" | "control" => {
+                    if venule.MAC { mods.ctrl = true } else { mods.cmd = true }
+                }
+                "shift" => mods.shift = true
+                "alt" | "option" | "opt" => mods.opt = true
+                _ => return .None
+            }
+            continue
+        }
+        key = match word {
+            "enter" | "return" => .Some(.Enter)
+            "space" => .Some(.Space)
+            _ => if word.len() == 1 {
+                .Some(.Char { ch: word.byte(0).to_u32() })
+            } else { read_f(word) }
+        }
+    }
+    let key = key?
+    let alone = !mods.cmd && !mods.ctrl && !mods.opt
+    if alone && !(key is .F { .. }) { return .None }
+    .Some((key, mods))
+}
+
+priv fn read_f(word: str) -> Option<ui.KeyIn> {
+    if !word.starts_with("f") { return .None }
+    let n: Option<u64> = try std.num.parse_u64(word[1..word.len()])
+    let n = n?
+    if n < 1 || n > 12 { .None } else { .Some(.F { n: n.to_u8() }) }
+}
+
+/// The shortcut of each deed, as saved or as it comes.
+fn keys_from(saved: str) -> Vec<str> {
+    let read: Option<Vec<str>> = try std.json.decode<Vec<str>>(saved)
+    let out: Vec<str> = []
+    for i in 0..DEEDS.len() {
+        out.push(match read {
+            .Some(all) if i < all.len() => all[i].clone()
+            _ => DEEDS[i].2.clone()
+        })
+    }
+    out
+}
+
+/// Why a shortcut can't work, or nothing if it can.
+fn App.key_trouble(s: App, i: u64) -> str {
+    let text = s.keys[i].trim()
+    if text.is_empty() { return "" }
+    let .Some((key, mods)) = read_keys(text) else {
+        return "Type it like cmd+shift+d or f5"
+    }
+    if key is .Char { ch } && mods.cmd && !mods.shift && !mods.opt {
+        for b in EDITING {
+            if ch == b.to_u32() { return "Text fields need this one" }
+        }
+        if ch == 113 { return "The system needs this one" }
+    }
+    for k in 0..i {
+        if read_keys(s.keys[k]) == .Some((key, mods)) {
+            return "${DEEDS[k].1} has this one"
+        }
+    }
+    ""
+}
+
+fn App.deed(s: App, d: Deed) -> Msg {
+    match d {
+        .Send => .Send
+        .New => .NewRequest
+        .Close => .CloseTab(s.tab)
+        .Find => .Palette
+        .Save => .Save
+        .Duplicate => .Duplicate
+        .Import => .Page(.Import)
+        .Settings => .Page(.Settings)
+    }
+}
+
+/// Puts the shortcuts in place for the whole window.
+fn shortcuts(s: App, mut v: ui.View<Msg>) {
+    for i in 0..s.keys.len() {
+        if !s.key_trouble(i).is_empty() { continue }
+        let .Some((key, mods)) = read_keys(s.keys[i]) else { continue }
+        v.key(key, mods, s.deed(DEEDS[i].0))
+        // With Shift a letter comes as a capital one.
+        if key is .Char { ch } && mods.shift && ch >= 97 && ch <= 122 {
+            v.key(.Char { ch: ch - 32 }, mods, s.deed(DEEDS[i].0))
+        }
+    }
+    // Another way to a new tab. The first one for a key counts.
+    v.key(.Char { ch: 't' }, ui.Mods { cmd: true }, .NewRequest)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+}
+
+/// The shortcut for sending, in words.
+fn App.send_keys(s: App) -> str {
+    if s.keys[0] == DEEDS[0].2 {
+        return if venule.MAC { "Command-Return" } else { "Ctrl-Enter" }
+    }
+    if s.keys[0].trim().is_empty() || !s.key_trouble(0).is_empty() { "" }
+        else { s.keys[0].trim() }
+}

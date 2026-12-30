@@ -1,0 +1,167 @@
+/// A gRPC call that stays open, with messages going both ways at any time.
+namespace venule
+
+priv const LIVE_KEPT: u64 = 1000
+priv const LIVE_MAX: u64 = 16_777_216
+
+/// Curl reads the messages from its input, so its settings need another way
+/// in. This takes them from the first lines, up to one with only a dot, and
+/// gives them to curl through a pipe. They are never in a file or among the
+/// words of a program, where others could see them.
+priv const LIVE_SHELL: str = """
+    c=
+    while IFS= read -r l && [ "$$l" != . ]; do c="$$c$$l
+    "; done
+    exec 4<&0
+    printf %s "$$c" | "$$0" -q --config /dev/fd/3 3<&0 0<&4 4<&-
+    """
+
+pub linear struct Live {
+    child: std.sys.IoChild
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    /// How much of `out` has been read as messages.
+    used: u64
+    schema: proto.gen.Schema
+    method: Method
+    lines: Vec<SocketLine>
+    /// Nothing more will be sent.
+    done: bool
+    over: bool
+}
+
+/// What a call that stays open needs beside its address.
+pub struct LiveCall { call: Call, schema: proto.gen.Schema, method: Method }
+
+/// The settings for curl, up to the line that ends them.
+fn LiveCall.config(c: LiveCall) -> str {
+    let call = c.call.clone()
+    call.method = "POST"
+    call.payload = .None
+    // It has no set end, so it can't have a time limit either.
+    call.options.timeout_s = 0
+    let out = call.curl_config()
+    // The dot reads what is there and doesn't wait for more.
+    out.push("upload-file = \".\"\nno-progress-meter\n.\n")
+    out
+}
+
+pub fn Live.open(c: LiveCall) -> Live
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let words: Vec<str> = ["/bin/sh", "-c", LIVE_SHELL, curl_path()]
+    let child = std.sys.spawn_io(std.sys.argv_command(words),
+        std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture
+        own_group: true, reset_sigpipe: true
+    })?
+    let l = Live {
+        child: move child
+        out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), used: 0
+        schema: c.schema.clone(), method: c.method.clone(), lines: []
+        done: false, over: false
+    }
+    let _: Option<()> = try l.child.write_all(std.bytes.of_str(c.config()))
+    l.note(.Note, "Opened ${c.method.path}")
+    l
+}
+
+priv fn Live.note(mut l: Live, way: Way, text: str) {
+    if l.lines.len() >= LIVE_KEPT {
+        l.lines = l.lines.slice(200, l.lines.len())
+    }
+    l.lines.push(SocketLine { way, text: text.clone() })
+}
+
+/// Sends what was typed: one message, or a list of them.
+pub fn Live.send(mut l: Live, text: str) {
+    if l.done { l.note(.Note, "Not sent: this side has ended"); return }
+    let made: Result<Vec<u8>, Refused> = try grpc_body(l.schema, l.method, text)
+    match made {
+        .Ok(bytes) => {
+            let sent: Option<()> = try l.child.write_all(bytes)
+            if sent is .None { l.note(.Note, "Not sent: the call is over") }
+            else { l.note(.Sent, json_line(text)) }
+        }
+        .Err(e) => l.note(.Note, "Not sent: ${e.why}")
+    }
+}
+
+/// Says that nothing more will be sent. Replies can still come.
+pub fn Live.finish(mut l: Live) needs { std.sys.Process } {
+    if l.done { return }
+    l.done = true
+    l.child.close_stdin()
+    l.note(.Note, "Nothing more to send")
+}
+
+/// Reads what has come, without waiting. Says if there is news.
+pub fn Live.pump(mut l: Live) -> bool {
+    if l.over { return false }
+    let before = l.lines.len()
+    let was = l.done
+    let ended = false
+    while true {
+        let n: Option<u64> = try l.child.read_stdout_within(mut l.out, 0)
+        let .Some(n) = n else { break }
+        if n == 0 { ended = true; break }
+    }
+    while true {
+        let n: Option<u64> = try l.child.read_stderr_within(mut l.err, 0)
+        let .Some(n) = n else { ended = false; break }
+        if n == 0 { break }
+    }
+    l.take_messages()
+    if l.out.len() - l.used > LIVE_MAX {
+        l.note(.Note, "A message is larger than 16 MB")
+        ended = true
+    }
+    if ended { l.end() }
+    l.lines.len() != before || l.done != was || l.over
+}
+
+priv fn Live.take_messages(mut l: Live) {
+    let rest: Vec<u8> = []
+    rest.push_bytes(l.out.view_of()[l.used..l.out.len()])
+    for one in grpc_messages(rest) {
+        l.used += 5 + one.len()
+        let json: Result<str, Refused> =
+            try decode_message(l.schema, l.method.output, one, 0)
+        match json {
+            .Ok(t) => l.note(.Got, t)
+            .Err(e) => l.note(.Note, "Can't read a message: ${e.why}")
+        }
+    }
+    if l.used < 1_000_000 { return }
+    let left = std.bytes.Bytes.new()
+    left.push_bytes(l.out.view_of()[l.used..l.out.len()])
+    l.out = move left
+    l.used = 0
+}
+
+/// Says how it ended.
+priv fn Live.end(mut l: Live) {
+    l.over = true
+    let r = Reply.of(true, std.text.from_utf8_lossy(l.err), [])
+    if r.status == 0 {
+        let failed = Reply.of(false, std.text.from_utf8_lossy(l.err), [])
+        l.note(.Note, failed.error)
+        return
+    }
+    let said = grpc_reply(l.schema, l.method, r).error
+    if !said.is_empty() { l.note(.Note, said) }
+    else if r.header("grpc-status") == "0" { l.note(.Note, "Ended well") }
+    else { l.note(.Note, "Ended with HTTP status ${r.status}") }
+}
+
+pub fn Live.drop(move l: Live) needs { std.sys.Process } {
+    let Live { child, .. } = move l
+    std.sys.IoChild.abort(move child)
+}
+
+/// JSON without line breaks, for a list of messages.
+priv fn json_line(text: str) -> str {
+    let v: Option<std.json.Value> =
+        try std.json.decode_value_bytes(std.bytes.of_str(text), 60)
+    if v is .Some(v) { v.encode() } else { text.clone() }
+}

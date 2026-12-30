@@ -198,17 +198,16 @@ pub fn Store.back_up(mut s: Store, path: str, password: str)
         fail Refused { why: "This computer gives no random numbers" }
     }
     let data = lock_text(s.everything()?, password, random)?
-    let done: Option<()> = try std.sys.Fs.write(path, data)
-    if done is .None { fail Refused { why: "Could not write $path" } }
+    let done: Result<(), std.sys.IoError> = try put_file(path, data)
+    if done is .Err(e) { fail Refused { why: file_trouble(e, path) } }
 }
 
 /// Adds the workspaces of a backup beside the ones here. Gives their number.
 pub fn Store.restore(mut s: Store, path: str, password: str) -> u64
     needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
 {
-    let data: Option<Vec<u8>> = try std.sys.Fs.read(path)
-    let .Some(data) = data else {
-        fail Refused { why: "Could not read $path" }
+    let data = try { std.sys.Fs.read(path)? } catch {
+        e => fail Refused { why: file_trouble(e, path) }
     }
     let text = unlock_text(data, password)?
     let read: Option<Vec<SavedWorkspace>> =
@@ -307,8 +306,9 @@ priv fn write_if_new(path: str, text: str)
 {
     let old: Option<str> = try std.sys.Fs.read_text(path)
     if old == .Some(text.clone()) { return }
-    let done: Option<()> = try std.sys.write_text(path, text)
-    if done is .None { fail Refused { why: "Could not write $path" } }
+    let done: Result<(), std.sys.IoError> =
+        try put_file(path, std.bytes.of_str(text))
+    if done is .Err(e) { fail Refused { why: file_trouble(e, path) } }
 }
 
 pub fn export_environment(name: str, vars: Vec<Kv>) -> str {

@@ -193,3 +193,9 @@ priv fn Call.sign(mut c: Call, a: Auth, now: std.time.Timestamp)
         .Aws => if !own { sign_call(mut c, a, now)? }
     }
 }
+
+/// The name of a file without the folders it is in.
+pub fn last_part(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}

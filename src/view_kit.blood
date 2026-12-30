@@ -74,9 +74,9 @@ fn labelled(
             hidden(mut v)
         } else { entry(mut v, "value", hint, .Fill, value, field) }
         match field {
-            .Cert => small(mut v, "pick", "Choose", .PickFile(.Cert))
-            .Key => small(mut v, "pick", "Choose", .PickFile(.Key))
-            .Data => small(mut v, "pick", "Choose", .PickFile(.Data))
+            .Cert => marked(mut v, "pick", .File, "Choose", .PickFile(.Cert))
+            .Key => marked(mut v, "pick", .File, "Choose", .PickFile(.Key))
+            .Data => marked(mut v, "pick", .File, "Choose", .PickFile(.Data))
             _ => {}
         }
     }

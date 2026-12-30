@@ -54,7 +54,7 @@ fn field_style(mut v: ui.View<Msg>, empty: bool, face: u8) -> ui.StyleId {
         font: ui.Font.sized(12.5, face), bg: .Some(rgb(PANEL))
         color: .Some(rgb(if empty { FAINT } else { INK }))
         caret_ink: .Some(rgb(INK)), border: .Some(rgb(EDGE))
-        border_w: 1.0, radius: 5.0
+        border_w: 1.0, radius: 6.0
     })
 }
 
@@ -74,7 +74,7 @@ fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style {
         color: .Some(rgb(if on { INK } else { QUIET }))
         bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
-        hover_bg: .Some(rgb(RAISED)), radius: 5.0
+        hover_bg: .Some(rgb(RAISED)), radius: 6.0
         pad: ui.Insets.xy(9.0, 5.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
     })
     v.button_styled(key, label, st, move msg)
@@ -90,14 +90,8 @@ fn choice(
     mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: Option<u64>,
     s: App, menu: Menu,
 ) {
-    // A fixed height keeps the button still when its menu opens.
-    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(34.0) }) { mut v =>
-        let open = s.menu == menu
-        ui.kit.select(
-            mut v, "menu", "None", labels, at, open, .Dark, .Menu(menu),
-            { i => Msg.Pick(i) },
-        )
-    }
+    let open = s.menu == menu
+    drop_menu(mut v, key, w, .None, "None", labels, at, open, .Menu(menu))
 }
 
 fn meaning(status: i64) -> str {

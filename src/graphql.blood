@@ -1,0 +1,245 @@
+/// A GraphQL schema to look around in, and names from it for a query.
+namespace venule
+
+@derive(Eq)
+pub struct GqlField {
+    name: str
+    about: str
+    /// As GraphQL writes it, such as `[Item!]!`.
+    typ: str
+    args: Vec<(str, str)> = []
+}
+
+@derive(Eq)
+pub struct GqlType {
+    name: str
+    kind: str
+    about: str
+    fields: Vec<GqlField> = []
+    /// What an enum can be, or the types in a union.
+    values: Vec<str> = []
+}
+
+pub struct Gql {
+    types: Vec<GqlType> = []
+    query: str = ""
+    mutation: str = ""
+    subscription: str = ""
+}
+
+/// The type itself, without what says that it is a list or always there.
+pub fn bare_type(typ: str) -> str {
+    typ.replace("[", "").replace("]", "").replace("!", "")
+}
+
+/// Reads what a server says about itself.
+pub fn Gql.read(body: [u8]) -> Option<Gql> {
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(body, 60)
+    let root = member(member(read?, "data"), "__schema")
+    if root.is_null() { return .None }
+    let out = Gql {
+        query: text_of(member(root, "queryType"), "name")
+        mutation: text_of(member(root, "mutationType"), "name")
+        subscription: text_of(member(root, "subscriptionType"), "name")
+    }
+    for t in list_of(root, "types") {
+        let name = text_of(t, "name")
+        if name.starts_with("__") { continue }
+        let one = GqlType {
+            name, kind: text_of(t, "kind"), about: text_of(t, "description")
+        }
+        for key in ["fields", "inputFields"] {
+            for f in list_of(t, key) {
+                let field = GqlField {
+                    name: text_of(f, "name"), about: text_of(f, "description")
+                    typ: type_name(member(f, "type"))
+                }
+                for a in list_of(f, "args") {
+                    let typ = type_name(member(a, "type"))
+                    field.args.push((text_of(a, "name"), typ))
+                }
+                one.fields.push(move field)
+            }
+        }
+        for key in ["enumValues", "possibleTypes"] {
+            for x in list_of(t, key) { one.values.push(text_of(x, "name")) }
+        }
+        out.types.push(move one)
+    }
+    .Some(out)
+}
+
+pub fn Gql.type_at(g: Gql, name: str) -> Option<GqlType> {
+    for t in g.types { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+
+priv fn Gql.field_at(g: Gql, typ: str, name: str) -> Option<GqlField> {
+    let t = g.type_at(typ)?
+    for f in t.fields { if f.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+priv fn in_name(b: u8) -> bool {
+    b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+}
+
+/// Where a reader of a query is.
+priv struct Walk {
+    /// The types of the braces that are open.
+    open: Vec<str> = []
+    /// The type that the next brace opens, if something said so.
+    next: str = ""
+    field: str = ""
+    /// Round, square and curly brackets inside an argument list.
+    deep: u64 = 0
+    /// The last thing was a colon, so a value or a type comes now.
+    colon: bool = false
+    /// Three dots came, then `on`.
+    dots: bool = false
+    on: bool = false
+    fragment: bool = false
+}
+
+/// What could be written at `caret`: where the word starts, and names. None
+/// where nothing from the schema fits.
+pub fn Gql.offers(g: Gql, text: str, caret: u64) -> Option<(u64, Vec<str>)> {
+    if caret > text.len() { return .None }
+    let start = caret
+    while start > 0 && in_name(text.byte(start - 1)) { start -= 1 }
+    if start > 0 && (text.byte(start - 1) == 36
+        || text.byte(start - 1) == '@') { return .None }
+    let w = Walk {}
+    let i: u64 = 0
+    while i < start {
+        let b = text.byte(i)
+        if b == '#' {
+            while i < start && text.byte(i) != 10 { i += 1 }
+            if i == start { return .None }
+            continue
+        }
+        if b == '"' {
+            let long = i + 2 < start && text.byte(i + 1) == '"'
+                && text.byte(i + 2) == '"'
+            i = past_text(text, i, start, long)
+            if i > start { return .None }
+            w.colon = false
+            continue
+        }
+        if in_name(b) {
+            let from_ = i
+            while i < start && in_name(text.byte(i)) { i += 1 }
+            let sigil = from_ > 0 && (text.byte(from_ - 1) == 36
+                || text.byte(from_ - 1) == '@')
+            if !sigil { g.word(mut w, text[from_..i].clone()) }
+            w.colon = false
+            continue
+        }
+        g.mark(mut w, b)
+        i += 1
+    }
+    let names = g.names_for(w)
+    if names.is_empty() { .None } else { .Some((start, names)) }
+}
+
+/// The end of the text in quotes that starts at `i`, or past `end`.
+priv fn past_text(text: str, i: u64, end: u64, long: bool) -> u64 {
+    let at = if long { i + 3 } else { i + 1 }
+    while at < end {
+        let b = text.byte(at)
+        if b == 92 { at += 2; continue }
+        if b == '"' {
+            if !long { return at + 1 }
+            if at + 2 < end && text.byte(at + 1) == '"'
+                && text.byte(at + 2) == '"' { return at + 3 }
+        }
+        at += 1
+    }
+    end + 1
+}
+
+priv fn Gql.word(g: Gql, mut w: Walk, word: str) {
+    if w.deep > 0 { return }
+    if w.on { w.next = word.clone(); w.on = false; return }
+    if word == "on" && (w.dots || w.fragment) {
+        w.on = true
+        w.dots = false
+        w.fragment = false
+        return
+    }
+    if w.dots { w.dots = false; return }
+    if !w.open.is_empty() { w.field = word.clone(); return }
+    match word {
+        "query" => w.next = g.query.clone()
+        "mutation" => w.next = g.mutation.clone()
+        "subscription" => w.next = g.subscription.clone()
+        "fragment" => w.fragment = true
+        _ => {}
+    }
+}
+
+priv fn Gql.mark(g: Gql, mut w: Walk, b: u8) {
+    match b {
+        '(' | '[' => { w.deep += 1; w.colon = false }
+        ')' | ']' => { if w.deep > 0 { w.deep -= 1 }; w.colon = false }
+        ':' => w.colon = true
+        '.' => w.dots = true
+        '{' if w.deep > 0 => { w.deep += 1; w.colon = false }
+        '}' if w.deep > 0 => { w.deep -= 1; w.colon = false }
+        '{' => {
+            let typ = w.next.clone()
+            if typ.is_empty() && w.open.is_empty() { typ = g.query.clone() }
+            if typ.is_empty() {
+                let up = w.open[w.open.len() - 1].clone()
+                if g.field_at(up, w.field) is .Some(f) {
+                    typ = bare_type(f.typ)
+                }
+            }
+            w.open.push(typ)
+            w.next = ""
+            w.field = ""
+        }
+        '}' => {
+            let _ = try w.open.pop()
+            w.field = ""
+            w.dots = false
+        }
+        _ => {}
+    }
+}
+
+priv fn Gql.names_for(g: Gql, w: Walk) -> Vec<str> {
+    let out: Vec<str> = []
+    if w.on {
+        for t in g.types {
+            if t.kind == "OBJECT" || t.kind == "INTERFACE"
+                || t.kind == "UNION" { out.push(t.name.clone()) }
+        }
+        return out
+    }
+    if w.open.is_empty() {
+        // The type of a variable, such as `query($$id: ID)`.
+        if w.deep == 0 || !w.colon { return out }
+        for t in g.types {
+            if t.kind == "SCALAR" || t.kind == "ENUM"
+                || t.kind == "INPUT_OBJECT" { out.push(t.name.clone()) }
+        }
+        return out
+    }
+    let typ = w.open[w.open.len() - 1].clone()
+    if w.deep == 0 {
+        if w.dots { return ["on"] }
+        if g.type_at(typ) is .Some(t) {
+            for f in t.fields { out.push(f.name.clone()) }
+            out.push("__typename")
+        }
+        return out
+    }
+    if w.deep > 1 { return out }
+    if g.field_at(typ, w.field) is .Some(f) {
+        if !w.colon { for (name, _) in f.args { out.push(name.clone()) } }
+    }
+    out
+}

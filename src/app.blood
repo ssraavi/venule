@@ -5,7 +5,7 @@ namespace venule.app
 @derive(Copy, Eq)
 pub enum Which {
     Body, Variables, Pre, Post, Reply, Head, Checks, Snippet, Paste, Source
-    ToolIn, ToolOut, Compared, Report
+    ToolIn, ToolOut, Compared, Report, Seen
 }
 
 @derive(Copy, Eq)
@@ -23,7 +23,7 @@ pub enum Page {
 pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
 
 @derive(Copy, Eq)
-pub enum Answer { Reply, Head, Checks, Snippet, Timing }
+pub enum Answer { Reply, Head, Checks, Snippet, Timing, Docs }
 
 /// The menu that is open.
 @derive(Copy, Eq)
@@ -39,6 +39,9 @@ pub const MORE: [str; 8] = [
 pub const MORE_PAGES: [Page; 8] = [
     .Import, .Cookies, .Mocks, .Plugins, .Tools, .Backup, .Globals
     .Settings,
+]
+pub const MORE_ICONS: [Icon; 8] = [
+    .Import, .Cookie, .Server, .Plugin, .Text, .Save, .Globe, .Settings,
 ]
 
 /// The methods to choose from. The last two aren't HTTP requests.
@@ -68,7 +71,7 @@ pub enum AuthField {
 pub enum Field {
     Proxy, NoProxy, Cert, Key, Pass, Sync, Turns, Delay, Data, Port
     BackupPassword, Filter, Palette, Method, Tags, Team, Visits
-    AtOnce
+    AtOnce, GqlFind, Shortcut(u64)
 }
 
 /// The fields of a mock rule.
@@ -76,7 +79,9 @@ pub enum Field {
 pub enum RuleField { Method, Path, Status, Delay, Contains, Body }
 
 @derive(Copy, Eq)
-pub enum Flag { InQuery, Follow, Verify, Cookies, SyncLive, Bail, Hex, Split }
+pub enum Flag {
+    InQuery, Follow, Verify, Cookies, SyncLive, Bail, Hex, Split, News
+}
 
 pub enum Msg {
     Start
@@ -133,6 +138,11 @@ pub enum Msg {
     BackUp
     Restore
     PickFile(Wanted)
+    /// Takes the line about what went wrong or well away.
+    Hush
+    /// Opens a result of a run, or closes it, and the part of it to show.
+    Look(u64)
+    LookAt(Answer)
     SyncOut
     SyncIn
     SaveReply
@@ -157,6 +167,14 @@ pub enum Msg {
     MoveHint(i64)
     KeepValue
     Preview
+    LiveOpen
+    LiveFinish
+    LiveStop
+    ForgetProto
+    GqlOpen(str)
+    GqlBack
+    AskNews
+    OpenNews
     Export(i64)
 }
 
@@ -164,7 +182,7 @@ pub enum Msg {
 @derive(Copy)
 pub enum Wanted {
     Import, Body, Field(u64), Export(i64), Data, Backup, Restore, Restman
-    Reply, Junit, Json, Cert, Key
+    Reply, Junit, Json, Cert, Key, Proto
 }
 
 /// A request that is open in a tab of its own.
@@ -182,8 +200,11 @@ pub struct Tab {
 @derive(Copy, Eq)
 pub enum Task { Idle, Send, Runner, Token, Graphql, Reflect, Grpc }
 
-/// What the window wants from the open WebSocket.
-pub enum SocketWish { Open(venule.Call), Send(str), Close }
+/// What the window wants from the open WebSocket or gRPC call.
+pub enum SocketWish {
+    Open(venule.Call), Send(str), Close
+    Live(venule.LiveCall), Finish
+}
 
 /// What the reply's status line shows.
 @derive(Copy)
@@ -276,6 +297,10 @@ pub struct App {
     schema: Option<proto.gen.Schema> = .None
     socket: Option<SocketWish> = .None
     socket_open: bool = false
+    /// The tab with an open gRPC call, or the last one. 0 is none.
+    live_uid: u64 = 0
+    /// The call still takes messages.
+    live_sends: bool = false
     socket_lines: Vec<venule.SocketLine> = []
 
     turns: str = "1"
@@ -287,6 +312,10 @@ pub struct App {
     bail: bool = false
     results: Vec<venule.Outcome> = []
     total: u64 = 0
+    /// The result that is open, what of it, and its text.
+    looked: Option<u64> = .None
+    look: Answer = .Reply
+    seen: venule.Code = venule.Code { editable: false }
 
     cookies: Vec<venule.Cookie> = []
     mocks: Vec<venule.Extra> = []
@@ -318,12 +347,27 @@ pub struct App {
 
     paste: venule.Code = venule.Code { lang: "json" }
     report: str = ""
+    /// The file the import is from.
+    from_file: str = ""
     /// An import to decide on.
     incoming: Option<venule.Incoming> = .None
     hint: Option<Hint> = .None
+    /// The last GraphQL schema, the address it is from, and the types that
+    /// were opened in it.
+    gql: Option<venule.Gql> = .None
+    gql_url: str = ""
+    gql_trail: Vec<str> = []
+    gql_find: str = ""
+    keys: Vec<str> = []
+    /// Whether to look for a newer version at each start.
+    news_on: bool = false
+    ask_news: bool = false
+    news: venule.News = venule.News {}
     /// A page to show in the browser.
     show_file: Option<str> = .None
     trouble: str = ""
+    /// What went well, where nothing else shows it.
+    said: str = ""
     /// Text on its way to the clipboard, and the pane that wants what is
     /// on it.
     copied: Option<str> = .None
@@ -347,6 +391,7 @@ pub fn App.code(s: App, which: Which) -> view venule.Code {
         .ToolOut => s.tool_out
         .Compared => s.compared
         .Report => s.checks
+        .Seen => s.seen
     }
 }
 
@@ -357,7 +402,7 @@ pub fn App.answer_pane(s: App) -> Which {
         .Checks => .Checks
         .Snippet => .Snippet
         // It has no text of its own.
-        .Timing => .Head
+        .Timing | .Docs => .Head
     }
 }
 

@@ -314,7 +314,7 @@ pub const INTROSPECT: str = """
     ofType { kind name ofType { kind name } } } } }
     """
 
-priv fn type_name(t: std.json.Value) -> str {
+fn type_name(t: std.json.Value) -> str {
     match text_of(t, "kind") {
         "NON_NULL" => "${type_name(member(t, "ofType"))}!"
         "LIST" => "[${type_name(member(t, "ofType"))}]"
