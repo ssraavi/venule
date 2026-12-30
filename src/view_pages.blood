@@ -1,0 +1,99 @@
+/// The pages for folders, environments, workspaces and imports.
+namespace venule.app
+
+priv fn reveal_button(s: App, mut v: ui.View<Msg>) {
+    let label = if s.reveal { "Hide secrets" } else { "Show secrets" }
+    small(mut v, "reveal", label, .Reveal)
+}
+
+fn folder_page(s: App, mut v: ui.View<Msg>, _w: f32, h: f32) {
+    let .Folder(id) = s.page else { return }
+    let .Some(at) = s.folder_at(id) else { return }
+    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+        name_field(mut v, s.folders[at].name, "Folder")
+        small(mut v, "request", "+ Request", .NewRequest)
+        small(mut v, "folder", "+ Folder", .NewFolder(.Some(id)))
+        small(mut v, "run", "Run", .Page(.Runner(id)))
+        small(mut v, "mock", "Mock", .MocksFrom(id))
+        v.col("export", ui.Box { w: .Fixed(110.0),
+            h: .Fixed(34.0) }) { mut v =>
+            let open = s.menu is .Export
+            ui.kit.select(
+                mut v, "menu", "Export", s.export_names(), .None, open, .Dark
+                .Export(id), { i => Msg.Pick(i) },
+            )
+        }
+        reveal_button(s, mut v)
+        delete_button(s, mut v)
+    }
+    rule(mut v, "edge1")
+    let upper = std.num.min(250.0, h * 0.45)
+    heading(mut v, "h1", "Sign-in for everything in this folder")
+    v.col("sign", ui.Box { h: .Fixed(upper) }) { mut v => sign_in(s, mut v) }
+    rule(mut v, "edge2")
+    heading(mut v, "h2", "Variables for everything in this folder")
+    rows(s, mut v, .Vars)
+}
+
+fn vars_page(s: App, mut v: ui.View<Msg>, h: f32) {
+    let name = ""
+    let hint = "Workspace"
+    let text = "Variables for the whole workspace"
+    match s.page {
+        .Environment(id) => {
+            let .Some(at) = s.environment_at(id) else { return }
+            name = s.environments[at].name.clone()
+            hint = "Environment"
+            text = "Variables while this environment is in use"
+        }
+        _ => for each in s.workspaces {
+            if each.id == s.workspace { name = each.name.clone() }
+        }
+    }
+    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+        name_field(mut v, name, hint)
+        reveal_button(s, mut v)
+        delete_button(s, mut v)
+    }
+    rule(mut v, "edge")
+    heading(mut v, "h", text)
+    let st = v.style(ui.Style {
+        color: .Some(rgb(QUIET)), font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        pad: ui.Insets { left: 12.0, top: 4.0, right: 0.0, bottom: 0.0 }
+    })
+    let how = "Write {{name}} in a request to use one. "
+    how.push("Secret values stay out of the database.")
+    v.text("how", how, st)
+    if !(s.page is .Workspace) { rows(s, mut v, .Vars); return }
+    let upper = std.f32.round(h * 0.34)
+    v.col("vars", ui.Box { h: .Fixed(upper) }) { mut v =>
+        rows(s, mut v, .Vars)
+    }
+    rule(mut v, "edge2")
+    heading(mut v, "h2", "Network and files")
+    network(s, mut v)
+}
+
+fn import_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+        page_title(mut v, "Import")
+        small(mut v, "pick", "Choose a file", .PickImport)
+        main_button(mut v, "run", "Import text", .RunImport)
+    }
+    rule(mut v, "edge")
+    let hint = "Postman, OpenAPI, HAR, Insomnia, Bruno, .http files, curl "
+    hint.push("commands and Restman's database. Choose a file, or paste.")
+    v.col("hint", ui.Box { h: .Fixed(46.0) }) { mut v => note(mut v, hint) }
+    let half = std.f32.round((h - 92.0) * 0.5)
+    pane(mut v, "code", s, .Paste, w, half)
+    rule(mut v, "edge2")
+    if !s.report.is_empty() {
+        let st = v.style(ui.Style {
+            color: .Some(rgb(INK)), pad: ui.Insets.all(16.0)
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        })
+        v.scroll("report", ui.Box { h: .Fill }) { mut v =>
+            v.text("text", s.report, st)
+        }
+    }
+}

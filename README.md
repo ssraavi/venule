@@ -1,0 +1,121 @@
+# Venule
+
+A desktop API client written in [Blood](https://blood-lang.org). It works
+offline, needs no account and keeps your requests on your computer.
+
+![Venule showing a reply](docs/venule.png)
+
+> **Early version.** Tested on Linux x64. The macOS and Windows code has
+> never been run.
+
+## What it does
+
+- **Requests:** query, headers and JSON, text, form, multipart, file and
+  GraphQL bodies, with a timeout, redirects and certificate checks per request
+- **Other protocols:** WebSocket, live event streams, and gRPC with the
+  schema from the server's reflection
+- **Tabs** that are still there after a restart, and a command palette
+- **Folders:** nested, with a sign-in and variables for everything inside
+- **Variables:** `{{name}}` from the workspace, folders or an environment.
+  The nearest one wins: environment, then inner to outer folders, then
+  workspace.
+- **Sign-ins:** bearer, basic, API key, AWS Signature V4 and OAuth 2.0 with
+  client credentials, a password, a refresh token or the browser (PKCE)
+- **Scripts** in JavaScript before a request and after its reply, with the
+  common parts of Postman's `pm`: `pm.test`, `pm.expect`, `pm.response`,
+  `pm.environment` and more. There is no `pm.sendRequest`.
+- **Runner:** a whole folder, many times or once for each row of a CSV or
+  JSON file, with results as JUnit XML or JSON. Also on the command line.
+- **Mock servers** on your computer, from a folder or from scratch
+- **Workspace settings:** a proxy, a client certificate, headers for every
+  request and cookies
+- **History:** the last 500 requests of each workspace, with their replies.
+  Pick two to see what changed.
+- **Import:** Postman, OpenAPI 3 and Swagger 2, HAR, Insomnia, Bruno, `.http`
+  files, curl commands and Restman's database
+- **Export:** Postman v2.1, OpenAPI, HAR and curl, without secrets
+- **Code:** cURL, JavaScript, Python, Go, Rust, PHP, Java, C# and Ruby
+- **Plugins** in JavaScript that write code, import or export
+- **Sync** with a folder of readable files, for Git, without secrets
+- **Backup** of everything, encrypted with a password
+- **Text tools:** Base64, URLs, JSON, JWT, hashes, hex and times
+
+| Keys | Does |
+|---|---|
+| Enter in the address, or Ctrl-Enter anywhere | Sends |
+| Ctrl-K | Finds a command or a request |
+| Ctrl-N or Ctrl-T | Opens a new request in a tab |
+| Ctrl-W | Closes the tab |
+| Ctrl-S | Saves. Changes to saved requests also save themselves. |
+| Escape | Cancels |
+
+Use Command instead of Ctrl on a Mac.
+
+## On the command line
+
+```sh
+venule run "My collection" --environment Staging --junit results.xml
+venule run collection.json --data users.csv --bail
+```
+
+The exit status is 1 if a request or a test failed, and 2 for a mistake.
+`venule run` alone lists the options.
+
+## Where things are kept
+
+- Requests, environments and history are in one SQLite file: in
+  `~/.local/share/venule` on Linux, `~/Library/Application Support/Venule` on
+  macOS and `%APPDATA%\Venule` on Windows. Set `VENULE_HOME` to use another
+  folder.
+- Sign-in secrets and variables marked **Secret** go to the system keychain,
+  not to that file. This needs `secret-tool` on Linux. Without a keychain, and
+  always on Windows, they last until you quit.
+- Replies are stored in the history as they came, and headers as you typed
+  them. A token in either one is in the file.
+
+Requests are sent by the system's `curl`, because Blood's own TLS is early and
+unaudited.
+
+Secure WebSockets go through `openssl` for the same reason. Scripts and
+plugins run in QuickJS, in a process of their own that has no files and no
+network, for up to a few seconds.
+
+## Build
+
+You need Blood 0.0.26 and Clang 19 or newer. On Linux you also need a Vulkan
+driver, `wgpu-native` v29 in `/usr/local` and the development packages listed
+in [the workflow](.github/workflows/check.yml).
+
+```sh
+blood test
+blood build venule.app.main --opt z -o build/venule
+```
+
+At run time, Linux needs `curl`, plus `zenity` for file dialogs and
+`secret-tool` for secrets and `openssl` for secure WebSockets.
+
+To use the real window like a person would, on a virtual screen:
+
+```sh
+pip install grpcio-tools grpcio-reflection websockets
+python3 tests/server.py &
+python3 tests/ws_server.py &
+python3 tests/grpc_server.py &
+xvfb-run -a -s '-screen 0 1280x840x24' dbus-run-session -- \
+  tests/drive-linux.sh build/venule /tmp/pictures
+```
+
+## Source
+
+| File | Holds |
+|---|---|
+| `model`, `vars`, `call`, `aws`, `oauth` | Requests and their calls |
+| `net`, `socket`, `grpc`, `remote`, `mock` | The network, and curl |
+| `script`, `native`, `flow` | Scripts, and running many requests |
+| `shell`, `postman`, `formats`, `export`, `tree` | Import and export |
+| `codegen`, `tools` | Code in nine languages, and the text tools |
+| `store*`, `vault`, `backup` | The database, the keychain, sync and backup |
+| `code` | The text editor |
+| `app`, `update`, `more`, `tabs`, `tasks`, `engine` | What the window does |
+| `view*`, `style`, `pick` | What it shows |
+| `cli`, `main` | The command line, and the start |

@@ -1,0 +1,51 @@
+namespace venule
+
+pub const SAMPLE: str = r#"{"info":{"name":"Shop"},
+"auth":{"type":"bearer","bearer":[{"key":"token","value":"{{t}}"}]},
+"variable":[{"key":"base","value":"https://a.test"}],
+"item":[{"name":"Users","item":[
+ {"name":"One","event":[{"listen":"test","script":{"exec":["x()"]}}],"request":
+  {"method":"GET","url":{"raw":"{{base}}/u/:id?x=1","query":
+   [{"key":"x","value":"1"},{"key":"y","value":"2","disabled":true}],
+   "variable":[{"key":"id","value":"7"}]}}}]},
+ {"name":"Add","request":{"method":"POST","url":"a.test/n?q=1",
+  "auth":{"type":"basic","basic":{"username":"u","password":"p"}},
+  "header":[{"key":"X","value":"1"}],
+  "body":{"mode":"raw","raw":"{\"a\":1}"}}}]}"#
+
+test "a Postman collection keeps its folders, sign-ins and variables" {
+    let .Some(got) = import_any(SAMPLE) else { assert false; return }
+    assert got.folders.len() == 2 && got.count() == 2
+    assert got.folders[0].name == "Shop" && got.folders[0].vars.len() == 1
+    assert got.folders[0].auth.kind == .Bearer
+    assert got.folders[1].parent == .Some(0)
+    assert got.folders[1].auth.kind == .Inherit
+    let one = got.folders[1].items[0].request.clone()
+    assert one.url == "{{base}}/u/7" && one.query.len() == 2
+    assert !one.query[1].on
+    let add = got.folders[0].items[0].request.clone()
+    assert add.url == "a.test/n" && add.query == [Kv.of("q", "1")]
+    assert add.auth.secret == "p" && add.body.kind == .Json
+    assert got.notes.is_empty() && one.post == "x()"
+}
+
+test "an export reads back, without its secrets" {
+    let .Some(got) = import_any(SAMPLE) else { assert false; return }
+    let text = export_postman(got.folders)
+    let .Some(back) = import_any(text) else { assert false; return }
+    assert back.folders.len() == 2 && back.count() == 2
+    // A variable's name is not a secret, but a password is.
+    assert back.folders[0].auth.secret == "{{t}}"
+    assert back.folders[0].items[0].request.auth.secret == ""
+    assert back.folders[1].items[0].request == got.folders[1].items[0].request
+}
+
+test "a Postman environment becomes a list of variables" {
+    let text = r#"{"name":"Dev","values":[
+        {"key":"a","value":"1","enabled":false},
+        {"key":"b","value":"2","type":"secret"}]}"#
+    let .Some(got) = import_any(text) else { assert false; return }
+    let (name, vars) = got.environments[0].clone()
+    assert name == "Dev" && !vars[0].on && vars[1].secret
+    assert import_any("{}") is .None && import_any("hello") is .None
+}

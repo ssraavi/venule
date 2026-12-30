@@ -1,0 +1,74 @@
+namespace venule
+
+priv const ITEM: str = r#"{"itemName":"é","id":"-5","delta":-3,
+ "price":1.5,"sizes":[1,300],
+ "kinds":{"a":"KIND_BOOK"},
+ "inner":{"itemName":"x"},"raw":"AQI=","made":{"seconds":"7"},"yes":true}"#
+
+test "messages go to bytes and back" {
+    provide { std.sys.Host } {
+        let s = load_proto("tests/hello.proto")?
+        let all = methods_of(s)
+        assert all.len() == 4 && all[0].path == "shop.v1.Shop/Echo"
+        let v = std.json.decode_value_bytes(std.bytes.of_str(ITEM), 20)?
+        let bytes = encode_message(s, "shop.v1.Item", v)?
+        assert decode_message(s, "shop.v1.Item", bytes, 0)?
+            == ITEM.replace("\n ", "")
+        assert sample_message(s, "shop.v1.Item", 0).contains("\"sizes\":[0]")
+        let bad = std.json.decode_value_bytes(b"{\"nope\":1}", 20)?
+        let r: Option<Vec<u8>> = try encode_message(s, "shop.v1.Item", bad)
+        assert r is .None
+        let cut: Option<str> = try decode_message(s, "shop.v1.Item",
+            b"\x0a\x09a", 0)
+        assert cut is .None
+    }
+}
+
+priv fn round(c: Call) -> Reply needs { std.sys.Process } fails {
+    std.sys.IoError } {
+    let w = Wire.start(c)?
+    while !w.pump() {}
+    Wire.finish(move w)
+}
+
+/// Needs `tests/grpc_server.py`, and `VENULE_GRPC` with its address.
+test "a server describes itself and answers every kind of call" {
+    provide { std.sys.Host } {
+        let .Some(url) = std.sys.Env.var("VENULE_GRPC") else { return }
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "body")
+        let auth = Auth { kind: .Bearer, secret: "T" }
+        let r = Request { url }
+        let g = Reflecting.start()
+        while !(g.stage is .Ready) {
+            std.sys.Fs.write(path, g.body)?
+            g.take(round(grpc_call(r, auth, REFLECT[g.version], path)?)?)
+        }
+        assert g.error == ""
+        let .Some(s) = g.schema else { assert false; return }
+        let all = methods_of(s)
+        assert all.len() == 4
+        let want = [
+            "{\"itemName\":\"aBearer T\",\"id\":\"9\"}"
+            "[{\"itemName\":\"a\",\"id\":\"0\"}", "a+b",
+                "status 5 (not found): no such item"
+        ]
+        for m in all {
+            let text = if m.many_in {
+                "[{\"itemName\":\"a\"},{\"item_name\":\"b\"}]"
+            }
+                else { "{\"itemName\":\"a\",\"id\":9}" }
+            std.sys.Fs.write(path, grpc_body(s, m, text)?)?
+            let got = grpc_reply(s, m, round(grpc_call(r, auth, m.path,
+                path)?)?)
+            let shown = "${std.text.from_utf8_lossy(got.body)} ${got.error}"
+            let fits = false
+            for each in want { if shown.contains(each) { fits = true } }
+            // Protobuf leaves out numbers that are zero.
+            if m.many_out { fits = shown.contains("\"id\":\"2\"") }
+            if !fits { dbg(shown); dbg(got.head) }
+            assert fits
+        }
+    }
+}

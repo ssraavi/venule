@@ -1,0 +1,253 @@
+/// Reads a `curl` command, as copied from a browser or from API docs.
+namespace venule
+
+/// Splits a command the way a shell does.
+fn shell_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let open = false
+    let quote: u32 = 0
+    let ansi = false
+    let skip = false
+    let last: u32 = 0
+    for ch in text.chars() {
+        if skip {
+            skip = false
+            if quote == 0 && ch == '\n' { continue }
+            if ansi && quote == '\'' {
+                word.push(match ch {
+                    'n' => "\n"
+                    'r' => "\r"
+                    't' => "\t"
+                    _ => std.text.from_scalar(ch)
+                })
+                continue
+            }
+            // Only these keep their special meaning in double quotes.
+            let special = ch == '"' || ch == '\\' || ch == '$' || ch == '`'
+            if quote == '"' && !special && ch != '\n' { word.push("\\") }
+            if ch != '\n' { word.push(std.text.from_scalar(ch)) }
+            open = true
+        } else if ch == '\\' && (quote != '\'' || ansi) {
+            skip = true
+        } else if quote != 0 {
+            if ch == quote { quote = 0; ansi = false }
+            else { word.push(std.text.from_scalar(ch)) }
+        } else if ch == '\'' || ch == '"' {
+            if ch == '\'' && last == '$' {
+                ansi = true
+                word = word[0..word.len() - 1].clone()
+            }
+            quote = ch + 0
+            open = true
+        } else if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+            if open { out.push(word.clone()) }
+            word = ""
+            open = false
+        } else {
+            word.push(std.text.from_scalar(ch))
+            open = true
+        }
+        last = ch + 0
+    }
+    if open { out.push(word) }
+    out
+}
+
+/// Short options that take a value, which can follow without a space.
+priv const WITH_VALUE: str = "XHdFuAebomxTwCcKEDrYyzPQt"
+
+/// Options that take a value and don't matter here.
+priv const IGNORED: [str; 14] = [
+    "-o", "--output", "-w", "--write-out", "-x", "--proxy", "-c"
+    "--cookie-jar", "--cert", "--key", "--cacert", "--retry"
+    "--connect-timeout", "--max-redirs",
+]
+
+priv fn ignored(word: str) -> bool {
+    for name in IGNORED { if name == word { return true } }
+    false
+}
+
+pub fn is_curl(text: str) -> bool {
+    let start = text.trim()
+    start.starts_with("curl ") || start.starts_with("curl.exe ")
+        || start.starts_with("$ curl ")
+}
+
+/// The request a command would send, or `.None` if it isn't a curl command.
+pub fn import_curl(text: str) -> Option<Request> {
+    if !is_curl(text) { return .None }
+    let words: Vec<str> = []
+    for word in shell_words(text) {
+        let flag = word.len() > 2 && word.starts_with("-")
+            && !word.starts_with("--")
+        if flag && WITH_VALUE.contains(word[1..2]) {
+            words.push(word[0..2].clone())
+            words.push(word[2..word.len()].clone())
+        } else {
+            words.push(word.clone())
+        }
+    }
+    let r = Request { auth: Auth { kind: .None } }
+    r.options.follow = false
+    let method = ""
+    let data: Vec<str> = []
+    let to_query = false
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i].clone()
+        i += 1
+        if word == "curl" || word == "curl.exe" || word == "$" { continue }
+        if !word.starts_with("-") { r.url = word; continue }
+        match word {
+            "-k" | "--insecure" => { r.options.verify = false; continue }
+            "-L" | "--location" => { r.options.follow = true; continue }
+            "-G" | "--get" => { to_query = true; continue }
+            "-I" | "--head" => { method = "HEAD"; continue }
+            _ => {}
+        }
+        if ignored(word) { i += 1; continue }
+        if i >= words.len() { break }
+        let value = words[i].clone()
+        let used = true
+        match word {
+            "-X" | "--request" => method = value
+            "--url" => r.url = value
+            "-H" | "--header" => add_line(mut r, value)
+            "-A" | "--user-agent" => r.headers.push(Kv.of("User-Agent", value))
+            "-e" | "--referer" => r.headers.push(Kv.of("Referer", value))
+            "-b" | "--cookie" => r.headers.push(Kv.of("Cookie", value))
+            "-u" | "--user" => {
+                let colon = value.find(":") ?? value.len()
+                r.auth = Auth { kind: .Basic, name: value[0..colon].clone() }
+                if colon < value.len() {
+                    r.auth.secret = value[colon + 1..value.len()].clone()
+                }
+            }
+            "-m" | "--max-time" => {
+                let n: Option<u64> = try std.num.parse_u64(value)
+                r.options.timeout_s = n ?? 30
+            }
+            "-d" | "--data" | "--data-raw" | "--data-ascii"
+                | "--data-binary" | "--json" => {
+                let file = value.starts_with("@") && word != "--data-raw"
+                if file {
+                    r.body.kind = .File
+                    r.body.path = value[1..value.len()].clone()
+                } else {
+                    data.push(value)
+                }
+                if word == "--json" { r.body.kind = .Json }
+            }
+            "--data-urlencode" => {
+                let eq = value.find("=") ?? 0
+                let name = value[0..eq].clone()
+                let rest = if eq == 0 && !value.starts_with("=") { value }
+                    else { value[eq + 1..value.len()].clone() }
+                let gap = if name.is_empty() { "" } else { "=" }
+                data.push("$name$gap${escaped(rest)}")
+            }
+            "-F" | "--form" | "--form-string" => {
+                r.body.kind = .Multipart
+                let eq = value.find("=") ?? value.len()
+                let given = if eq == value.len() { "" }
+                    else { value[eq + 1..value.len()].clone() }
+                let file = given.starts_with("@") && word != "--form-string"
+                let kv = Kv.of(value[0..eq].clone(), given)
+                if file {
+                    let end = given.find(";") ?? given.len()
+                    kv.value = given[1..end].clone()
+                    kv.file = true
+                }
+                r.body.fields.push(kv)
+            }
+            _ => used = false
+        }
+        if used { i += 1 }
+    }
+    split_query(mut r)
+    let sent = std.text.join(data, "&")
+    if to_query {
+        for kv in pairs_of(sent) { r.query.push(kv.clone()) }
+    } else if !data.is_empty() {
+        set_text(mut r, sent)
+    }
+    let sends = !(r.body.kind is .None)
+    r.method = if !method.is_empty() { method }
+        else if sends { "POST" }
+        else { "GET" }
+    lift_bearer(mut r)
+    .Some(r)
+}
+
+priv fn add_line(mut r: Request, line: str) {
+    let colon = line.find(":") ?? 0
+    if colon == 0 { return }
+    let value = line[colon + 1..line.len()].trim()
+    r.headers.push(Kv.of(line[0..colon].trim(), value))
+}
+
+/// Gives a text body the kind that its header or its first letter suggests.
+pub fn set_text(mut r: Request, text: str) {
+    let kind = ""
+    for kv in r.headers {
+        if same_name(kv.key, "content-type") { kind = lowercase(kv.value) }
+    }
+    let start = text.trim()
+    let json = start.starts_with("{") || start.starts_with("[")
+    let named = r.body.kind is .Json || kind.contains("json")
+    if named || (kind.is_empty() && json) {
+        r.body.kind = .Json
+        r.body.text = text.clone()
+    } else if kind.is_empty() || kind.contains("x-www-form-urlencoded") {
+        r.body.kind = .Form
+        r.body.fields = pairs_of(text)
+    } else {
+        r.body.kind = .Text
+        r.body.text = text.clone()
+    }
+}
+
+priv fn decoded(text: str) -> str {
+    let out = ""
+    let spaced = text.replace("+", " ")
+    let done: Option<()> = try std.url.decode_component(spaced, mut out)
+    if done is .None { text.clone() } else { out }
+}
+
+/// `a=1&b=2` as rows.
+pub fn pairs_of(query: str) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let eq = part.find("=") ?? part.len()
+        let key = part[0..eq].clone()
+        let value = if eq == part.len() { "" }
+            else { part[eq + 1..part.len()].clone() }
+        out.push(Kv.of(decoded(key), decoded(value)))
+    }
+    out
+}
+
+/// Moves the query out of the address and into rows.
+pub fn split_query(mut r: Request) {
+    let mark = r.url.find("?") ?? r.url.len()
+    if mark == r.url.len() { return }
+    let end = r.url.find_from("#", mark) ?? r.url.len()
+    let rows = pairs_of(r.url[mark + 1..end].clone())
+    r.url = r.url[0..mark].clone()
+    for kv in move rows { r.query.push(move kv) }
+}
+
+/// Turns a typed `Authorization: Bearer x` into a sign-in.
+priv fn lift_bearer(mut r: Request) {
+    for i in 0..r.headers.len() {
+        let value = r.headers[i].value.clone()
+        if !same_name(r.headers[i].key, "authorization") { continue }
+        if !value.starts_with("Bearer ") { return }
+        r.auth = Auth { kind: .Bearer, secret: value[7..value.len()].trim() }
+        let _ = try r.headers.remove(i)
+        return
+    }
+}

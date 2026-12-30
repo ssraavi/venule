@@ -1,0 +1,93 @@
+/// AWS Signature Version 4.
+namespace venule
+
+priv fn hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()))
+        out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn mac(key: [u8], text: str) -> [u8; 32] {
+    std.crypto.hmac_sha256(key, std.bytes.of_str(text))
+}
+
+/// `20150830T123600Z`.
+priv fn stamp(now: std.time.Timestamp) -> str {
+    let s = std.time.format_rfc3339(now)
+    "${s[0..4]}${s[5..7]}${s[8..13]}${s[14..16]}${s[17..19]}Z"
+}
+
+/// The path and query of an address, the query sorted by name and value.
+priv fn canonical(url: str) -> (str, str) {
+    let start = (url.find("://") ?? 0) + 3
+    let slash = url.find_from("/", start) ?? url.len()
+    let mark = url.find_from("?", start) ?? url.len()
+    let path = if slash < mark { url[slash..mark].clone() } else { "/" }
+    if mark == url.len() { return (path, "") }
+    let parts: Vec<str> = []
+    let query = url[mark + 1..url.len()].clone()
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        parts.push(if part.contains("=") { part.clone() } else { "$part=" })
+    }
+    parts.sort()
+    (path, std.text.join(parts, "&"))
+}
+
+/// Signs the call and adds the headers that carry the signature.
+priv fn sign_call(mut c: Call, a: Auth, now: std.time.Timestamp)
+    fails { Refused }
+{
+    let area = a.area.trim()
+    let service = a.service.trim()
+    if area.is_empty() || service.is_empty() {
+        fail Refused { why: "AWS signing needs a region and a service" }
+    }
+    let s3 = service == "s3"
+    let body = match c.payload {
+        .None => hex(std.crypto.sha256(b""))
+        .Text { text } => hex(std.crypto.sha256(std.bytes.of_str(text)))
+        // Only S3 takes a body that isn't part of the signature.
+        _ => {
+            if !s3 {
+                fail Refused {
+                    why: "AWS signing doesn't cover file bodies here"
+                }
+            }
+            "UNSIGNED-PAYLOAD"
+        }
+    }
+    let at = stamp(now)
+    let day = at[0..8].clone()
+    let signed: Vec<(str, str)> = [("host", host_of(c.url))]
+    if s3 { signed.push(("x-amz-content-sha256", body.clone())) }
+    signed.push(("x-amz-date", at.clone()))
+    let session = a.session.trim()
+    if !session.is_empty() {
+        signed.push(("x-amz-security-token", session))
+    }
+    let lines = ""
+    let names: Vec<str> = []
+    for (name, value) in signed {
+        lines.push("$name:$value\n")
+        names.push(name.clone())
+    }
+    let list = std.text.join(names, ";")
+    let (path, query) = canonical(c.url)
+    let whole = "${c.method}\n$path\n$query\n$lines\n$list\n$body"
+    let scope = "$day/$area/$service/aws4_request"
+    let digest = hex(std.crypto.sha256(std.bytes.of_str(whole)))
+    let text = "AWS4-HMAC-SHA256\n$at\n$scope\n$digest"
+    let key = mac(std.bytes.of_str("AWS4${a.secret.trim()}"), day)
+    for part in [area, service, "aws4_request"] { key = mac(key, part) }
+    let sum = hex(mac(key, text))
+    for i in 1..signed.len() {
+        c.headers.push((signed[i].0.clone(), signed[i].1.clone()))
+    }
+    let who = "Credential=${a.name.trim()}/$scope"
+    let value = "AWS4-HMAC-SHA256 $who, SignedHeaders=$list, Signature=$sum"
+    c.headers.push(("Authorization", value))
+}

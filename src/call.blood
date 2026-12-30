@@ -1,0 +1,179 @@
+/// Turns an edited request into exactly what goes over the wire.
+namespace venule
+
+@derive(Eq)
+pub enum Payload {
+    None
+    Text { text: str }
+    Multipart { fields: Vec<Kv> }
+    File { path: str }
+}
+
+/// A request with its variables, query, body and sign-in worked out.
+@derive(Eq)
+pub struct Call {
+    method: str = "GET"
+    url: str = ""
+    headers: Vec<(str, str)> = []
+    payload: Payload = .None
+    options: Options = Options {}
+    transport: Transport = Transport {}
+    /// The file cookies are kept in, or nothing to do without.
+    jar: str = ""
+    http2: bool = false
+}
+
+pub fn Call.header(c: Call, name: str) -> Option<str> {
+    for (key, value) in c.headers {
+        if same_name(key, name) { return .Some(value.clone()) }
+    }
+    .None
+}
+
+/// An address without a scheme gets `https`, or `http` on this computer.
+pub fn full_address(typed: str) -> str {
+    let url = typed.trim().replace(" ", "%20")
+    if url.is_empty() || url.contains("://") { return url }
+    let host = host_of(url)
+    let near = host == "localhost" || host.starts_with("localhost:")
+        || host.starts_with("127.") || host.starts_with("[::1]")
+    if near { "http://$url" } else { "https://$url" }
+}
+
+/// The host and port of an address, with or without its scheme.
+pub fn host_of(url: str) -> str {
+    let start = url.find("://") ?? 0
+    if start > 0 { start += 3 }
+    let end = url.len()
+    for stop in ["/", "?", "#"] {
+        end = std.num.min(end, url.find_from(stop, start) ?? end)
+    }
+    let host = url[start..end].clone()
+    let at = host.find("@") ?? host.len()
+    if at < host.len() { host[at + 1..host.len()].clone() } else { host }
+}
+
+pub fn escaped(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+/// Joins live rows as `a=1&b=2`.
+pub fn pairs_text(rows: Vec<Kv>) -> str {
+    let out = ""
+    for kv in rows {
+        if !kv.live() { continue }
+        if !out.is_empty() { out.push("&") }
+        out.push("${escaped(kv.key)}=${escaped(kv.value)}")
+    }
+    out
+}
+
+pub fn with_query(url: str, query: str) -> str {
+    let hash = url.find("#") ?? url.len()
+    let base = url[0..hash].clone()
+    if query.is_empty() { return base }
+    let gap = if !base.contains("?") { "?" }
+        else if base.ends_with("?") || base.ends_with("&") { "" }
+        else { "&" }
+    "$base$gap$query"
+}
+
+pub fn json_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    std.text.from_utf8_lossy(out)
+}
+
+/// The payload, and the content type it has unless a header says otherwise.
+priv fn Body.payload(b: Body) -> (Payload, str) {
+    match b.kind {
+        .None => (.None, "")
+        .Json => (.Text { text: b.text.clone() }, "application/json")
+        .Text => (.Text { text: b.text.clone() }, "text/plain")
+        .Form => (
+            .Text { text: pairs_text(b.fields) },
+            "application/x-www-form-urlencoded"
+        )
+        .Multipart => {
+            let live: Vec<Kv> = []
+            for kv in b.fields { if kv.live() { live.push(kv.clone()) } }
+            (.Multipart { fields: move live }, "")
+        }
+        .File => (.File { path: b.path.clone() }, "application/octet-stream")
+        .Graphql => {
+            let given = b.variables.trim()
+            if given.is_empty() { given = "{}" }
+            let query = json_text(b.text)
+            (
+                .Text { text: "{\"query\":$query,\"variables\":$given}" },
+                "application/json"
+            )
+        }
+    }
+}
+
+/// Builds the call. `auth` is the sign-in to use, already looked up.
+/// `now` is only used to sign for AWS.
+pub fn Request.call(r: Request, auth: Auth, now: std.time.Timestamp) -> Call
+    fails { Refused }
+{
+    let url = full_address(r.url)
+    if url.is_empty() { fail Refused { why: "Type an address first" } }
+    let rows = r.query.clone()
+    if auth.kind is .ApiKey && auth.in_query {
+        rows.push(Kv.of(auth.name, auth.secret))
+    }
+    let (payload, kind) = r.body.payload()
+    let c = Call {
+        method: r.method.clone(), url: with_query(url, pairs_text(rows))
+        payload: payload.clone(), options: r.options
+    }
+    for kv in r.headers {
+        // A line break in a value would start another header.
+        if kv.live() {
+            c.headers.push((kv.key.trim(), one_line(kv.value)))
+        }
+    }
+    if !kind.is_empty() && c.header("content-type") is .None {
+        c.headers.push(("Content-Type", kind.clone()))
+    }
+    c.sign(auth, now)?
+    c
+}
+
+priv fn one_line(text: str) -> str {
+    text.replace("\r", "").replace("\n", " ").trim()
+}
+
+/// Adds the sign-in. A header the user typed wins over it.
+priv fn Call.sign(mut c: Call, a: Auth, now: std.time.Timestamp)
+    fails { Refused }
+{
+    let own = c.header("authorization") is .Some(_)
+    let secret = one_line(a.secret)
+    match a.kind {
+        // An OAuth token has become a bearer token by now.
+        .Inherit | .None | .OAuth => {}
+        .Bearer => {
+            if own || secret.is_empty() { return }
+            let word = a.prefix.trim()
+            let gap = if word.is_empty() { "" } else { " " }
+            c.headers.push(("Authorization", "$word$gap$secret"))
+        }
+        .Basic => {
+            if own { return }
+            let pair = std.bytes.of_str("${a.name}:${a.secret}")
+            let code = std.enc.base64_str(pair, .Standard)
+            c.headers.push(("Authorization", "Basic $code"))
+        }
+        .ApiKey => {
+            let name = a.name.trim()
+            if a.in_query || name.is_empty() { return }
+            if c.header(name) is .Some(_) { return }
+            c.headers.push((name, secret))
+        }
+        .Aws => if !own { sign_call(mut c, a, now)? }
+    }
+}

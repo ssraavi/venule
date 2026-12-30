@@ -1,0 +1,110 @@
+/// Where secrets are kept: the system's own keychain.
+namespace venule
+
+priv const APP: str = "Venule"
+
+pub service Vault {
+    /// The secret kept under `id`, if there is one.
+    fn get(id: str) -> Option<str>;
+    /// Keeps a secret. Says whether that worked.
+    fn set(id: str, secret: str) -> bool;
+    fn remove(id: str);
+}
+
+/// The Mac's Keychain, and the Secret Service on Linux. Windows has neither
+/// here, so secrets there last until the app closes.
+pub layer Vault.System: Vault
+    needs { std.sys.Process, ui.desktop.CredentialHost }
+{
+    fn get(id: str) -> Option<str> {
+        if std.os.target() is .MacOs {
+            let got: Option<Vec<u8>> =
+                try ui.desktop.CredentialHost.get(APP, id)
+            let bytes = got?
+            return .Some(std.text.from_utf8_lossy(bytes))
+        }
+        let (ok, text) = secret_tool(["lookup", "app", APP, "id", id.clone()],
+            "")
+        if ok && !text.is_empty() { .Some(text) } else { .None }
+    }
+
+    fn set(id: str, secret: str) -> bool {
+        if std.os.target() is .MacOs {
+            let bytes = std.bytes.of_str(secret)
+            let done: Option<()> =
+                try ui.desktop.CredentialHost.set(APP, id, bytes)
+            return done is .Some(_)
+        }
+        let label = "--label=$APP $id"
+        let words: Vec<str> = ["store", label, "app", APP, "id", id.clone()]
+        secret_tool(words, secret).0
+    }
+
+    fn remove(id: str) {
+        if std.os.target() is .MacOs {
+            let _: Option<()> = try ui.desktop.CredentialHost.delete(APP, id)
+            return
+        }
+        let _ = secret_tool(["clear", "app", APP, "id", id.clone()], "")
+    }
+}
+
+/// Runs `secret-tool`. The secret goes through a pipe, never as a word that
+/// other programs could see.
+priv fn secret_tool(words: Vec<str>, secret: str) -> (bool, str)
+    needs { std.sys.Process }
+{
+    if !(std.os.target() is .Linux) { return (false, "") }
+    let cmd = std.sys.command("secret-tool")
+    for word in words { std.sys.arg(mut cmd, word) }
+    let how = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture
+        own_group: true, reset_sigpipe: true
+    }
+    let started: Result<std.sys.IoChild, std.sys.IoError> =
+        try std.sys.spawn_io(cmd, how)
+    match move started {
+        .Err(_) => (false, "")
+        .Ok(child) => {
+            let _: Option<()> =
+                try child.write_all(std.bytes.of_str(secret))
+            child.close_stdin()
+            let out = std.bytes.Bytes.new()
+            while true {
+                let n: Option<u64> =
+                    try child.read_stdout_within(mut out, WAIT_NS)
+                // A locked keychain can ask for a password. Give up on it
+                // after a while rather than hang.
+                let .Some(n) = n else {
+                    std.sys.IoChild.abort(move child)
+                    return (false, "")
+                }
+                if n == 0 { break }
+            }
+            let ended: Option<std.sys.Exit> =
+                try std.sys.IoChild.close_exit(move child)
+            let ok = ended is .Some(.Code { code: 0 })
+            (ok, std.text.from_utf8_lossy(out))
+        }
+    }
+}
+
+priv const WAIT_NS: u64 = 20_000_000_000
+
+/// A vault on top of any credential store, for tests.
+pub layer Vault.Plain: Vault needs { ui.desktop.CredentialHost } {
+    fn get(id: str) -> Option<str> {
+        let got: Option<Vec<u8>> = try ui.desktop.CredentialHost.get(APP, id)
+        let bytes = got?
+        .Some(std.text.from_utf8_lossy(bytes))
+    }
+    fn set(id: str, secret: str) -> bool {
+        let bytes = std.bytes.of_str(secret)
+        let done: Option<()> =
+            try ui.desktop.CredentialHost.set(APP, id, bytes)
+        done is .Some(_)
+    }
+    fn remove(id: str) {
+        let _: Option<()> = try ui.desktop.CredentialHost.delete(APP, id)
+    }
+}

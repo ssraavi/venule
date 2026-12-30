@@ -1,0 +1,122 @@
+{
+  "info": {
+    "name": "Scripts",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base",
+      "value": "http://localhost:8765"
+    }
+  ],
+  "item": [
+    {
+      "name": "First",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "pm.request.headers.add({key: 'X-Pre', value: 'yes'});"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('the status', () => pm.response.to.have.status(200));",
+              "pm.environment.set('made', 'by-' + pm.response.code);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{base}}/first"
+      }
+    },
+    {
+      "name": "Second",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('the variable', () =>",
+              "  pm.expect(pm.response.json().path).to.eql('/by-200'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{base}}/{{made}}"
+      }
+    },
+    {
+      "name": "Client",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [
+            {
+              "key": "grant_type",
+              "value": "client_credentials"
+            },
+            {
+              "key": "accessTokenUrl",
+              "value": "{{base}}/token"
+            },
+            {
+              "key": "authUrl",
+              "value": "{{base}}/authorize"
+            },
+            {
+              "key": "clientId",
+              "value": "me"
+            },
+            {
+              "key": "clientSecret",
+              "value": "shh-secret"
+            }
+          ]
+        },
+        "url": "{{base}}/c"
+      }
+    },
+    {
+      "name": "Browser",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [
+            {
+              "key": "grant_type",
+              "value": "authorization_code"
+            },
+            {
+              "key": "accessTokenUrl",
+              "value": "{{base}}/token"
+            },
+            {
+              "key": "authUrl",
+              "value": "{{base}}/authorize"
+            },
+            {
+              "key": "clientId",
+              "value": "me"
+            },
+            {
+              "key": "clientSecret",
+              "value": "shh-secret"
+            }
+          ]
+        },
+        "url": "{{base}}/d"
+      }
+    }
+  ]
+}

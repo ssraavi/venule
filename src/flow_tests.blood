@@ -1,0 +1,132 @@
+namespace venule
+
+/// Runs a plan with the real engine and made-up replies.
+priv fn drive(mut r: Run, mut tokens: Map<str, Token>, answer: Call -> Reply)
+    needs { Native }
+{
+    let now = std.time.Timestamp { ns: 1_000_000_000_000 }
+    for _ in 0..200u64 {
+        match r.next(mut tokens, now) {
+            .Script(job) => r.scripted(run_job(job))
+            .Call(c) => r.replied(answer(c), mut tokens, 1000)
+            .Wait(_) => {}
+            .Done => return
+        }
+    }
+    assert false
+}
+
+test "scripts see the request and reply, test them and pass values on" {
+    provide { Native } {
+        let first = Request {
+            url: "a.test/{{who}}"
+            pre: """
+                pm.environment.set('who', 'ada');
+                pm.request.headers.add({key: 'X-T', value: 7});
+                """
+            post: r#"
+                pm.test('ok', () => pm.response.to.have.status(200));
+                pm.test('name', () =>
+                  pm.expect(pm.response.json().n).to.eql([1]));
+                pm.test('bad', () => pm.expect(1).to.not.equal(1));
+                pm.environment.set('id', pm.response.json().n[0]);
+                console.log('hi', {a: 1});"#
+        }
+        let second = Request {
+            url: "a.test/x/{{id}}?d={{row}}", post: "nope()"
+        }
+        let r = Run {
+            plans: [Plan { request: first }, Plan { request: second }]
+            rows: [[Kv.of("row", "r1")], [Kv.of("row", "r2")]]
+        }
+        let tokens = Map.new<str, Token>()
+        let seen: Vec<str> = []
+        drive(mut r, mut tokens, { c =>
+            seen.push("${c.url} ${c.header("x-t") ?? "-"}")
+            Reply { status: 200, body: std.bytes.of_str("{\"n\":[1]}") }
+        })
+        assert seen[0] == "https://a.test/ada 7"
+        assert seen[1] == "https://a.test/x/1?d=r1 -"
+        assert seen[3] == "https://a.test/x/1?d=r2 -"
+        assert r.done.len() == 4 && r.done[0].tests.len() == 3
+        assert r.done[0].tests[1].ok && !r.done[0].tests[2].ok
+        assert r.done[0].logs == ["hi {\"a\":1}"]
+        assert r.done[1].error.contains("nope")
+        assert r.set == [Kv.of("who", "ada"), Kv.of("id", "1")]
+        let xml = junit("Shop", r.done)
+        assert xml.contains("tests=\"8\" failures=\"4\"")
+        assert run_json(r.done).contains("\"iteration\": 2")
+    }
+}
+
+test "a script can stop a request, and can't run for ever" {
+    provide { Native } {
+        let tokens = Map.new<str, Token>()
+        let r = Run {
+            plans: [Plan { request: Request { url: "a", pre: "pm.abort()" } }]
+        }
+        drive(mut r, mut tokens, { _ => Reply { error: "sent" } })
+        assert r.done[0].skipped && r.done[0].error == ""
+    }
+}
+
+test "OAuth tokens are fetched once, refreshed and asked for again" {
+    provide { Native } {
+        let auth = Auth {
+            kind: .OAuth, name: "me", secret: "s", token_url: "t.test/tok"
+        }
+        let p = Plan { request: Request { url: "a.test" }, auth: auth.clone() }
+        let tokens = Map.new<str, Token>()
+        let calls: Vec<str> = []
+        let r = Run { plans: [p.clone(), p.clone()] }
+        drive(mut r, mut tokens, { c =>
+            let body = if c.payload is .Text { text } { text } else { "" }
+            calls.push("${c.header("authorization") ?? body}")
+            let t = r#"{"access_token":"A","expires_in":60,
+                "refresh_token":"R"}"#
+            Reply { status: 200, body: std.bytes.of_str(t) }
+        })
+        assert calls.len() == 3 && calls[1] == "Bearer A"
+        assert calls[0].contains("grant_type=client_credentials&client_id=me")
+
+        // It has ended, and its refresh token is refused.
+        tokens.insert(auth.token_id(), Token {
+            access: "A", refresh: "R", ends: 1
+        })
+        calls.clear()
+        let r = Run { plans: [p.clone()] }
+        drive(mut r, mut tokens, { c =>
+            let body = if c.payload is .Text { text } { text } else { "" }
+            calls.push("${c.header("authorization") ?? body}")
+            let t = if body.contains("refresh_token=R") {
+                "{\"error\":\"no\"}"
+            }
+                else { "{\"access_token\":\"B\"}" }
+            Reply { status: 200, body: std.bytes.of_str(t) }
+        })
+        assert calls.len() == 3 && calls[2] == "Bearer B"
+    }
+}
+
+test "a browser sign-in uses PKCE and checks its state" {
+    let a = Auth {
+        kind: .OAuth, grant: .Code, name: "me"
+        auth_url: "https://a.test/go?x=1", token_url: "https://a.test/tok"
+    }
+    let seed = Vec.filled<u8>(64, 7)
+    let (b, url) = Browsing.start(a, 9000, seed)?
+    assert url.contains("go?x=1&response_type=code")
+    assert url.contains("code_challenge_method=S256")
+    let c = b.back("/callback?code=C%2F1&state=${b.state}")?
+    assert c.payload is .Text { text } && text.contains("code=C%2F1")
+        && text.contains("code_verifier=${b.verifier}")
+    let wrong: Option<Call> = try b.back("/callback?code=C&state=x")
+    assert wrong is .None
+}
+
+test "data for a run comes from CSV or JSON" {
+    let rows = rows_of_data("a,b\n1,\"x, \"\"y\"\"\"\r\n2,z\n")
+    assert rows.len() == 2 && rows[0][1] == Kv.of("b", "x, \"y\"")
+    let more = rows_of_data("[{\"a\":1,\"b\":[2]},{\"a\":\"t\"}]")
+    assert more.len() == 2 && more[0][1].value == "[2]"
+}

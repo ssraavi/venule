@@ -1,0 +1,148 @@
+/// Draws a text pane, and passes what happens in it on.
+namespace venule.app
+
+priv fn tone_ink(t: syntax.Tone) -> u32 {
+    match t {
+        .Property => 0x8ec3f5
+        .StringLit => 0xa5d6a0
+        .Number => 0xf2b880
+        .Keyword | .Constant => 0xd7a6f2
+        .Comment => FAINT
+        .Punctuation | .Operator => 0x8a8784
+        _ => INK
+    }
+}
+
+/// A pane of text. It draws only the rows and columns in view, so a long reply
+/// costs no more than a short one.
+fn pane(
+    mut v: ui.View<Msg>, key: str, s: App, which: Which, w: f32, h: f32,
+) {
+    let c = s.code(which)
+    let mono = ui.Font.sized(12.5, s.code_face)
+    let cw = v.measure_text("00000000000000000000", mono) / 20.0
+    if cw <= 0.0 { cw = 7.5 }
+    let size = venule.Pane { w, h, cw }
+    let count = c.starts.len()
+    let top = c.top - venule.PAD
+    let first = std.num.min(std.num.max(top / venule.LINE_H, 0.0).to_u64(),
+        count - 1)
+    let end = std.num.min(first + (h / venule.LINE_H).to_u64() + 2, count)
+    let skip = (c.left / cw).to_u64()
+    let fit = ((w - venule.GUTTER) / cw).to_u64() + 1
+    let look = v.style(ui.Style { bg: .Some(rgb(BACK)), clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: look }) { mut v =>
+        let at = ui.ListAt {
+            first, end, anchor: first,
+                top: first.to_f32() * venule.LINE_H - top, sticky: .None, count
+        }
+        v.list("rows", ui.Box.fill(), at) { mut v =>
+            let spans: Vec<syntax.Span> = []
+            for i in first..end {
+                code_row(mut v, c, i, skip, fit, cw, mono, mut spans)
+            }
+        }
+    }
+    v.on_input({ move e => input(move e, which, size, c.top, skip,
+        c.pressed) })
+}
+
+/// Where a column starts in a pane that is scrolled by `skip` columns.
+priv fn x_of(col: u64, skip: u64, cw: f32) -> f32 {
+    venule.GUTTER + (std.num.max(col, skip) - skip).to_f32() * cw
+}
+
+priv fn code_row(
+    mut v: ui.View<Msg>, c: venule.Code, i: u64, skip: u64, fit: u64,
+    cw: f32, mono: ui.Font, mut spans: Vec<syntax.Span>,
+) {
+    let (a, b) = c.line(i)
+    let (from_, to) = c.selection()
+    v.stack_ix(i, ui.Box { h: .Fixed(venule.LINE_H) }) { mut v =>
+        if from_ < to && from_ <= b && to > a {
+            let l = x_of(c.col_of(std.num.max(from_, a)), skip, cw)
+            // A selected line break shows as one more column.
+            let r = if to > b { x_of(c.col_of(b) + 1, skip, cw) }
+                else { x_of(c.col_of(to), skip, cw) }
+            let st = v.style(ui.Style { bg: .Some(rgb(if c.focused {
+                0x4d2733 } else { 0x2c3140 })) })
+            v.row("marked", ui.Box { h: .Fill }) { mut v =>
+                v.spacer("s", .Fixed(l), .Fill)
+                v.rect("r", ui.Box { w: .Fixed(r - l), h: .Fill, style: st })
+            }
+        }
+        v.row("text", ui.Box { h: .Fill }) { mut v =>
+            let num = v.style(ui.Style { color: .Some(rgb(FAINT)),
+                font: ui.Font { align: .Right, ..mono },
+                    skip_text_measure: true })
+            v.text_box("n", "${i + 1}", .Fixed(venule.GUTTER - 14.0),
+                .Fixed(venule.LINE_H), num)
+            v.spacer("s", .Fixed(14.0), .Fill)
+            c.color(i, mut spans)
+            let col: u64 = 0
+            for k in 0..spans.len() {
+                let sp = spans[k]
+                let (text, lead, wide) = c.piece(a + sp.start, a + sp.end,
+                    mut col, skip, fit)
+                if wide == 0 { continue }
+                if lead > 0 { v.spacer("lead", .Fixed(lead.to_f32() * cw),
+                    .Fill) }
+                let st = v.style(ui.Style {
+                    color: .Some(rgb(tone_ink(sp.tone))), font: mono,
+                        skip_text_measure: true })
+                v.text_box("$k", text, .Fixed(wide.to_f32() * cw),
+                    .Fixed(venule.LINE_H), st)
+            }
+        }
+        if c.focused && c.caret >= a && c.caret <= b {
+            let col = c.col_of(c.caret)
+            if col >= skip {
+                let st = v.style(ui.Style { bg: .Some(rgb(ACCENT)) })
+                v.row("caret", ui.Box { h: .Fill }) { mut v =>
+                    v.spacer("s", .Fixed(x_of(col, skip, cw)), .Fill)
+                    v.rect("r", ui.Box { w: .Fixed(2.0), h: .Fill, style: st })
+                }
+            }
+        }
+    }
+}
+
+priv fn input(move e: ui.InputEvent, which: Which, p: venule.Pane, top: f32,
+    skip: u64, pressed: bool) -> ui.Reply<Msg> {
+    let line = (e.y + top - venule.PAD) / venule.LINE_H
+    let col = std.num.max((e.x - venule.GUTTER) / p.cw, 0.0) + skip.to_f32()
+    let act: venule.Act = match e.kind {
+        .Down { button: .Left, clicks } => .Press { row: line, col, clicks,
+            extend: e.mods.shift }
+        .Move => {
+            if !pressed { return .Pass }
+            .Drag { row: line, col }
+        }
+        .Up { button: .Left } | .Cancel => .Release
+        .Wheel { dx, dy, .. } => .Wheel { dx, dy }
+        .Text { text } => .Insert { text: text.clone() }
+        .Focus => .Focus { on: true }
+        .Blur => .Focus { on: false }
+        .Key { key, .. } => {
+            if !takes(key, e.mods, which) { return .Pass }
+            .Key { key, mods: e.mods }
+        }
+        _ => return .Pass
+    }
+    .Send(.Act { which, act: move act, pane: p })
+}
+
+/// Whether a pane wants this key, or leaves it to the window.
+priv fn takes(key: ui.KeyIn, mods: ui.Mods, which: Which) -> bool {
+    if mods.ctrl { return false }
+    let edits = which is .Body || which is .Variables || which is .Paste
+    match key {
+        .Char { ch } => mods.cmd && (ch == 'a' || ch == 'c'
+            || (edits && (ch == 'x' || ch == 'v' || ch == 'z' || ch == 'Z'
+            || ch == 'y')))
+        .Enter => edits && !mods.cmd
+        .Tab => edits && !mods.shift
+        .Escape | .Insert | .F { .. } | .Hotkey { .. } => false
+        _ => true
+    }
+}

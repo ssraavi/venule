@@ -1,0 +1,43 @@
+/// A desktop API client.
+Package {
+    name: "venule"
+    version: "0.2.0"
+    src: "src"
+    entry: "venule.app.main"
+    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep {
+            name: "http", source: .Blood
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "proto", source: .Blood, caps: [] }
+        Dep { name: "proto.gen", source: .Blood, caps: [] }
+        Dep { name: "yaml", source: .Blood, caps: [] }
+        Dep { name: "syntax", source: .Blood, caps: [] }
+        Dep {
+            name: "ui", source: .Blood, allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: ["venule_*"]
+        common: Link {
+            c_sources: [
+                "native/venule.c", "third_party/quickjs/quickjs-amalgam.c"
+            ]
+            include_dirs: ["native", "third_party/quickjs"]
+            c_flags: ["-O2", "-D_GNU_SOURCE"]
+        }
+        linux: Link { libs: ["m", "pthread"] }
+        // Without this, Windows opens a console window beside the app.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

@@ -1,0 +1,161 @@
+/// OAuth 2.0: asking for tokens and keeping them fresh.
+namespace venule
+
+/// A token that ends this soon is replaced before it is used.
+priv const MARGIN_S: i64 = 30
+
+@derive(Eq, std.Json)
+pub struct Token {
+    access: str = ""
+    refresh: str = ""
+    /// The second it ends, or 0 if it doesn't say.
+    ends: i64 = 0
+}
+
+pub fn Token.fresh(t: Token, now: i64) -> bool {
+    !t.access.is_empty() && (t.ends == 0 || t.ends - MARGIN_S > now)
+}
+
+/// Sign-ins that would get the same token share this name.
+pub fn Auth.token_id(a: Auth) -> str {
+    let all: Vec<str> = [
+        a.token_url.trim(), a.name.trim(), a.scope.trim(), a.user.trim()
+        std.json.encode(a.grant)
+    ]
+    let text = std.text.join(all, "\n")
+    "token/${hex(std.crypto.sha256(std.bytes.of_str(text)))[0..24]}"
+}
+
+/// The call that gets a token. `refresh` replaces the usual way of asking.
+pub fn Auth.token_call(a: Auth, refresh: str) -> Call fails { Refused } {
+    let url = full_address(a.token_url)
+    if url.is_empty() {
+        fail Refused { why: "The sign-in needs the address of its tokens" }
+    }
+    let old = if refresh.is_empty() { a.refresh.trim() }
+        else { refresh.clone() }
+    let rows: Vec<Kv> = []
+    if !refresh.is_empty() || a.grant is .Refresh {
+        if old.is_empty() {
+            fail Refused { why: "The sign-in needs a refresh token" }
+        }
+        rows.push(Kv.of("grant_type", "refresh_token"))
+        rows.push(Kv.of("refresh_token", old))
+    } else {
+        match a.grant {
+            .Client => rows.push(Kv.of("grant_type", "client_credentials"))
+            .Password => {
+                rows.push(Kv.of("grant_type", "password"))
+                rows.push(Kv.of("username", a.user))
+                rows.push(Kv.of("password", a.password))
+            }
+            _ => fail Refused {
+                why: "Get a token first, in the request's or folder's Auth"
+            }
+        }
+    }
+    if !a.scope.trim().is_empty() { rows.push(Kv.of("scope", a.scope)) }
+    a.token_post(url, rows)
+}
+
+priv fn Auth.token_post(a: Auth, url: str, given: Vec<Kv>) -> Call {
+    let rows = given.clone()
+    rows.push(Kv.of("client_id", a.name.trim()))
+    if !a.secret.is_empty() {
+        rows.push(Kv.of("client_secret", a.secret.trim()))
+    }
+    Call {
+        method: "POST", url: url.clone()
+        headers: [
+            ("Accept", "application/json")
+            ("Content-Type", "application/x-www-form-urlencoded")
+        ]
+        payload: .Text { text: pairs_text(rows) }
+    }
+}
+
+/// Reads the answer to a token call. An answer without a new refresh token
+/// keeps the old one.
+pub fn Token.read(r: Reply, old: str, now: i64) -> Token fails { Refused } {
+    if r.status == 0 { fail Refused { why: r.error.clone() } }
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(r.body, 20)
+    let v = read ?? .Null
+    let access = text_of(v, "access_token")
+    if access.is_empty() {
+        let why = text_of(v, "error_description")
+        if why.is_empty() { why = text_of(v, "error") }
+        if why.is_empty() { why = "the server answered ${r.status}" }
+        fail Refused { why: "No token: $why" }
+    }
+    let lasts: Option<i64> = try std.num.parse_i64(text_of(v, "expires_in"))
+    let refresh = text_of(v, "refresh_token")
+    Token {
+        access, refresh: if refresh.is_empty() { old.clone() } else { refresh }
+        ends: if lasts is .Some(n) && n > 0 { now + n } else { 0 }
+    }
+}
+
+/// A sign-in that is going on in the browser.
+pub struct Browsing {
+    auth: Auth, redirect: str, state: str, verifier: str
+}
+
+priv fn url_safe(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, .Standard).replace("+", "-")
+        .replace("/", "_").replace("=", "")
+}
+
+/// Starts a sign-in in the browser, with PKCE. `seed` is 64 random bytes.
+/// Gives the address to open too.
+pub fn Browsing.start(a: Auth, port: u16, seed: [u8]) -> (Browsing, str)
+    fails { Refused }
+{
+    if a.auth_url.trim().is_empty() || a.token_url.trim().is_empty() {
+        fail Refused {
+            why: "The sign-in needs the addresses of its page and tokens"
+        }
+    }
+    let b = Browsing {
+        auth: a.clone(), redirect: "http://127.0.0.1:$port/callback"
+        verifier: url_safe(seed[0..32]), state: url_safe(seed[32..64])
+    }
+    let sum = std.crypto.sha256(std.bytes.of_str(b.verifier))
+    let rows: Vec<Kv> = [
+        Kv.of("response_type", "code"), Kv.of("client_id", a.name.trim())
+        Kv.of("redirect_uri", b.redirect), Kv.of("state", b.state)
+        Kv.of("code_challenge", url_safe(sum))
+        Kv.of("code_challenge_method", "S256")
+    ]
+    if !a.scope.trim().is_empty() { rows.push(Kv.of("scope", a.scope)) }
+    let url = with_query(full_address(a.auth_url), pairs_text(rows))
+    (b, url)
+}
+
+/// Reads the path the browser came back with, and makes the token call.
+pub fn Browsing.back(b: Browsing, path: str) -> Call fails { Refused } {
+    let mark = path.find("?") ?? path.len()
+    let query = if mark == path.len() { "" }
+        else { path[mark + 1..path.len()].clone() }
+    let code = ""
+    let state = ""
+    let error = ""
+    for kv in pairs_of(query) {
+        match kv.key {
+            "code" => code = kv.value.clone()
+            "state" => state = kv.value.clone()
+            "error" => error = kv.value.clone()
+            _ => {}
+        }
+    }
+    // Anything on this computer can open the address. Only the page that
+    // was opened from here knows the state.
+    if state != b.state { fail Refused { why: "The sign-in didn't match" } }
+    if !error.is_empty() { fail Refused { why: "Sign-in failed: $error" } }
+    if code.is_empty() { fail Refused { why: "The sign-in gave no code" } }
+    let rows: Vec<Kv> = [
+        Kv.of("grant_type", "authorization_code"), Kv.of("code", code)
+        Kv.of("redirect_uri", b.redirect), Kv.of("code_verifier", b.verifier)
+    ]
+    b.auth.token_post(full_address(b.auth.token_url), rows)
+}

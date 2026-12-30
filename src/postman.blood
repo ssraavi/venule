@@ -1,0 +1,450 @@
+/// Reads and writes Postman collections, and reads Postman environments.
+namespace venule
+
+priv const SCHEMA: str =
+    "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+priv const MAX_DEPTH: u64 = 200
+
+pub fn import_postman(text: str) -> Option<Imported> {
+    let bytes = std.bytes.of_str(text)
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(bytes, MAX_DEPTH)
+    let root = read?
+    // Postman's own API puts the collection one level down.
+    if root.get_view("collection") is .Some(inner) { root = inner.to_owned() }
+    let out = Imported {}
+    if root.get_view("item") is .Some(items) && items.is_array() {
+        let name = text_of(member(root, "info"), "name")
+        if name.is_empty() { name = "Imported collection" }
+        walk(root, name, .None, mut out)
+        return .Some(out)
+    }
+    if root.get_view("values") is .Some(values) && values.is_array() {
+        let name = text_of(root, "name")
+        if name.is_empty() { name = "Imported environment" }
+        out.environments.push((name, vars_of(root, "values")))
+        return .Some(out)
+    }
+    .None
+}
+
+priv fn walk(at: std.json.Value, name: str, parent: Option<u64>,
+    mut out: Imported)
+{
+    let auth = auth_of(member(at, "auth"), name, mut out)
+    // Nothing is above the collection itself.
+    if parent is .None && auth.kind is .Inherit { auth.kind = .None }
+    if has_script(at) { out.notes.push("$name: scripts were left out") }
+    let me = out.folders.len()
+    out.folders.push(Folder {
+        name: name.clone(), parent, auth, vars: vars_of(at, "variable")
+        items: []
+    })
+    for item in list_of(at, "item") {
+        let title = text_of(item, "name").trim()
+        if title.is_empty() { title = "Request" }
+        if item.get_view("item") is .Some(_) {
+            walk(item, title, .Some(me), mut out)
+        } else if item.get_view("request") is .Some(r) {
+            let request = request_of(r.to_owned(), title, mut out)
+            request.pre = script_of(item, "prerequest")
+            request.post = script_of(item, "test")
+            out.folders[me].items.push(Item { name: title, request })
+        }
+    }
+}
+
+priv fn vars_of(at: std.json.Value, key: str) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for v in list_of(at, key) {
+        let name = text_of(v, "key")
+        if name.is_empty() { name = text_of(v, "id") }
+        let kv = Kv.of(name, text_of(v, "value"))
+        // Environments say `enabled`, and collections say `disabled`.
+        kv.on = !off(v) && (member(v, "enabled").as_bool() ?? true)
+        kv.secret = text_of(v, "type") == "secret"
+        out.push(kv)
+    }
+    out
+}
+
+priv fn rows_of(at: std.json.Value, key: str) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for v in list_of(at, key) {
+        let kv = Kv.of(text_of(v, "key"), text_of(v, "value"))
+        kv.on = !off(v)
+        if text_of(v, "type") == "file" {
+            kv.file = true
+            kv.value = text_of(v, "src")
+        }
+        out.push(kv)
+    }
+    out
+}
+
+priv fn request_of(r: std.json.Value, title: str, mut out: Imported)
+    -> Request
+{
+    let made = Request {}
+    // The short form of a request is only its address.
+    if r.as_str() is .Some(url) {
+        made.url = url
+        split_query(mut made)
+        return made
+    }
+    let method = text_of(r, "method").trim()
+    if !method.is_empty() { made.method = method }
+    set_address(mut made, member(r, "url"))
+    made.headers = rows_of(r, "header")
+    // Old exports keep the headers as text.
+    if member(r, "header").as_str() is .Some(text) {
+        for line in text.lines() {
+            let colon = line.find(":") ?? 0
+            if colon == 0 { continue }
+            let value = line[colon + 1..line.len()].trim()
+            made.headers.push(Kv.of(line[0..colon].trim(), value))
+        }
+    }
+    made.auth = auth_of(member(r, "auth"), title, mut out)
+    made.body = body_of(member(r, "body"))
+    made
+}
+
+/// Sets the address, with `/:id` parts filled in, and the query rows.
+priv fn set_address(mut r: Request, url: std.json.Value) {
+    if url.as_str() is .Some(text) {
+        r.url = text
+        split_query(mut r)
+        return
+    }
+    let raw = text_of(url, "raw")
+    let mark = raw.find("?") ?? raw.len()
+    let parts: Vec<str> = []
+    let base = raw[0..mark].clone()
+    let known = list_of(url, "variable")
+    for part in base.split("/") {
+        let word = part.clone()
+        for v in known {
+            let value = text_of(v, "value")
+            if part == ":${text_of(v, "key")}" && !value.is_empty() {
+                word = value
+            }
+        }
+        parts.push(word)
+    }
+    r.url = std.text.join(parts, "/")
+    r.query = rows_of(url, "query")
+    if r.query.is_empty() && mark < raw.len() {
+        r.url.push(raw[mark..raw.len()])
+        split_query(mut r)
+    }
+}
+
+priv fn body_of(b: std.json.Value) -> Body {
+    if off(b) { return Body {} }
+    match text_of(b, "mode") {
+        "raw" => {
+            let options = member(member(b, "options"), "raw")
+            let text = text_of(b, "raw")
+            let start = text.trim()
+            if start.is_empty() { return Body {} }
+            let json = text_of(options, "language") == "json"
+                || start.starts_with("{") || start.starts_with("[")
+            Body { kind: if json { .Json } else { .Text }, text }
+        }
+        "urlencoded" => Body { kind: .Form, fields: rows_of(b, "urlencoded") }
+        "formdata" => Body {
+            kind: .Multipart, fields: rows_of(b, "formdata")
+        }
+        "file" => Body {
+            kind: .File, path: text_of(member(b, "file"), "src")
+        }
+        "graphql" => {
+            let g = member(b, "graphql")
+            Body {
+                kind: .Graphql, text: text_of(g, "query")
+                variables: text_of(g, "variables")
+            }
+        }
+        _ => Body {}
+    }
+}
+
+priv fn auth_of(a: std.json.Value, title: str, mut out: Imported) -> Auth {
+    if a.is_null() { return Auth {} }
+    let kind = text_of(a, "type")
+    match kind {
+        "" | "noauth" => Auth { kind: .None }
+        "bearer" => Auth { kind: .Bearer, secret: setting_of(a, kind,
+            "token") }
+        "basic" => Auth {
+            kind: .Basic, name: setting_of(a, kind, "username")
+            secret: setting_of(a, kind, "password")
+        }
+        "apikey" => Auth {
+            kind: .ApiKey, name: setting_of(a, kind, "key")
+            secret: setting_of(a, kind, "value")
+            in_query: setting_of(a, kind, "in") == "query"
+        }
+        "oauth2" => Auth {
+            kind: .OAuth, name: setting_of(a, kind, "clientId")
+            secret: setting_of(a, kind, "clientSecret")
+            auth_url: setting_of(a, kind, "authUrl")
+            token_url: setting_of(a, kind, "accessTokenUrl")
+            scope: setting_of(a, kind, "scope")
+            user: setting_of(a, kind, "username")
+            password: setting_of(a, kind, "password")
+            refresh: setting_of(a, kind, "refreshToken")
+            grant: match setting_of(a, kind, "grant_type") {
+                "authorization_code" | "authorization_code_with_pkce" => .Code
+                "password" | "password_credentials" => .Password
+                "refresh_token" => .Refresh
+                _ => .Client
+            }
+        }
+        "awsv4" => Auth {
+            kind: .Aws, name: setting_of(a, kind, "accessKey")
+            secret: setting_of(a, kind, "secretKey")
+            area: setting_of(a, kind, "region")
+            service: setting_of(a, kind, "service")
+            session: setting_of(a, kind, "sessionToken")
+        }
+        _ => {
+            out.notes.push("$title: $kind sign-in isn't supported yet")
+            Auth { kind: .None }
+        }
+    }
+}
+
+/// v2.1 keeps the settings as a list of rows, and v2.0 as an object.
+priv fn setting_of(auth: std.json.Value, kind: str, name: str) -> str {
+    let all = member(auth, kind)
+    if !all.is_array() { return text_of(all, name) }
+    for v in list_of(auth, kind) {
+        if text_of(v, "key") == name { return text_of(v, "value") }
+    }
+    ""
+}
+
+priv fn script_of(item: std.json.Value, listen: str) -> str {
+    for e in list_of(item, "event") {
+        if text_of(e, "listen") != listen { continue }
+        let script = member(e, "script")
+        let lines: Vec<str> = []
+        for line in list_of(script, "exec") {
+            if line.as_str() is .Some(text) { lines.push(text) }
+        }
+        let text = std.text.join(lines, "\n")
+        return if text.is_empty() { text_of(script, "exec") } else { text }
+    }
+    ""
+}
+
+priv fn event_json(listen: str, code: str) -> str {
+    let lines: Vec<str> = []
+    for line in code.split("\n") { lines.push(json_text(line)) }
+    let exec = std.text.join(lines, ",")
+    let script = "{\"type\":\"text/javascript\",\"exec\":[$exec]}"
+    "{\"listen\":\"$listen\",\"script\":$script}"
+}
+
+priv fn has_script(item: std.json.Value) -> bool {
+    for e in list_of(item, "event") {
+        let script = member(e, "script")
+        if !text_of(script, "exec").trim().is_empty() { return true }
+        for line in list_of(script, "exec") {
+            if line.as_str() is .Some(text) && !text.trim().is_empty() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn member(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(m) { m.to_owned() } else { .Null }
+}
+
+priv fn list_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let all = member(v, key)
+    let i: u64 = 0
+    while all.at_view(i) is .Some(x) {
+        out.push(x.to_owned())
+        i += 1
+    }
+    out
+}
+
+/// A member as text. Numbers and booleans keep the way they are written.
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    let m = member(v, key)
+    match m {
+        .Str { value } => value.clone()
+        .Number { .. } | .Bool { .. } => m.encode()
+        _ => ""
+    }
+}
+
+priv fn off(v: std.json.Value) -> bool {
+    member(v, "disabled").as_bool() ?? false
+}
+
+/// Writes folders as a v2.1 collection. The first folder is the collection.
+/// Secrets stay out, so that a shared file never gives one away.
+pub fn export_postman(folders: Vec<Folder>) -> str {
+    if folders.is_empty() { return "" }
+    let info = "\"name\":${json_text(folders[0].name)}"
+    let out = "{\"info\":{$info,\"schema\":\"$SCHEMA\"},"
+    out.push("\"auth\":${auth_json(folders[0].auth)},\"variable\":[")
+    let first = true
+    for kv in folders[0].vars {
+        if !first { out.push(",") }
+        first = false
+        out.push(row_json(kv))
+    }
+    out.push("],\"item\":")
+    push_items(mut out, folders, 0)
+    out.push("}")
+    std.json.format_pretty(out) ?? out
+}
+
+priv fn push_items(mut out: str, folders: Vec<Folder>, at: u64) {
+    out.push("[")
+    let first = true
+    for i in at + 1..folders.len() {
+        if folders[i].parent != .Some(at) { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"name\":${json_text(folders[i].name)}")
+        if !(folders[i].auth.kind is .Inherit) {
+            out.push(",\"auth\":${auth_json(folders[i].auth)}")
+        }
+        out.push(",\"item\":")
+        push_items(mut out, folders, i)
+        out.push("}")
+    }
+    for item in folders[at].items {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"name\":${json_text(item.name)},\"request\":")
+        out.push(request_json(item.request))
+        let events: Vec<str> = []
+        let r = item.request.clone()
+        if !r.pre.is_empty() { events.push(event_json("prerequest", r.pre)) }
+        if !r.post.is_empty() { events.push(event_json("test", r.post)) }
+        if !events.is_empty() {
+            out.push(",\"event\":[${std.text.join(events, ",")}]")
+        }
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn row_json(kv: Kv) -> str {
+    let out = "{\"key\":${json_text(kv.key)}"
+    if kv.file {
+        out.push(",\"type\":\"file\",\"src\":${json_text(kv.value)}")
+    } else {
+        let value = if kv.secret { "" } else { kv.value.clone() }
+        out.push(",\"value\":${json_text(value)}")
+    }
+    if !kv.on { out.push(",\"disabled\":true") }
+    out.push("}")
+    out
+}
+
+priv fn rows_json(rows: Vec<Kv>) -> str {
+    let out: Vec<str> = []
+    for kv in rows { out.push(row_json(kv)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn request_json(r: Request) -> str {
+    let raw = with_query(r.url, raw_pairs(r.query))
+    let out = "{\"method\":${json_text(r.method)}"
+    out.push(",\"header\":${rows_json(r.headers)}")
+    out.push(",\"url\":{\"raw\":${json_text(raw)}")
+    out.push(",\"query\":${rows_json(r.query)}}")
+    if !(r.auth.kind is .Inherit) {
+        out.push(",\"auth\":${auth_json(r.auth)}")
+    }
+    let body = match r.body.kind {
+        .None => ""
+        .Json => {
+            let how = "{\"raw\":{\"language\":\"json\"}}"
+            let text = json_text(r.body.text)
+            "{\"mode\":\"raw\",\"raw\":$text,\"options\":$how}"
+        }
+        .Text => "{\"mode\":\"raw\",\"raw\":${json_text(r.body.text)}}"
+        .Form => {
+            let rows = rows_json(r.body.fields)
+            "{\"mode\":\"urlencoded\",\"urlencoded\":$rows}"
+        }
+        .Multipart => {
+            let rows = rows_json(r.body.fields)
+            "{\"mode\":\"formdata\",\"formdata\":$rows}"
+        }
+        .File => {
+            let src = json_text(r.body.path)
+            "{\"mode\":\"file\",\"file\":{\"src\":$src}}"
+        }
+        .Graphql => {
+            let query = json_text(r.body.text)
+            let vars = json_text(r.body.variables)
+            let g = "{\"query\":$query,\"variables\":$vars}"
+            "{\"mode\":\"graphql\",\"graphql\":$g}"
+        }
+    }
+    if !body.is_empty() { out.push(",\"body\":$body") }
+    out.push("}")
+    out
+}
+
+/// Rows as typed, so that `{{names}}` stay readable.
+priv fn raw_pairs(rows: Vec<Kv>) -> str {
+    let out: Vec<str> = []
+    for kv in rows { if kv.live() { out.push("${kv.key}=${kv.value}") } }
+    std.text.join(out, "&")
+}
+
+priv fn auth_json(a: Auth) -> str {
+    let place = if a.in_query { "query" } else { "header" }
+    let (kind, rows): (str, Vec<Kv>) = match a.kind {
+        .Inherit | .None => return "{\"type\":\"noauth\"}"
+        .Bearer => ("bearer", [Kv.of("token", shared(a.secret))])
+        .Basic => ("basic", [
+            Kv.of("username", a.name), Kv.of("password", shared(a.secret))
+        ])
+        .ApiKey => ("apikey", [
+            Kv.of("key", a.name), Kv.of("value", shared(a.secret))
+            Kv.of("in", place)
+        ])
+        .Aws => ("awsv4", [
+            Kv.of("accessKey", a.name), Kv.of("secretKey", shared(a.secret))
+            Kv.of("region", a.area), Kv.of("service", a.service)
+        ])
+        .OAuth => ("oauth2", [
+            Kv.of("grant_type", match a.grant {
+                .Client => "client_credentials"
+                .Password => "password_credentials"
+                .Code => "authorization_code"
+                .Refresh => "refresh_token"
+            })
+            Kv.of("authUrl", a.auth_url), Kv.of("accessTokenUrl", a.token_url)
+            Kv.of("clientId", a.name), Kv.of("clientSecret", shared(a.secret))
+            Kv.of("scope", a.scope), Kv.of("username", a.user)
+            Kv.of("password", shared(a.password))
+            Kv.of("refreshToken", shared(a.refresh))
+        ])
+    }
+    "{\"type\":\"$kind\",\"$kind\":${rows_json(rows)}}"
+}
+
+/// A secret only leaves in an export if it is just the name of a variable.
+priv fn shared(secret: str) -> str {
+    let s = secret.trim()
+    let name = s.starts_with("{{") && s.ends_with("}}")
+        && names_in(s).len() == 1 && !s[2..s.len()].contains("{{")
+    if name { s } else { "" }
+}

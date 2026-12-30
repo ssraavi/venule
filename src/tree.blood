@@ -1,0 +1,47 @@
+/// What an import holds, whatever program it came from.
+namespace venule
+
+pub struct Item { name: str, request: Request }
+
+/// A folder. Its parent is an index in the list, or none at the top.
+pub struct Folder {
+    name: str
+    parent: Option<u64>
+    auth: Auth
+    vars: Vec<Kv>
+    items: Vec<Item>
+}
+
+/// Folders come after the folder they are in.
+pub struct Imported {
+    folders: Vec<Folder> = []
+    environments: Vec<(str, Vec<Kv>)> = []
+    notes: Vec<str> = []
+}
+
+pub fn Imported.count(got: Imported) -> u64 {
+    let n: u64 = 0
+    for f in got.folders { n += f.items.len() }
+    n
+}
+
+/// Reads anything Venule can import, or `.None` if it knows none of it.
+pub fn import_any(text: str) -> Option<Imported> {
+    if import_curl(text) is .Some(r) {
+        let title = r.title()
+        let item = Item { name: title, request: r.clone() }
+        let folder = Folder {
+            name: "Imported from curl", parent: .None
+            auth: Auth { kind: .None }, vars: [], items: [move item]
+        }
+        return .Some(Imported { folders: [move folder] })
+    }
+    if import_postman(text) is .Some(got) { return .Some(got) }
+    // YAML reads almost anything, so the plain formats go first.
+    if import_bruno(text) is .Some(got) { return .Some(got) }
+    if import_http(text) is .Some(got) { return .Some(got) }
+    let root = read_tree(text)
+    if import_openapi(root) is .Some(got) { return .Some(got) }
+    if import_har(root) is .Some(got) { return .Some(got) }
+    import_insomnia(root)
+}

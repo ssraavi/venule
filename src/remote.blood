@@ -1,0 +1,65 @@
+/// The steps of a gRPC call: getting the schema, then the call itself.
+namespace venule
+
+@derive(Copy, Eq)
+pub enum GrpcStage { List, Files, Imports, Ready }
+
+/// Asks a server for its schema, one call at a time.
+pub struct Reflecting {
+    stage: GrpcStage = .List
+    /// Which of the two versions of reflection to use.
+    version: u64 = 0
+    got: Reflected = Reflected {}
+    /// What the next call has to say.
+    body: Vec<u8> = []
+    schema: Option<proto.gen.Schema> = .None
+    error: str = ""
+}
+
+pub fn Reflecting.start() -> Reflecting {
+    Reflecting { body: reflect_list() }
+}
+
+/// Takes in a reply. After it, `stage` says if another call is needed.
+pub fn Reflecting.take(mut g: Reflecting, r: Reply) {
+    if r.status == 0 { g.fail_with(r.error); return }
+    let code = r.header("grpc-status")
+    match g.stage {
+        .List => {
+            let names = reflected_services(r)
+            if names.is_empty() {
+                // Older servers only know the older version.
+                if g.version + 1 < REFLECT.len() { g.version += 1; return }
+                g.fail_with(
+                    "The server doesn't say what it can do.")
+                return
+            }
+            g.body = reflect_files(names, false)
+            g.stage = .Files
+        }
+        .Files | .Imports => {
+            let before = g.got.files.len()
+            let missing = g.got.take(r)
+            if g.got.files.len() == before {
+                g.fail_with("The server sent no schema (status $code)")
+                return
+            }
+            if !missing.is_empty() {
+                g.body = reflect_files(missing, true)
+                g.stage = .Imports
+                return
+            }
+            let made: Result<proto.gen.Schema, Refused> = try g.got.schema()
+            match made {
+                .Ok(s) => { g.schema = .Some(s.clone()); g.stage = .Ready }
+                .Err(e) => g.fail_with(e.why)
+            }
+        }
+        .Ready => {}
+    }
+}
+
+priv fn Reflecting.fail_with(mut g: Reflecting, why: str) {
+    g.error = why.clone()
+    g.stage = .Ready
+}

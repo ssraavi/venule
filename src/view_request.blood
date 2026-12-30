@@ -1,0 +1,478 @@
+/// The page with the open request and its reply.
+namespace venule.app
+
+priv const HEAD_H: f32 = 92.0
+priv const OPEN_H: f32 = 34.0
+priv const OPEN_W: f32 = 168.0
+
+fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let rest = h - OPEN_H - HEAD_H - TABS_H * 2.0 - 3.0
+    let upper = std.f32.round(rest * 0.42)
+    open_tabs(s, mut v, w)
+    rule(mut v, "edge0")
+    title_line(s, mut v)
+    address(s, mut v)
+    rule(mut v, "edge1")
+    v.row("asks", line_box(mut v, TABS_H, PANEL)) { mut v =>
+        let r = s.request.clone()
+        let params = counted("Params", live(r.query))
+        let headers = counted("Headers", live(r.headers))
+        tab(mut v, "p", params, s.ask is .Params, .Ask(.Params))
+        tab(mut v, "h", headers, s.ask is .Headers, .Ask(.Headers))
+        tab(mut v, "b", "Body", s.ask is .Body, .Ask(.Body))
+        tab(mut v, "a", "Auth", s.ask is .Auth, .Ask(.Auth))
+        let scripts = s.pre.text.trim().len() + s.post.text.trim().len()
+        let label = if scripts == 0 { "Scripts" } else { "Scripts *" }
+        tab(mut v, "s", label, s.ask is .Scripts, .Ask(.Scripts))
+        tab(mut v, "o", "Options", s.ask is .Options, .Ask(.Options))
+    }
+    v.col("ask", ui.Box { h: .Fixed(upper) }) { mut v =>
+        match s.ask {
+            .Params => rows(s, mut v, .Query)
+            .Headers => rows(s, mut v, .Headers)
+            .Body => body(s, mut v, w, upper)
+            .Auth => sign_in(s, mut v)
+            .Scripts => scripts(s, mut v, w, upper)
+            .Options => options(s, mut v)
+        }
+    }
+    rule(mut v, "edge2")
+    v.row("answers", line_box(mut v, TABS_H, PANEL)) { mut v =>
+        let a = s.answer
+        tab(mut v, "r", "Response", a is .Reply, .Answer(.Reply))
+        tab(mut v, "h", "Headers", a is .Head, .Answer(.Head))
+        let n = s.tested.tests.len()
+        tab(mut v, "t", counted("Tests", n), a is .Checks, .Answer(.Checks))
+        tab(mut v, "c", "Code", a is .Snippet, .Answer(.Snippet))
+        v.space()
+        outcome(s, mut v, w)
+    }
+    let lower = rest - upper
+    v.col("answer", ui.Box { h: .Fixed(lower) }) { mut v =>
+        answer(s, mut v, w, lower)
+    }
+}
+
+/// The requests that are open, or as many around this one as fit.
+priv fn open_tabs(s: App, mut v: ui.View<Msg>, w: f32) {
+    v.row("open", line_box(mut v, OPEN_H, PANEL)) { mut v =>
+        let fit = std.num.max(((w - 60.0) / OPEN_W).to_u64(), 1)
+        let first = if s.tab >= fit { s.tab + 1 - fit } else { 0 }
+        let end = std.num.min(first + fit, s.tabs.len())
+        for i in first..end {
+            let on = i == s.tab
+            let st = v.style(ui.Style {
+                bg: .Some(rgb(if on { RAISED } else { PANEL })), radius: 5.0
+                hover_bg: .Some(rgb(RAISED))
+                pad: ui.Insets { left: 9.0, top: 0.0, right: 2.0, bottom: 0.0 }
+            })
+            let whole = ui.Box {
+                w: .Fixed(OPEN_W - 6.0), h: .Fixed(27.0), gap: 4.0
+                align: .Center, style: st
+            }
+            v.row_ix(i, whole) { mut v =>
+                v.on_click(.Tab(i))
+                let ink = if on { INK } else { QUIET }
+                let st = word(mut v, 12.0, ui.FACE_REGULAR, ink)
+                v.text_box("name", s.tab_name(i), .Fill, .Fixed(16.0), st)
+                tab(mut v, "x", "x", false, .CloseTab(i))
+            }
+        }
+        tab(mut v, "new", "+", false, .NewRequest)
+    }
+}
+
+priv fn scripts(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let half = std.f32.round((w - 1.0) * 0.5)
+    v.row("scripts", ui.Box { h: .Fill }) { mut v =>
+        v.col("left", ui.Box { w: .Fixed(half) }) { mut v =>
+            heading(mut v, "h", "Before sending")
+            pane(mut v, "pre", s, .Pre, half, h - 30.0)
+        }
+        let st = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
+        let other = w - half - 1.0
+        v.col("right", ui.Box { w: .Fixed(other) }) { mut v =>
+            heading(mut v, "h", "After the reply: pm.test, pm.response")
+            pane(mut v, "post", s, .Post, other, h - 30.0)
+        }
+    }
+}
+
+priv fn live(rows: Vec<venule.Kv>) -> u64 {
+    let n: u64 = 0
+    for kv in rows { if kv.live() { n += 1 } }
+    n
+}
+
+priv fn counted(label: str, n: u64) -> str {
+    if n == 0 { label.clone() } else { "$label $n" }
+}
+
+/// The name of what is open, and what can be done with it.
+priv fn title_line(s: App, mut v: ui.View<Msg>) {
+    v.row("title", line_box(mut v, 44.0, BACK)) { mut v =>
+        name_field(mut v, s.name, "Untitled request")
+        small(mut v, "save", if s.open is .None { "Save" }
+            else if s.dirty { "Saving" } else { "Saved" }, .Save)
+        if s.open is .Some(_) { delete_button(s, mut v) }
+    }
+}
+
+fn name_field(mut v: ui.View<Msg>, name: str, hint: str) {
+    let ink = if name.is_empty() { FAINT } else { INK }
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(rgb(ink))
+        caret_ink: .Some(rgb(INK)), bg: .Some(ui.Color.clear())
+    })
+    let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
+    v.field("name", hint, name, spec, { move t => Msg.Name(move t) })
+}
+
+fn delete_button(s: App, mut v: ui.View<Msg>) {
+    let label = if s.sure { "Click again to delete" } else { "Delete" }
+    small(mut v, "delete", label, .Delete)
+}
+
+priv fn address(s: App, mut v: ui.View<Msg>) {
+    let whole = line_box(mut v, HEAD_H - 44.0, BACK)
+    v.row("address", whole) { mut v =>
+        let at = venule.index_in(CHOICES, s.request.method)
+        choice(mut v, "method", 112.0, CHOICES, .Some(at), s, .Method)
+        let st = field_style(mut v, s.request.url.is_empty(), ui.FACE_MONO)
+        let hint = "api.example.com/users, or paste a curl command"
+        v.field("url", hint, s.request.url, ui.FieldSpec { style: st }, {
+            move t => Msg.Url(move t)
+        })
+        v.on_key(.Enter, ui.Mods {}, .Send)
+        v.col("go", ui.Box { w: .Fixed(84.0) }) { mut v =>
+            let kind: ui.kit.ButtonKind =
+                if s.sending { .Secondary } else { .Primary }
+            let look = ui.kit.ButtonStyle { kind, fill: true }
+            let label = if s.sending { "Cancel" }
+                else if s.request.method != "WS" { "Send" }
+                else if s.socket_open { "Close" } else { "Connect" }
+            let msg: Msg = if s.sending { .Cancel } else { .Send }
+            ui.kit.button(mut v, "send", label, look, .Dark, move msg)
+        }
+    }
+}
+
+/// A list of names and values, with an empty row at the end to type in.
+fn rows(s: App, mut v: ui.View<Msg>, list: Rows) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
+    let whole = ui.Box { h: .Fill, gap: 5.0, style: pad }
+    v.scroll("rows", whole) { mut v => row_list(s, mut v, list) }
+}
+
+fn row_list(s: App, mut v: ui.View<Msg>, list: Rows) {
+    let all = s.rows(list)
+    for i in 0..all.len() + 1 {
+        let kv = if i < all.len() { all[i].clone() } else { venule.Kv {} }
+        let line = ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center }
+        v.row_ix(i, line) { mut v =>
+            one_row(s, mut v, list, i, kv, i < all.len())
+        }
+    }
+}
+
+priv fn one_row(
+    s: App, mut v: ui.View<Msg>, list: Rows, i: u64, kv: venule.Kv,
+    real: bool,
+) {
+    v.col("on", ui.Box { w: .Fixed(24.0) }) { mut v =>
+        if real {
+            let state: ui.kit.CheckState =
+                if kv.on { .Checked } else { .Unchecked }
+            let msg: Msg = .Row { list, at: i, edit: .Toggle }
+            ui.kit.checkbox(mut v, "box", "", state, move msg, .Dark)
+        }
+    }
+    let st = field_style(mut v, kv.key.is_empty(), ui.FACE_MONO)
+    let spec = ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(30.0), style: st }
+    v.field("key", if real { "Name" } else { "New name" }, kv.key, spec, {
+        move t => Msg.Row { list, at: i, edit: .Key(move t) }
+    })
+    if kv.secret && !s.reveal && !kv.value.is_empty() {
+        hidden(mut v)
+    } else {
+        let st = field_style(mut v, kv.value.is_empty(), ui.FACE_MONO)
+        let hint = if kv.file { "Path of a file" } else { "Value" }
+        let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
+        v.field("value", hint, kv.value, spec, {
+            move t => Msg.Row { list, at: i, edit: .Value(move t) }
+        })
+    }
+    if !real { return }
+    if list is .Vars {
+        let label = if kv.secret { "Secret" } else { "Plain" }
+        small(mut v, "secret", label, .Row { list, at: i, edit: .Secret })
+    }
+    if list is .Fields && s.request.body.kind is .Multipart {
+        if kv.file { small(mut v, "pick", "Choose", .PickUpload(.Some(i))) }
+        let label = if kv.file { "File" } else { "Text" }
+        small(mut v, "file", label, .Row { list, at: i, edit: .File })
+    }
+    small(mut v, "remove", "Remove", .Row { list, at: i, edit: .Remove })
+}
+
+priv fn body(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let kind = s.request.body.kind
+    let rest = h - 46.0
+    if s.request.method == "WS" || s.request.method == "GRPC" {
+        message(s, mut v, w, rest)
+        return
+    }
+    v.row("kind", line_box(mut v, 46.0, BACK)) { mut v =>
+        let at = venule.index_in(venule.BODY_KINDS, kind)
+        choice(mut v, "body", 130.0, venule.BODY_LABELS, .Some(at), s, .Body)
+        if kind is .Graphql {
+            small(mut v, "schema", "Get schema", .GetSchema)
+            say(mut v, "how", "It shows under Response.", QUIET)
+        }
+    }
+    match kind {
+        .None => note(mut v, "This request has no body.")
+        .Json | .Text => pane(mut v, "code", s, .Body, w, rest)
+        .Form | .Multipart => rows(s, mut v, .Fields)
+        .File => {
+            v.row("path", line_box(mut v, 40.0, BACK)) { mut v =>
+                let path = s.request.body.path
+                let st = field_style(mut v, path.is_empty(), ui.FACE_MONO)
+                let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
+                v.field("field", "Path of a file", path, spec, {
+                    move t => Msg.Path(move t)
+                })
+                small(mut v, "pick", "Choose", .PickUpload(.None))
+            }
+        }
+        .Graphql => {
+            let half = std.f32.round(w * 0.6)
+            v.row("graphql", ui.Box { h: .Fixed(rest) }) { mut v =>
+                pane(mut v, "query", s, .Body, half, rest)
+                let st = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
+                let line = ui.Box { w: .Fixed(1.0), h: .Fill, style: st }
+                v.rect("edge", line)
+                pane(mut v, "vars", s, .Variables, w - half - 1.0, rest)
+            }
+        }
+    }
+}
+
+/// What a WebSocket or a gRPC call sends.
+priv fn message(s: App, mut v: ui.View<Msg>, w: f32, rest: f32) {
+    v.row("kind", line_box(mut v, 46.0, BACK)) { mut v =>
+        if s.request.method == "WS" {
+            say(mut v, "how", "A message to send while connected", QUIET)
+            v.space()
+            if s.socket_open {
+                main_button(mut v, "say", "Send message", .SocketSend)
+            }
+            return
+        }
+        let names: Vec<str> = []
+        let at: Option<u64> = .None
+        for i in 0..s.methods.len() {
+            let m = s.methods[i].clone()
+            names.push(m.path.clone())
+            if m.path == s.variables.text { at = .Some(i) }
+        }
+        if names.is_empty() {
+            let chosen = s.variables.text.clone()
+            let text = if chosen.is_empty() { "No method yet" } else { chosen }
+            say(mut v, "method", text, SOFT)
+        } else {
+            choice(mut v, "method", 330.0, names, at, s, .Rpc)
+        }
+        small(mut v, "schema", "Ask the server", .GetSchema)
+        say(mut v, "how", "A list sends several messages.", QUIET)
+    }
+    pane(mut v, "code", s, .Body, w, rest)
+}
+
+/// The sign-in of the open folder or request.
+fn sign_in(s: App, mut v: ui.View<Msg>) {
+    let a = s.auth_open()
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
+    v.scroll("auth", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
+        let at = venule.index_in(venule.AUTH_KINDS, a.kind)
+        choice(mut v, "kind", 170.0, venule.AUTH_LABELS, .Some(at), s, .Auth)
+        match a.kind {
+            .Inherit => {
+                let from_ = s.sign_in(a)
+                let i = venule.index_in(venule.AUTH_KINDS, from_.kind)
+                let label = venule.AUTH_LABELS[i]
+                say(mut v, "from", "The folders around it say: $label", QUIET)
+            }
+            .None => {}
+            .Bearer => {
+                setting(s, mut v, "Token", .Secret, a.secret)
+                setting(s, mut v, "Prefix", .Prefix, a.prefix)
+            }
+            .Basic => {
+                setting(s, mut v, "User name", .Name, a.name)
+                setting(s, mut v, "Password", .Secret, a.secret)
+            }
+            .ApiKey => {
+                setting(s, mut v, "Name", .Name, a.name)
+                setting(s, mut v, "Value", .Secret, a.secret)
+                let on: ui.kit.CheckState =
+                    if a.in_query { .Checked } else { .Unchecked }
+                let label = "Send it in the address, not in a header"
+                let msg: Msg = .Flag(.InQuery)
+                ui.kit.checkbox(mut v, "place", label, on, move msg, .Dark)
+            }
+            .OAuth => oauth(s, mut v, a)
+            .Aws => {
+                setting(s, mut v, "Access key", .Name, a.name)
+                setting(s, mut v, "Secret key", .Secret, a.secret)
+                setting(s, mut v, "Region", .Area, a.area)
+                setting(s, mut v, "Service", .Service, a.service)
+                setting(s, mut v, "Session token", .Session, a.session)
+            }
+        }
+    }
+}
+
+priv fn oauth(s: App, mut v: ui.View<Msg>, a: venule.Auth) {
+    let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
+    v.row("grant", line) { mut v =>
+        let at = venule.index_in(venule.GRANTS, a.grant)
+        let labels = venule.GRANT_LABELS
+        choice(mut v, "grant", 220.0, labels, .Some(at), s, .Grant)
+        main_button(mut v, "get", "Get token", .GetToken)
+        small(mut v, "drop", "Forget it", .DropToken)
+        say(mut v, "has", s.token_text(), QUIET)
+    }
+    if a.grant is .Code {
+        setting(s, mut v, "Sign-in page", .AuthUrl, a.auth_url)
+    }
+    setting(s, mut v, "Token address", .TokenUrl, a.token_url)
+    setting(s, mut v, "Client ID", .Name, a.name)
+    setting(s, mut v, "Client secret", .Secret, a.secret)
+    if a.grant is .Password {
+        setting(s, mut v, "User name", .User, a.user)
+        setting(s, mut v, "Password", .Password, a.password)
+    }
+    if a.grant is .Refresh {
+        setting(s, mut v, "Refresh token", .Refresh, a.refresh)
+    }
+    setting(s, mut v, "Scope", .Scope, a.scope)
+}
+
+priv fn setting(
+    s: App, mut v: ui.View<Msg>, label: str, field: AuthField, value: str,
+) {
+    let secret = field is .Secret || field is .Session
+        || field is .Password || field is .Refresh
+    let line = ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }
+    v.row(label, line) { mut v =>
+        let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+        v.text_box("label", label, .Fixed(96.0), .Hug, st)
+        // The name of a variable isn't a secret.
+        let plain = value.is_empty() || value.trim().starts_with("{{")
+        if secret && !s.reveal && !plain {
+            hidden(mut v)
+        } else {
+            let st = field_style(mut v, value.is_empty(), ui.FACE_MONO)
+            let spec = ui.FieldSpec { h: .Fixed(30.0), style: st }
+            v.field("value", label, value, spec, {
+                move text => Msg.Auth { field, text: move text }
+            })
+        }
+    }
+}
+
+priv fn options(s: App, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
+    v.col("options", ui.Box { gap: 10.0, style: pad }) { mut v =>
+        let o = s.request.options
+        let follow: ui.kit.CheckState =
+            if o.follow { .Checked } else { .Unchecked }
+        let one = "Follow redirects"
+        let flip: Msg = .Flag(.Follow)
+        ui.kit.checkbox(mut v, "follow", one, follow, move flip, .Dark)
+        let verify: ui.kit.CheckState =
+            if o.verify { .Checked } else { .Unchecked }
+        let two = "Check the server's certificate"
+        let turn: Msg = .Flag(.Verify)
+        ui.kit.checkbox(mut v, "verify", two, verify, move turn, .Dark)
+        let line = ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }
+        v.row("timeout", line) { mut v =>
+            say(mut v, "label", "Give up after", SOFT)
+            let st = field_style(mut v, s.timeout.is_empty(), ui.FACE_MONO)
+            let w: ui.Sizing = .Fixed(64.0)
+            let spec = ui.FieldSpec { w, h: .Fixed(30.0), style: st }
+            v.field("field", "30", s.timeout, spec, {
+                move t => Msg.Timeout(move t)
+            })
+            say(mut v, "unit", "seconds. 0 waits for ever.", SOFT)
+        }
+    }
+}
+
+priv fn outcome(s: App, mut v: ui.View<Msg>, w: f32) {
+    if s.answer is .Snippet {
+        let labels = s.lang_names()
+        choice(mut v, "lang", 130.0, labels, .Some(s.lang), s, .Lang)
+        small(mut v, "copy", "Copy", .Copy)
+        return
+    }
+    if s.request.method == "WS" {
+        if s.socket_open { say(mut v, "state", "Connected", GOOD) }
+        else { say(mut v, "state", "Not connected", QUIET) }
+        return
+    }
+    if s.sending { return }
+    let .Some(o) = s.outcome else { return }
+    if o.status == 0 { return }
+    let ink = status_ink(o.status)
+    let st = word(mut v, 12.5, ui.FACE_SEMIBOLD, ink)
+    v.text("status", "${o.status} ${meaning(o.status)}", st)
+    if w > 760.0 {
+        let took = venule.time_text(o.micros)
+        let size = venule.size_text(o.bytes)
+        say(mut v, "facts", "$took   $size", QUIET)
+    }
+    if s.answer is .Reply {
+        let hint = "Filter: text or $$.a[0]"
+        entry(mut v, "filter", hint, .Fixed(170.0), s.filter, .Filter)
+        small(mut v, "hex", if s.hex { "Text" } else { "Hex" }, .Flag(.Hex))
+        small(mut v, "save", "Save", .SaveReply)
+    }
+    small(mut v, "copy", "Copy", .Copy)
+}
+
+priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    if s.answer is .Snippet {
+        pane(mut v, "code", s, .Snippet, w, h)
+        return
+    }
+    let streaming = s.sending && !s.reply.text.is_empty()
+    if streaming { pane(mut v, "code", s, s.answer_pane(), w, h); return }
+    if s.sending { note(mut v, "Sending..."); return }
+    if !s.failure.is_empty() {
+        let st = v.style(ui.Style {
+            color: .Some(rgb(BAD)), pad: ui.Insets.all(16.0)
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        })
+        v.text("failure", s.failure, st)
+        return
+    }
+    if s.request.method == "WS" && !s.socket_lines.is_empty() {
+        pane(mut v, "code", s, .Reply, w, h)
+        return
+    }
+    if s.outcome is .None && s.reply.text.is_empty() {
+        let missing = s.missing()
+        if !missing.is_empty() {
+            let list = std.text.join(missing, ", ")
+            note(mut v, "These variables have no value yet: $list")
+            return
+        }
+        let key = if venule.MAC { "Command-Return" } else { "Ctrl-Enter" }
+        note(mut v, "Press Send, or $key anywhere.")
+        return
+    }
+    pane(mut v, "code", s, s.answer_pane(), w, h)
+}

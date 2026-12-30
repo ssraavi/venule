@@ -1,0 +1,104 @@
+/// Opens the window, or does what the command line asks for.
+namespace venule.app
+
+/// Where the database is, in the place each system has for it.
+priv fn data_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("VENULE_HOME") is .Some(dir) { return dir }
+    let home = std.sys.home_dir() ?? "."
+    match std.os.target() {
+        .MacOs => std.path.join(home, "Library/Application Support/Venule")
+        .Windows => {
+            let base = std.sys.Env.var("APPDATA") ?? home
+            std.path.join(base, "Venule")
+        }
+        _ => {
+            let given = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+            let base = if given.is_empty() {
+                std.path.join(home, ".local/share")
+            } else { given }
+            std.path.join(base, "venule")
+        }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, bsqlite.Error } {
+    let status: u8 = 0
+    provide {
+        std.sys.Host, ui.WindowHost, ui.desktop.KeychainSys, venule.Native
+        ui.desktop.CredentialHost.Live, venule.Vault.System
+    } {
+        let words = std.os.args()
+        let first = if words.is_empty() { "" } else { words[0].clone() }
+        if first == venule.SCRIPT_WORD { return script_main() }
+        let folder = data_folder()
+        std.sys.Fs.make_dir_all(folder)?
+        let own = venule.own_path()
+        if first == "run" {
+            return run_main(words.slice(1, words.len()), folder, own)
+        }
+        let db = venule.Store.open(std.path.join(folder, "venule.db"))?
+        defer venule.Store.close(move db)
+        let s = App.start(mut db, folder)?
+        run(mut s, mut db, own)
+    }
+    status
+}
+
+priv fn run(mut s: App, mut db: venule.Store, own: str)
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns
+        std.sys.Random, venule.Vault, venule.Native, ui.WindowHost
+    }
+{
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: 1240.0, h: 800.0 }
+            min: .Some(ui.Size { w: 940.0, h: 560.0 })
+        }
+        capacity: 1024
+    }
+    let e = Engine.new(own)
+    defer Engine.close(move e)
+    let first = true
+    let running = true
+    while running {
+        let host = r.window_handle(ui.app.MAIN)
+        r.set_idle_wait_ms(e.wait_ms(s, ui.app.DEFAULT_IDLE_WAIT_MS))
+        running = r.next(
+            mut s,
+            { _s, mut sh =>
+                sh.window_with(ui.app.MAIN, "Venule", spec)
+                sh.on_quit(.Quit)
+                sh.at("start", 0, .Start)
+            },
+            { _w, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds =>
+                s.update(move msg, mut cmds, mut db)
+                if s.copied is .Some(text) {
+                    let _ = ui.engine.host_clipboard_write(host, text)
+                    s.copied = .None
+                }
+                if s.pasting is .Some(_) {
+                    let text = ui.engine.host_clipboard_read(host) ?? ""
+                    s.paste_text(text, mut cmds)
+                }
+            },
+        )
+        if first && std.os.target() is .Linux {
+            // The usual fixed-width font there has no Chinese, Japanese
+            // or Korean.
+            let found = false
+            let _ = r.with_window(ui.app.MAIN, { mut w =>
+                found = w.font(ui.FACE_USER, "Noto Sans Mono CJK SC", 0)
+            })
+            if found {
+                s.code_face = ui.FACE_USER
+                r.invalidate(ui.app.MAIN)
+            }
+        }
+        first = false
+        if e.turn(mut s, mut db) { r.invalidate(ui.app.MAIN) }
+    }
+}

@@ -1,0 +1,32 @@
+{
+  "info": {
+    "name": "Shop",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}" }] },
+  "variable": [{ "key": "base", "value": "http://localhost:8765" }],
+  "item": [
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "Add a user",
+          "request": {
+            "method": "POST",
+            "url": { "raw": "{{base}}/users?from=test", "query": [{ "key": "from", "value": "test" }] },
+            "header": [{ "key": "X-Shop", "value": "1" }],
+            "body": { "mode": "raw", "raw": "{\"name\": \"日本語 é\"}", "options": { "raw": { "language": "json" } } }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Private",
+      "request": {
+        "method": "GET",
+        "url": "{{base}}/private",
+        "auth": { "type": "basic", "basic": [{ "key": "username", "value": "ada" }, { "key": "password", "value": "hunter2-secret" }] }
+      }
+    }
+  ]
+}

@@ -1,0 +1,234 @@
+/// The command line: `venule run` sends a collection without a window.
+namespace venule.app
+
+priv const USAGE: str = """
+    Usage: venule run COLLECTION [options]
+
+    COLLECTION is the name of a collection in Venule, or a file that Venule
+    can import.
+
+      --workspace NAME     look in this workspace
+      --environment NAME   use this environment, or a Postman one in a file
+      --iterations N       run it N times
+      --data FILE          run it once for each row of a CSV or JSON file
+      --delay MS           wait between requests
+      --bail               stop at the first failure
+      --junit FILE         write the results as JUnit XML
+      --json FILE          write the results as JSON
+
+    The exit status is 1 if a request or test failed, and 2 for a mistake.
+    """
+
+/// Runs the script that comes in, for another Venule.
+pub fn script_main() -> u8 needs { std.sys.Stdio, venule.Native } {
+    let read: Option<std.bytes.Bytes> =
+        try std.sys.Stdio.read_all_bytes(std.u64.MAX)
+    let .Some(job) = read else { return 2 }
+    let out = venule.run_job(std.text.from_utf8_lossy(job))
+    let done: Option<()> = try std.sys.Stdio.write_out(std.bytes.of_str(out))
+    if done is .Some(_) { 0 } else { 2 }
+}
+
+priv struct Wishes {
+    what: str = "", workspace: str = "", environment: str = ""
+    turns: str = "1", data: str = "", delay: str = "0", bail: bool = false
+    junit: str = "", json: str = ""
+}
+
+priv fn read_words(words: Vec<str>) -> Wishes fails { venule.Refused } {
+    let w = Wishes {}
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i].clone()
+        i += 1
+        if word == "--bail" { w.bail = true; continue }
+        if !word.starts_with("--") {
+            if !w.what.is_empty() {
+                fail venule.Refused { why: "Only one collection at a time" }
+            }
+            w.what = word
+            continue
+        }
+        if i >= words.len() {
+            fail venule.Refused { why: "$word needs a value" }
+        }
+        let value = words[i].clone()
+        i += 1
+        match word {
+            "--workspace" => w.workspace = value
+            "--environment" => w.environment = value
+            "--iterations" => w.turns = value
+            "--data" => w.data = value
+            "--delay" => w.delay = value
+            "--junit" => w.junit = value
+            "--json" => w.json = value
+            _ => fail venule.Refused { why: "$word isn't an option" }
+        }
+    }
+    if w.what.is_empty() { fail venule.Refused { why: USAGE } }
+    w
+}
+
+pub fn run_main(words: Vec<str>, home: str, own_path: str) -> u8
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
+        std.sys.Random, venule.Vault, venule.Native
+    }
+{
+    let done: Result<bool, venule.Refused> = try {
+        try { run_words(words, home, own_path)? } catch {
+            venule.Refused { why } => fail venule.Refused { why }
+            std.sys.IoError { path, .. } => {
+                fail venule.Refused { why: "Could not use $path" }
+            }
+            e => fail venule.Refused { why: trouble_of(e) }
+        }
+    }
+    match done {
+        .Ok(ok) => if ok { 0 } else { 1 }
+        .Err(e) => { std.sys.Stdio.eprintln(e.why); 2 }
+    }
+}
+
+priv fn run_words(words: Vec<str>, home: str, own_path: str) -> bool
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
+        std.sys.Random, venule.Vault, venule.Native
+    }
+    fails { venule.Refused, bsqlite.Error, std.sys.IoError }
+{
+    let w = read_words(words)?
+    // A file runs in a database and a vault of its own that are gone
+    // afterwards, so nothing here changes what the window has.
+    if std.sys.Fs.exists(w.what)? {
+        let db = venule.Store.open_memory()?
+        defer venule.Store.close(move db)
+        let ok = false
+        provide { ui.desktop.CredentialHost.Memory, venule.Vault.Plain } {
+            ok = run_wishes(w, true, own_path, mut db)?
+        }
+        return ok
+    }
+    let db = venule.Store.open(std.path.join(home, "venule.db"))?
+    defer venule.Store.close(move db)
+    run_wishes(w, false, own_path, mut db)?
+}
+
+priv fn run_wishes(
+    w: Wishes, file: bool, own_path: str, mut db: venule.Store,
+) -> bool
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
+        std.sys.Random, venule.Vault, venule.Native
+    }
+    fails { venule.Refused, bsqlite.Error, std.sys.IoError }
+{
+    let s = App.start(mut db, "")?
+    if !w.workspace.is_empty() {
+        let found = false
+        for each in s.workspaces.clone() {
+            if each.name != w.workspace || found { continue }
+            found = true
+            s.workspace = each.id
+            s.reload(mut db)?
+        }
+        if !found {
+            fail venule.Refused { why: "No workspace is named ${w.workspace}" }
+        }
+    }
+    let id: i64 = 0
+    if file {
+        s.import_text(std.sys.Fs.read_text(w.what) ?? "", mut db)?
+        s.reload(mut db)?
+        if s.folders.is_empty() {
+            fail venule.Refused { why: s.report.clone() }
+        }
+    }
+    for f in s.folders {
+        let fits = f.parent is .None && (file || f.name == w.what)
+        if fits && id == 0 { id = f.id }
+    }
+    if id == 0 {
+        fail venule.Refused { why: "No collection is named ${w.what}" }
+    }
+    if !w.environment.is_empty() {
+        s.environment = .None
+        if std.sys.Fs.exists(w.environment)? {
+            let text = std.sys.Fs.read_text(w.environment) ?? ""
+            let got = venule.import_any(text) ?? venule.Imported {}
+            for (_, vars) in got.environments {
+                s.environment = .Some(-1)
+                s.environments.push(venule.Environment {
+                    id: -1, name: "file", vars: vars.clone()
+                })
+            }
+        }
+        for e in s.environments {
+            if e.name == w.environment { s.environment = .Some(e.id) }
+        }
+        if s.environment is .None {
+            let why = "No environment is named ${w.environment}"
+            fail venule.Refused { why }
+        }
+    }
+    s.turns = w.turns.clone()
+    s.data = w.data.clone()
+    s.delay = w.delay.clone()
+    s.bail = w.bail
+    s.page = .Runner(id)
+    s.run_all(mut db)?
+    if !(s.task is .Runner) { fail venule.Refused { why: s.trouble.clone() } }
+    let shown: u64 = 0
+    while s.task is .Runner {
+        let step = s.run.next(mut s.tokens, std.sys.Clock.wall())
+        while shown < s.run.done.len() {
+            print_outcome(s.run.done[shown])?
+            shown += 1
+        }
+        match step {
+            .Done => s.task = .Idle
+            .Wait(ms) => std.time.sleep(std.time.millis(ms.to_i64()))
+            .Call(c) => {
+                let r = finish(venule.Wire.start(c)?)
+                let now = std.sys.Clock.wall().ns / 1_000_000_000
+                s.run.replied(r, mut s.tokens, now)
+            }
+            .Script(job) => {
+                let r = finish(venule.Wire.script(own_path, job)?)
+                s.run.scripted(std.text.from_utf8_lossy(r.body))
+            }
+        }
+    }
+    s.results = s.run.done.clone()
+    std.sys.Stdio.write_out(std.bytes.of_str("\n${s.run_text()}\n"))?
+    if !w.junit.is_empty() { std.sys.write_text(w.junit, s.run_file(true))? }
+    if !w.json.is_empty() { std.sys.write_text(w.json, s.run_file(false))? }
+    for o in s.results { if o.failed() { return false } }
+    true
+}
+
+priv fn finish(move w: venule.Wire) -> venule.Reply
+    needs { std.sys.Process, std.sys.Clock }
+{
+    while !w.pump() { std.time.sleep(std.time.millis(1)) }
+    venule.Wire.finish(move w)
+}
+
+priv fn print_outcome(o: venule.Outcome)
+    needs { std.sys.Stdio } fails { std.sys.IoError }
+{
+    let word = if o.skipped { "SKIP" } else if o.failed() { "FAIL" }
+        else { "PASS" }
+    let out = "$word  ${o.name}"
+    if o.reply.status != 0 {
+        let took = venule.time_text(o.reply.micros)
+        out.push("  ${o.reply.status}  $took")
+    }
+    out.push("\n")
+    if !o.error.is_empty() { out.push("      ${o.error}\n") }
+    for t in o.tests {
+        out.push(if t.ok { "      ok    ${t.name}\n" }
+            else { "      FAIL  ${t.name}: ${t.error}\n" })
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(out))?
+}

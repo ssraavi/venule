@@ -1,0 +1,67 @@
+namespace venule
+
+test "a mock server fits rules, fills names in and waits" {
+    provide { std.sys.Host } {
+        let rules: Vec<MockRule> = [
+            MockRule { on: false, path: "/*", body: "off" }
+            MockRule {
+                method: "GET", path: "/u/:id", body: "{\"id\":\"{{id}}\"}"
+                needs: [Kv.of("X-Key", "1")], delay_ms: "50"
+            }
+            MockRule { path: "/u/*", status: "201", contains: "ada" }
+        ]
+        let m = MockServer.start(0, rules)?
+        defer MockServer.stop(move m)
+        let base = "http://127.0.0.1:${m.port}"
+        let send = [
+            Call { url: "$base/u/a%20b", headers: [("x-key", "1")] }
+            Call { url: "$base/u/7" }
+            Call {
+                url: "$base/u/x/y", method: "POST"
+                payload: .Text { text: "I'm ada" }
+            }
+        ]
+        let got: Vec<Reply> = []
+        for c in send {
+            let w = Wire.start(c)?
+            for _ in 0..5000u64 {
+                m.pump(std.sys.Clock.wall().ns)
+                if w.pump() { break }
+                std.time.sleep(std.time.millis(1))
+            }
+            got.push(Wire.finish(move w))
+        }
+        assert got[0].status == 200 && got[0].micros >= 50_000
+        assert got[0].body == std.bytes.of_str("{\"id\":\"a b\"}")
+        assert got[1].status == 404 && got[2].status == 201
+        assert m.hits.len() == 3 && m.hits[2].method == "POST"
+    }
+}
+
+test "addresses give a host and port" {
+    assert host_port("wss://a.test/x").1 == 443
+    assert host_port("ws://[::1]:90/") == ("::1", 90)
+    assert fit_path("/a/:b/c", "/a/x/c") is .Some(_)
+    assert fit_path("/a/:b", "/a/x/c") is .None
+}
+
+/// Needs `tests/ws_server.py`, and `VENULE_WS` with its address.
+test "a WebSocket says what it is sent" {
+    provide { std.sys.Host } {
+        let .Some(url) = std.sys.Env.var("VENULE_WS") else { return }
+        let c = Call { url, options: Options { verify: false } }
+        let s = Socket.open(c)?
+        defer Socket.drop(move s)
+        let sent = false
+        for _ in 0..3000u64 {
+            s.pump()
+            if s.is_open() && !sent { s.send("hé"); sent = true }
+            if s.lines.len() == 3 { break }
+            std.time.sleep(std.time.millis(1))
+        }
+        assert s.lines.len() == 3 && s.lines[2].text == "echo hé"
+        s.close()
+        for _ in 0..500u64 { s.pump(); std.time.sleep(std.time.millis(1)) }
+        assert s.over
+    }
+}

@@ -1,0 +1,368 @@
+/// Does what the window asks for: runs curl and scripts, and keeps sockets,
+/// mock servers and file dialogs going, without ever waiting for them.
+namespace venule.app
+
+/// How often to look for news while something is on its way.
+priv const FAST_MS: u64 = 4
+priv const SLOW_MS: u64 = 20
+priv const DIALOG_MS: u64 = 50
+/// How long a sign-in in the browser may take.
+priv const DOOR_NS: i64 = 600_000_000_000
+
+priv linear struct Served { id: i64, server: venule.MockServer }
+
+pub linear struct Engine {
+    wire: Option<venule.Wire>
+    script: bool
+    /// The size of an event stream's reply when it was last shown.
+    seen: u64
+    /// When a pause between requests ends.
+    until: i64
+    picker: Option<venule.Picker>
+    wanted: Option<Wanted>
+    socket: Option<venule.Socket>
+    servers: Vec<Served>
+    door: Option<venule.MockServer>
+    door_ends: i64
+    browsing: Option<venule.Browsing>
+    own_path: str
+}
+
+pub fn Engine.new(own_path: str) -> Engine {
+    Engine {
+        wire: .None, script: false, seen: 0, until: 0, picker: .None
+        wanted: .None, socket: .None, servers: Vec.new_linear<Served>()
+        door: .None, door_ends: 0, browsing: .None
+        own_path: own_path.clone()
+    }
+}
+
+/// How long the window may sleep.
+pub fn Engine.wait_ms(e: Engine, s: App, otherwise: u64) -> u64 {
+    if e.wire is .Some(_) || !(s.task is .Idle) { FAST_MS }
+    else if e.socket is .Some(_) || e.servers.len_linear() > 0 { SLOW_MS }
+    else if e.picker is .Some(_) || e.door is .Some(_) { DIALOG_MS }
+    else { otherwise }
+}
+
+priv fn Engine.set_wire(mut e: Engine, move w: Option<venule.Wire>)
+    needs { std.sys.Process }
+{
+    let old = std.mem.replace(mut e.wire, move w)
+    if move old is .Some(old) { venule.Wire.drop(move old) }
+}
+
+priv fn Engine.set_socket(mut e: Engine, move w: Option<venule.Socket>)
+    needs { std.sys.Process, std.sys.Net }
+{
+    let old = std.mem.replace(mut e.socket, move w)
+    if move old is .Some(old) { venule.Socket.drop(move old) }
+}
+
+priv fn Engine.set_door(mut e: Engine, move w: Option<venule.MockServer>)
+    needs { std.sys.Net }
+{
+    let old = std.mem.replace(mut e.door, move w)
+    if move old is .Some(old) { venule.MockServer.stop(move old) }
+}
+
+priv fn Engine.set_picker(mut e: Engine, move w: Option<venule.Picker>)
+    needs { std.sys.Process }
+{
+    let old = std.mem.replace(mut e.picker, move w)
+    if move old is .Some(old) { venule.Picker.drop(move old) }
+}
+
+pub fn Engine.close(move e: Engine) needs { std.sys.Process, std.sys.Net } {
+    let Engine { wire, picker, socket, servers, door, .. } = move e
+    if move wire is .Some(w) { venule.Wire.drop(move w) }
+    if move picker is .Some(p) { venule.Picker.drop(move p) }
+    if move socket is .Some(s) { venule.Socket.drop(move s) }
+    if move door is .Some(d) { venule.MockServer.stop(move d) }
+    stop_all(move servers)
+}
+
+priv fn stop_all(move servers: Vec<Served>) needs { std.sys.Net } {
+    while move (try servers.pop_linear()).ok() is .Some(one) {
+        let Served { server, .. } = move one
+        venule.MockServer.stop(move server)
+    }
+    match move Vec.into_empty(move servers) {
+        .Ok(_) => {}
+        .Err(more) => stop_all(move more)
+    }
+}
+
+/// Does a little of everything. Says whether there is something new to show.
+pub fn Engine.turn(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns
+        std.sys.Random, venule.Vault, venule.Native
+    }
+{
+    let news = e.calls(mut s, mut db)
+    if e.dialogs(mut s, mut db) { news = true }
+    if e.sockets(mut s) { news = true }
+    if e.mocks(mut s) { news = true }
+    if e.sign_in(mut s) { news = true }
+    news
+}
+
+priv fn Engine.calls(mut e: Engine, mut s: App, mut db: venule.Store) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
+{
+    if s.task is .Idle {
+        e.until = 0
+        e.set_wire(.None)
+        return false
+    }
+    if move std.mem.replace(mut e.wire, .None) is .Some(w) {
+        if w.pump() {
+            let r = venule.Wire.finish(move w)
+            if e.script { s.run.scripted(std.text.from_utf8_lossy(r.body)) }
+            else { s.replied(r, mut db) }
+            return true
+        }
+        let grown = !e.script && w.is_live() && w.size() > e.seen
+        if grown {
+            e.seen = w.size()
+            s.partial(w.head_so_far(), w.body_so_far())
+        }
+        e.set_wire(.Some(move w))
+        return grown
+    }
+    let now = std.sys.Clock.wall().ns
+    if now < e.until { return false }
+    let step = s.next_step(mut db)
+    e.seen = 0
+    match step {
+        .Done => return true
+        .Wait(ms) => { e.until = now + ms.to_i64() * 1_000_000; return true }
+        .Call(c) => {
+            e.script = false
+            match try venule.Wire.start(c) {
+                .Ok(w) => e.set_wire(.Some(move w))
+                .Err(_) => {
+                    let why = "Could not start curl"
+                    s.replied(venule.Reply { error: why }, mut db)
+                }
+            }
+        }
+        .Script(job) => {
+            e.script = true
+            match try venule.Wire.script(e.own_path, job) {
+                .Ok(w) => e.set_wire(.Some(move w))
+                .Err(_) => s.run.scripted("")
+            }
+        }
+    }
+    false
+}
+
+priv fn Engine.dialogs(
+    mut e: Engine, mut s: App, mut db: venule.Store,
+) -> bool needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, venule.Vault, venule.Native
+} {
+    let asked = std.mem.replace(mut s.wanted, .None)
+    if move std.mem.replace(mut e.picker, .None) is .Some(p) {
+        if !p.pump() { e.set_picker(.Some(move p)); return false }
+        let path = venule.Picker.finish(move p)
+        let wanted = std.mem.replace(mut e.wanted, .None)
+        if path is .Some(path) && wanted is .Some(w) {
+            s.picked(w, path, mut db)
+        }
+        return true
+    }
+    let .Some(w) = asked else { return false }
+    match try venule.Picker.open(s.asking(w)) {
+        .Ok(p) => {
+            e.set_picker(.Some(move p))
+            e.wanted = .Some(w)
+            false
+        }
+        .Err(_) => {
+            s.trouble = "Could not open a file dialog"
+            if std.os.target() is .Linux {
+                s.trouble.push(". Install zenity for that.")
+            }
+            true
+        }
+    }
+}
+
+priv fn Engine.sockets(mut e: Engine, mut s: App) -> bool
+    needs { std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Random }
+{
+    let news = false
+    if std.mem.replace(mut s.socket, .None) is .Some(wish) {
+        news = true
+        match wish {
+            .Open(c) => match try venule.Socket.open(c) {
+                .Ok(w) => e.set_socket(.Some(move w))
+                .Err(why) => s.failure = why.why.clone()
+            }
+            .Send(text) => {
+                if move std.mem.replace(mut e.socket, .None) is .Some(w) {
+                    w.send(text)
+                    e.set_socket(.Some(move w))
+                }
+            }
+            .Close => {
+                if move std.mem.replace(mut e.socket, .None) is .Some(w) {
+                    // One that isn't open yet has nobody to say goodbye to.
+                    if w.is_open() { w.close(); e.set_socket(.Some(move w)) }
+                    else { venule.Socket.drop(move w) }
+                }
+            }
+        }
+    }
+    if move std.mem.replace(mut e.socket, .None) is .Some(w) {
+        if w.pump() { news = true }
+        if news {
+            s.socket_lines = w.lines.clone()
+            s.socket_open = !w.over
+            s.show_lines()
+        }
+        if w.over { venule.Socket.drop(move w) }
+        else { e.set_socket(.Some(move w)) }
+    } else if news { s.socket_open = false }
+    news
+}
+
+priv fn Engine.mocks(mut e: Engine, mut s: App) -> bool
+    needs { std.sys.Net, std.sys.Clock }
+{
+    let news = !s.mock_wishes.is_empty()
+    let now = std.sys.Clock.wall().ns
+    for (id, on) in std.mem.replace(mut s.mock_wishes, []) {
+        let kept = Vec.new_linear<Served>()
+        while move (try e.servers.pop_linear()).ok() is .Some(one) {
+            if one.id == id { stop_one(move one) }
+            else { kept.push_linear(move one) }
+        }
+        stop_all(std.mem.replace(mut e.servers, move kept))
+        if on && extra_at(s.mocks, id) is .Some(at) {
+            let m = venule.Mock.read(s.mocks[at].data)
+            let port: Option<u64> = try std.num.parse_u64(m.port.trim())
+            if port is .Some(p) && p > 0 && p < 65_536 {
+                match try venule.MockServer.start(p.to_u16(), m.rules) {
+                    .Ok(server) => {
+                        e.servers.push_linear(Served {
+                            id, server: move server
+                        })
+                    }
+                    .Err(_) => {
+                        s.trouble = "Port $p is taken or can't be used."
+                    }
+                }
+            } else { s.trouble = "A port is a number up to 65535." }
+        }
+    }
+    let kept = Vec.new_linear<Served>()
+    let on: Vec<i64> = []
+    while move (try e.servers.pop_linear()).ok() is .Some(one) {
+        if one.server.pump(now) {
+            news = true
+            for h in std.mem.replace(mut one.server.hits, []) {
+                s.hits.push((one.id, h.clone()))
+            }
+        }
+        on.push(one.id)
+        kept.push_linear(move one)
+    }
+    stop_all(std.mem.replace(mut e.servers, move kept))
+    if s.hits.len() > 300 { s.hits = s.hits.slice(100, s.hits.len()) }
+    if news { s.mocks_on = on }
+    news
+}
+
+priv fn stop_one(move one: Served) needs { std.sys.Net } {
+    let Served { server, .. } = move one
+    venule.MockServer.stop(move server)
+}
+
+/// Signs in through the browser: opens the page, and waits at a door of its
+/// own for the browser to come back with a code.
+priv fn Engine.sign_in(mut e: Engine, mut s: App) -> bool
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random }
+{
+    let now = std.sys.Clock.wall().ns
+    if std.mem.replace(mut s.browse, .None) is .Some(auth) {
+        let started: Result<(), venule.Refused> = try e.open_door(auth, now)
+        if started is .Err(why) { s.trouble = why.why.clone() }
+        return true
+    }
+    let .Some(d) = move std.mem.replace(mut e.door, .None) else {
+        return false
+    }
+    d.pump(now)
+    for h in d.hits.clone() {
+        if !h.target.starts_with("/callback") { continue }
+        // Give the browser its answer before the door closes.
+        for _ in 0..50u64 {
+            d.pump(std.sys.Clock.wall().ns)
+            if d.guests.len_linear() == 0 { break }
+            std.time.sleep(std.time.millis(2))
+        }
+        if e.browsing is .Some(b) {
+            let made: Result<venule.Call,
+                venule.Refused> = try b.back(h.target)
+            s.token_step(made)
+        }
+        venule.MockServer.stop(move d)
+        return true
+    }
+    if now > e.door_ends {
+        venule.MockServer.stop(move d)
+        s.trouble = "The sign-in took too long."
+        return true
+    }
+    e.set_door(.Some(move d))
+    false
+}
+
+priv fn Engine.open_door(mut e: Engine, auth: venule.Auth, now: i64)
+    needs { std.sys.Process, std.sys.Net, std.sys.Random }
+    fails { venule.Refused }
+{
+    let rule = venule.MockRule {
+        path: "/callback"
+        body: "Signed in. You can close this page and go back to Venule."
+    }
+    let d: Option<venule.MockServer> = try venule.MockServer.start(0, [rule])
+    let .Some(d) = move d else {
+        fail venule.Refused { why: "Could not wait for the browser" }
+    }
+    let port = d.port
+    e.set_door(.Some(move d))
+    e.door_ends = now + DOOR_NS
+    let seed: Option<Vec<u8>> = try std.sys.Random.bytes(64)
+    let .Some(seed) = seed else {
+        fail venule.Refused { why: "This computer gives no random numbers" }
+    }
+    let (b, url) = venule.Browsing.start(auth, port, seed)?
+    e.browsing = .Some(b)
+    // Only web pages: another kind of address could start a program.
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        fail venule.Refused { why: "The sign-in page isn't a web address" }
+    }
+    let words: Vec<str> = match std.os.target() {
+        .MacOs => ["/usr/bin/open", url]
+        .Windows => ["rundll32", "url.dll,FileProtocolHandler", url]
+        // Some browsers go on in place of this command, so nothing may wait
+        // for it.
+        _ => ["/bin/sh", "-c", "xdg-open \"$$1\" &", "sh", url]
+    }
+    let child: Option<std.sys.IoChild> = try std.sys.spawn_io(
+        std.sys.argv_command(words), std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null
+            own_group: true, reset_sigpipe: true
+        },
+    )
+    if move child is .Some(c) {
+        let _: Option<std.sys.Exit> = try std.sys.IoChild.close_exit(move c)
+    } else {
+        fail venule.Refused { why: "Could not open the browser" }
+    }
+}

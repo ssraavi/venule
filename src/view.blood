@@ -1,0 +1,267 @@
+/// Draws the window: the bar, the side and the page beside it.
+namespace venule.app
+
+priv const ROW_H: f32 = 28.0
+
+fn url_id() -> ui.Id {
+    ui.key("root").child("under").child("main").child("address").child("url")
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let size = v.vp()
+    let w = size.w - SIDE_W - 1.0
+    let h = size.h - BAR_H - 1.0
+    let back = v.style(ui.Style { bg: .Some(rgb(BACK)) })
+    v.col("root", ui.Box { h: .Fill, style: back }) { mut v =>
+        bar(s, mut v)
+        rule(mut v, "edge")
+        v.row("under", ui.Box { h: .Fixed(h) }) { mut v =>
+            side(s, mut v, h)
+            let line = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
+            v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
+            v.col("main", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                if s.palette is .Some(_) { palette_page(s, mut v); return }
+                match s.page {
+                    .Request => request_page(s, mut v, w, h)
+                    .Folder(_) => folder_page(s, mut v, w, h)
+                    .Import => import_page(s, mut v, w, h)
+                    .Runner(_) => runner_page(s, mut v)
+                    .Cookies => cookies_page(s, mut v)
+                    .Mocks => mocks_page(s, mut v)
+                    .Mock(_) => mock_page(s, mut v, h)
+                    .Plugins => plugins_page(s, mut v)
+                    .Plugin(_) => plugin_page(s, mut v, w, h)
+                    .Tools => tools_page(s, mut v, w, h)
+                    .Backup => backup_page(s, mut v)
+                    .Compare => compare_page(s, mut v, w, h)
+                    .Environment(_) | .Workspace => vars_page(s, mut v, h)
+                }
+            }
+        }
+    }
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Enter, cmd, .Send)
+    v.key(.Char { ch: 'n' }, cmd, .NewRequest)
+    v.key(.Char { ch: 't' }, cmd, .NewRequest)
+    v.key(.Char { ch: 'w' }, cmd, .CloseTab(s.tab))
+    v.key(.Char { ch: 'k' }, cmd, .Palette)
+    v.key(.Char { ch: 's' }, cmd, .Save)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+}
+
+priv fn bar(s: App, mut v: ui.View<Msg>) {
+    // A Mac window's own buttons sit in the top left corner.
+    let left: f32 = if venule.MAC { 84.0 } else { 12.0 }
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(PANEL))
+        pad: ui.Insets { left, top: 0.0, right: 12.0, bottom: 0.0 }
+    })
+    let whole = ui.Box {
+        h: .Fixed(BAR_H), gap: 6.0, align: .Center, style: st
+    }
+    v.row("bar", whole) { mut v =>
+        let names: Vec<str> = []
+        let on: Option<u64> = .None
+        for i in 0..s.workspaces.len() {
+            names.push(s.workspaces[i].name.clone())
+            if s.workspaces[i].id == s.workspace { on = .Some(i) }
+        }
+        choice(mut v, "workspace", 176.0, names, on, s, .Workspace)
+        small(mut v, "vars", "Settings", .Page(.Workspace))
+        small(mut v, "add", "New workspace", .NewWorkspace)
+        v.space()
+        if !s.trouble.is_empty() { say(mut v, "trouble", s.trouble, BAD) }
+        let choices: Vec<str> = ["No environment"]
+        let at: u64 = 0
+        for i in 0..s.environments.len() {
+            choices.push(s.environments[i].name.clone())
+            if s.environment == .Some(s.environments[i].id) { at = i + 1 }
+        }
+        choice(mut v, "environment", 190.0, choices, .Some(at), s,
+            .Environment)
+        small(mut v, "find", "Find", .Palette)
+        v.col("more", ui.Box { w: .Fixed(150.0), h: .Fixed(34.0) }) { mut v =>
+            let open = s.menu is .More
+            ui.kit.select(
+                mut v, "menu", "More", MORE, .None, open, .Dark, .Menu(.More)
+                { i => Msg.Pick(i) },
+            )
+        }
+    }
+}
+
+priv fn side(s: App, mut v: ui.View<Msg>, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
+    let whole = ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: st }
+    v.col("side", whole) { mut v =>
+        v.row("panels", line_box(mut v, TABS_H, PANEL)) { mut v =>
+            let p = s.panel
+            let first = p is .Collections
+            tab(mut v, "c", "Collections", first, .Panel(.Collections))
+            tab(mut v, "h", "History", p is .History, .Panel(.History))
+            let envs = p is .Environments
+            tab(mut v, "e", "Environments", envs, .Panel(.Environments))
+        }
+        v.row("tools", line_box(mut v, 40.0, PANEL)) { mut v =>
+            match s.panel {
+                .Collections => {
+                    let st = field_style(
+                        mut v, s.search.is_empty(), ui.FACE_REGULAR,
+                    )
+                    let spec = ui.FieldSpec { h: .Fixed(28.0), style: st }
+                    v.field("search", "Search", s.search, spec, {
+                        move t => Msg.Search(move t)
+                    })
+                    small(mut v, "request", "+ Request", .NewRequest)
+                    small(mut v, "folder", "+ Folder", .NewFolder(.None))
+                }
+                .History => {
+                    say(mut v, "count", "${s.visits.len()} sent", QUIET)
+                    v.space()
+                    if !s.visits.is_empty() {
+                        let sure = s.sure
+                        let label = if sure { "Click again" } else { "Clear" }
+                        small(mut v, "clear", label, .ClearHistory)
+                    }
+                }
+                .Environments => {
+                    small(mut v, "add", "+ Environment", .NewEnvironment)
+                }
+            }
+        }
+        side_list(s, mut v, h - TABS_H - 40.0)
+    }
+}
+
+/// The list draws only the rows in view, so a large workspace stays quick.
+priv fn side_list(s: App, mut v: ui.View<Msg>, h: f32) {
+    let count = match s.panel {
+        .Collections => s.nodes.len()
+        .History => s.visits.len()
+        .Environments => s.environments.len()
+    }
+    if count == 0 {
+        let st = v.style(ui.Style {
+            color: .Some(rgb(QUIET)), pad: ui.Insets.all(14.0)
+            font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        })
+        let hint = match s.panel {
+            .Collections => {
+                if s.search.is_empty() { "Saved requests are kept here." }
+                else { "No request matches." }
+            }
+            .History => "Every request you send is noted here."
+            .Environments => {
+                "An environment is a set of values for {{names}}."
+            }
+        }
+        v.text("hint", hint, st)
+        return
+    }
+    let tall = count.to_f32() * ROW_H
+    let top = std.num.clamp(s.side_top, 0.0, std.num.max(tall - h, 0.0))
+    let first = std.num.min((top / ROW_H).to_u64(), count - 1)
+    let end = std.num.min(first + (h / ROW_H).to_u64() + 2, count)
+    let clip = v.style(ui.Style { clip_children: true })
+    let whole = ui.Box { h: .Fixed(h), style: clip }
+    v.stack("list", whole) { mut v =>
+        let at = ui.ListAt {
+            first, end, anchor: first, top: first.to_f32() * ROW_H - top
+            sticky: .None, count
+        }
+        v.list("rows", ui.Box.fill(), at) { mut v =>
+            for i in first..end {
+                match s.panel {
+                    .Collections => node_row(s, mut v, i)
+                    .History => visit_row(s, mut v, i)
+                    .Environments => environment_row(s, mut v, i)
+                }
+            }
+        }
+    }
+    v.on_input({ move e => match e.kind {
+        .Wheel { dy, .. } => {
+            if tall <= h { return .Take }
+            let to = std.num.clamp(top + dy, 0.0, tall - h)
+            .Send(.SideWheel(to - s.side_top))
+        }
+        _ => .Pass
+    } })
+}
+
+priv fn side_row(mut v: ui.View<Msg>, on: bool, depth: u64) -> ui.Box {
+    let left = 12.0 + depth.to_f32() * 14.0
+    let st = v.style(ui.Style {
+        bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
+        hover_bg: .Some(rgb(RAISED))
+        pad: ui.Insets { left, top: 0.0, right: 6.0, bottom: 0.0 }
+    })
+    ui.Box { h: .Fixed(ROW_H), gap: 7.0, align: .Center, style: st }
+}
+
+priv fn row_name(mut v: ui.View<Msg>, text: str, on: bool) {
+    let ink = if on { INK } else { SOFT }
+    let st = word(mut v, 12.5, ui.FACE_REGULAR, ink)
+    v.text_box("name", text, .Fill, .Fixed(17.0), st)
+}
+
+priv fn method_tag(mut v: ui.View<Msg>, method: str) {
+    let short = if method.len() > 5 { method[0..3].clone() }
+        else { method.clone() }
+    let st = word(mut v, 10.0, ui.FACE_MONO, method_ink(method))
+    v.text_box("method", short, .Fixed(34.0), .Hug, st)
+}
+
+priv fn node_row(s: App, mut v: ui.View<Msg>, i: u64) {
+    let n = s.nodes[i]
+    if n.folder {
+        let id = s.folders[n.at].id
+        let on = s.page == .Folder(id)
+        v.row_ix(i, side_row(mut v, on, n.depth)) { mut v =>
+            v.on_click(.Page(.Folder(id)))
+            let shut = s.folded.contains(id)
+            let st = v.style(ui.Style {
+                color: .Some(rgb(QUIET)), pad: ui.Insets.xy(3.0, 2.0)
+                font: ui.Font.sized(11.0, ui.FACE_MONO)
+                bg: .Some(ui.Color.clear())
+            })
+            let mark = if shut { "+" } else { "-" }
+            v.button_styled("fold", mark, st, .Fold(id))
+            row_name(mut v, s.folders[n.at].name, on)
+        }
+        return
+    }
+    let id = s.requests[n.at].id
+    let on = s.page is .Request && s.open == .Some(id)
+    v.row_ix(i, side_row(mut v, on, n.depth)) { mut v =>
+        v.on_click(.Open(id))
+        method_tag(mut v, s.requests[n.at].method)
+        row_name(mut v, s.requests[n.at].name, on)
+    }
+}
+
+priv fn visit_row(s: App, mut v: ui.View<Msg>, i: u64) {
+    v.row_ix(i, side_row(mut v, false, 0)) { mut v =>
+        v.on_click(.Visit(s.visits[i].id))
+        method_tag(mut v, s.visits[i].method)
+        row_name(mut v, s.visits[i].url, false)
+        let status = s.visits[i].status
+        let text = if status == 0 { "failed" } else { "$status" }
+        let st = word(mut v, 11.0, ui.FACE_MONO, status_ink(status))
+        v.text("status", text, st)
+        let first = s.first_pick == .Some(s.visits[i].id)
+        let label = if first { "Picked" }
+            else if s.first_pick is .Some(_) { "With this" } else { "Diff" }
+        small(mut v, "diff", label, .ComparePick(s.visits[i].id))
+    }
+}
+
+priv fn environment_row(s: App, mut v: ui.View<Msg>, i: u64) {
+    let id = s.environments[i].id
+    let on = s.page == .Environment(id)
+    v.row_ix(i, side_row(mut v, on, 0)) { mut v =>
+        v.on_click(.Page(.Environment(id)))
+        row_name(mut v, s.environments[i].name, on)
+        if s.environment == .Some(id) { say(mut v, "on", "in use", GOOD) }
+    }
+}

@@ -1,0 +1,62 @@
+namespace venule
+
+priv fn at(text: str) -> std.time.Timestamp fails { std.Malformed } {
+    std.time.parse_rfc3339(text)?
+}
+
+test "variables fill in, nest, and stay visible when unknown" {
+    let vars = Map.new<str, str>()
+    add_vars(mut vars, [Kv.of("host", "a.test"), Kv.of("base", "{{host}}/v1")])
+    add_vars(mut vars, [Kv.of("host", "b.test")])
+    assert fill("{{ base }}/x?{{no}}", vars) == "b.test/v1/x?{{no}}"
+    assert fill("{{open", vars) == "{{open"
+    assert names_in("{{a}} {{b}} {{a}} {{\"j\":1}}") == ["a", "b"]
+    let loops = Map.new<str, str>()
+    add_vars(mut loops, [Kv.of("x", "{{x}}{{x}}")])
+    assert fill("{{x}}", loops).len() < 1000
+}
+
+test "a call has its query, body and sign-in" {
+    let now = at("2026-01-01T00:00:00Z")?
+    let r = Request {
+        method: "POST", url: "localhost:80/a?z=1#frag"
+        query: [Kv.of("q", "a b&c"), Kv { on: false, ..Kv.of("off", "1") }]
+        body: Body { kind: .Json, text: "{}" }
+    }
+    let c = r.call(Auth { kind: .Bearer, secret: " tok\n" }, now)?
+    assert c.url == "http://localhost:80/a?z=1&q=a%20b%26c"
+    assert c.header("content-type") == .Some("application/json")
+    assert c.header("Authorization") == .Some("Bearer tok")
+    let b = r.call(Auth { kind: .Basic, name: "u", secret: "p" }, now)?
+    assert b.header("authorization") == .Some("Basic dTpw")
+    let k = Auth { kind: .ApiKey, name: "k", secret: "v/", in_query: true }
+    assert r.call(k, now)?.url.ends_with("&k=v%2F")
+    let typed = Request { headers: [Kv.of("Authorization", "mine")], ..r }
+    let own = typed.call(Auth { kind: .Bearer, secret: "tok" }, now)?
+    assert own.header("authorization") == .Some("mine")
+}
+
+test "AWS signing matches the published get-vanilla vector" {
+    let now = at("2015-08-30T12:36:00Z")?
+    let a = Auth {
+        kind: .Aws, name: "AKIDEXAMPLE"
+        secret: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+        area: "us-east-1", service: "service"
+    }
+    let r = Request { url: "https://example.amazonaws.com/" }
+    let c = r.call(a, now)?
+    let want = "5fa00fa31553b73ebf1942676e86291e"
+    let got = c.header("authorization") ?? ""
+    assert got.contains("SignedHeaders=host;x-amz-date, ")
+    assert got.ends_with("${want}8372ff2a2260956d9b8aae1d763fbf31")
+}
+
+test "a request survives being stored" {
+    let r = Request {
+        method: "PUT", url: "a", headers: [Kv.of("é", "\"")]
+        body: Body { kind: .Graphql, text: "{ a }", variables: "{}" }
+        auth: Auth { kind: .ApiKey, in_query: true }
+    }
+    assert std.json.decode<Request>(std.json.encode(r))? == r
+    assert std.json.decode<Request>("{}")? == Request {}
+}

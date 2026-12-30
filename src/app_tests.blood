@@ -1,0 +1,348 @@
+/// Drives the real window's drawing with pointer and key events, without a
+/// screen.
+namespace venule.app
+
+priv const W: f32 = 1240.0
+priv const H: f32 = 800.0
+
+priv struct Rig { s: App, w: ui.Scene<Msg>, sh: ui.FakeShell }
+
+/// Holds the messages an event gives, to pass on once it is over.
+priv struct Said { app: App, msgs: Vec<Msg> = [] }
+
+priv fn Rig.of(move s: App) -> Rig {
+    let r = Rig {
+        s: move s, w: ui.Scene.open<Msg>(2048, W, H), sh: ui.FakeShell {}
+    }
+    r.w.prefer(.Instant)
+    r.frame()
+    r
+}
+
+priv fn Rig.frame(mut r: Rig) {
+    r.w.invalidate()
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
+}
+
+priv fn Rig.tell(mut r: Rig, move msg: Msg, mut db: venule.Store)
+    needs {
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
+        std.sys.Random
+    }
+{
+    let cmds = ui.Cmds.new<Msg>()
+    r.s.update(move msg, mut cmds, mut db)
+    r.frame()
+}
+
+priv fn Rig.does(mut r: Rig, ev: ui.Input, mut db: venule.Store)
+    needs {
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
+        std.sys.Random
+    }
+{
+    let said = Said { app: std.mem.replace(mut r.s, App {}) }
+    r.w.input_with(mut said, ev, { a, mut v => draw(a.app, mut v) }, {
+        mut a, move msg, move cmds =>
+            a.msgs.push(move msg)
+            move cmds
+    })
+    r.s = move said.app
+    for msg in move said.msgs { r.tell(move msg, mut db) }
+    r.frame()
+}
+
+priv fn Rig.click(mut r: Rig, x: f32, y: f32, mut db: venule.Store)
+    needs {
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
+        std.sys.Random
+    }
+{
+    r.does(.Move { x, y }, mut db)
+    r.does(.Down { x, y }, mut db)
+    r.does(.Up { x, y }, mut db)
+}
+
+test "requests are edited, saved, found and deleted" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+
+        r.click(700.0, 153.0, mut db)
+        r.does(.Commit { text: "a.test/x?q=1&w=2" }, mut db)
+        assert r.s.request.url == "a.test/x" && r.s.request.query.len() == 2
+        r.tell(.Row { list: .Query, at: 2, edit: .Key("n") }, mut db)
+        r.tell(.Row { list: .Query, at: 0, edit: .Remove }, mut db)
+        assert r.s.request.query.len() == 2
+        r.tell(.Save, mut db)
+        assert r.s.open is .Some(_) && r.s.nodes.len() == 2
+        assert r.s.folders[0].name == "My collection"
+
+        // What is typed after that saves itself.
+        r.tell(.Name("Mine"), mut db)
+        r.tell(.Autosave, mut db)
+        let id = r.s.open ?? 0
+        assert db.requests(r.s.workspace)?[0].name == "Mine"
+        r.tell(.NewRequest, mut db)
+        assert r.s.open is .None && r.s.request.url == ""
+        r.tell(.Search("MIN"), mut db)
+        assert r.s.nodes.len() == 1
+        r.tell(.Search("nothing"), mut db)
+        assert r.s.nodes.is_empty()
+        r.tell(.Search(""), mut db)
+        r.click(150.0, 164.0, mut db)
+        assert r.s.open == .Some(id) && r.s.name == "Mine"
+
+        r.tell(.Delete, mut db)
+        assert r.s.requests.len() == 1
+        r.tell(.Delete, mut db)
+        assert r.s.requests.is_empty() && r.s.open is .None
+        assert r.s.trouble == ""
+    }
+}
+
+test "variables and sign-ins come from the nearest place" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.import_text(venule.SAMPLE, mut db)?
+        r.frame()
+        for row in r.s.requests.clone() {
+            if row.name == "One" { r.tell(.Open(row.id), mut db) }
+        }
+        assert r.s.missing().is_empty()
+        r.tell(.Send, mut db)
+        let .Call(c) = r.s.next_step(mut db) else { assert false; return }
+        assert c.url == "https://a.test/u/7?x=1"
+        assert c.header("authorization") == .Some("Bearer {{t}}")
+
+        r.s.replied(venule.Reply { status: 200, body: [123, 125] }, mut db)
+        // The script it came with calls something that isn't there.
+        let .Script(job) = r.s.next_step(mut db) else { assert false; return }
+        r.s.run.scripted(venule.run_job(job))
+        assert r.s.next_step(mut db) is .Done
+        assert r.s.checks.text.contains("ReferenceError")
+        assert !r.s.sending && r.s.visits.len() == 1
+        assert r.s.visits[0].url == "{{base}}/u/7"
+
+        r.tell(.NewEnvironment, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Key("t") }, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Value("tok") }, mut db)
+        r.tell(.Row { list: .Vars, at: 0, edit: .Secret }, mut db)
+        r.tell(.Menu(.Environment), mut db)
+        r.tell(.Pick(1), mut db)
+        let id = r.s.open ?? 0
+        r.tell(.Open(id), mut db)
+        let made = r.s.make_call()?
+        assert made.header("authorization") == .Some("Bearer tok")
+
+        // Every page and tab draws.
+        let top = r.s.folders[0].id
+        for page in [Page.Workspace, .Import, .Folder(top), .Request] {
+            r.tell(.Page(page), mut db)
+        }
+        for ask in [
+            Ask.Params, .Headers, .Body, .Auth, .Scripts, .Options
+        ] {
+            r.tell(.Ask(ask), mut db)
+        }
+        for i in 0..venule.BODY_KINDS.len() {
+            r.tell(.Ask(.Body), mut db)
+            r.tell(.Menu(.Body), mut db)
+            r.tell(.Pick(i), mut db)
+        }
+        for i in 0..venule.LANGS.len() {
+            r.tell(.Answer(.Snippet), mut db)
+            r.tell(.Menu(.Lang), mut db)
+            r.tell(.Pick(i), mut db)
+            assert r.s.snippet.text.contains("a.test/u/7")
+        }
+        r.tell(.Visit(r.s.visits[0].id), mut db)
+        assert r.s.reply.text == "{}" && r.s.open is .None
+
+        let folder = std.path.join(dir.path(), "out.json")
+        r.s.picked(.Export(top), folder, mut db)
+        let text = std.sys.Fs.read_text(folder)?
+        let .Some(back) = venule.import_any(text) else { assert false; return }
+        assert back.count() == 2 && r.s.trouble == ""
+    }
+}
+
+test "a workspace keeps to itself, and the last one stays" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.NewFolder(.None), mut db)
+        r.tell(.NewWorkspace, mut db)
+        assert r.s.workspaces.len() == 2 && r.s.folders.is_empty()
+        r.tell(.Name("Other"), mut db)
+        r.tell(.Autosave, mut db)
+        assert db.workspaces()?[1].name == "Other"
+        // It is the one that opens next time.
+        assert App.start(mut db, dir.path())?.workspace == r.s.workspace
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.workspaces.len() == 1 && r.s.folders.len() == 1
+        r.tell(.Page(.Workspace), mut db)
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.workspaces.len() == 1 && r.s.trouble != ""
+    }
+}
+
+test "tabs keep what is in them, also after a restart" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.tell(.Url("one.test"), mut db)
+        r.tell(.Name("One"), mut db)
+        r.tell(.Save, mut db)
+        r.tell(.NewRequest, mut db)
+        assert r.s.tabs.len() == 2 && r.s.request.url == ""
+        r.tell(.Url("two.test"), mut db)
+        r.tell(.NewRequest, mut db)
+        r.tell(.Url("three.test"), mut db)
+        // One that is open already gets no second tab.
+        r.tell(.Open(r.s.requests[0].id), mut db)
+        assert r.s.tab == 0 && r.s.tabs.len() == 3
+        r.tell(.Tab(2), mut db)
+        assert r.s.request.url == "three.test"
+
+        // A reply goes to the tab that asked for it.
+        r.tell(.Send, mut db)
+        let .Call(_) = r.s.next_step(mut db) else { assert false; return }
+        r.tell(.Tab(1), mut db)
+        assert r.s.sending
+        r.s.replied(venule.Reply { status: 200, body: [52, 50] }, mut db)
+        let _ = r.s.next_step(mut db)
+        assert r.s.outcome is .None && r.s.request.url == "two.test"
+        r.tell(.Tab(2), mut db)
+        assert r.s.reply.text == "42"
+
+        r.tell(.CloseTab(1), mut db)
+        assert r.s.tabs.len() == 2 && r.s.request.url == "three.test"
+        r.tell(.Quit, mut db)
+        let again = App.start(mut db, dir.path())?
+        assert again.tabs.len() == 2 && again.request.url == "three.test"
+        assert again.tabs[0].open is .Some(_)
+        for _ in 0..3u64 { r.tell(.CloseTab(0), mut db) }
+        assert r.s.tabs.len() == 1 && r.s.request.url == ""
+    }
+}
+
+test "the other pages work" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        r.s.import_text(venule.SAMPLE, mut db)?
+        let top = r.s.folders[0].id
+        for i in 0..MORE.len() {
+            r.tell(.Menu(.More), mut db)
+            r.tell(.Pick(i), mut db)
+            assert r.s.page == MORE_PAGES[i] && r.s.menu is .None
+        }
+
+        r.tell(.Page(.Runner(top)), mut db)
+        r.tell(.RunAll, mut db)
+        assert r.s.total == 2 && r.s.task is .Runner
+        let sent: u64 = 0
+        while r.s.sending && sent < 3 {
+            match r.s.next_step(mut db) {
+                .Call(_) => {
+                    r.s.replied(venule.Reply { status: 200 }, mut db)
+                    sent += 1
+                }
+                .Script(job) => r.s.run.scripted(venule.run_job(job))
+                _ => break
+            }
+        }
+        r.frame()
+        assert sent == 2 && r.s.results.len() == 2 && !r.s.sending
+        assert r.s.run_file(true).contains("<testsuite")
+
+        r.tell(.MocksFrom(top), mut db)
+        let .Mock(id) = r.s.page else { assert false; return }
+        r.tell(.Rule { at: 0, field: .Status, text: "418" }, mut db)
+        r.tell(.Name("Pots"), mut db)
+        r.tell(.ToggleMock(id), mut db)
+        assert r.s.mock_wishes == [(id, true)]
+        let kept = db.extras(r.s.workspace, "mock")?
+        assert kept[0].name == "Pots" && kept[0].data.contains("418")
+        r.tell(.Delete, mut db)
+        r.tell(.Delete, mut db)
+        assert r.s.mocks.is_empty() && r.s.page == .Mocks
+
+        r.tell(.NewPlugin, mut db)
+        r.tell(.Name("Short"), mut db)
+        r.tell(.Autosave, mut db)
+        assert r.s.lang_names().contains("Short")
+        r.tell(.Page(.Request), mut db)
+        r.tell(.Url("a.test/z"), mut db)
+        r.tell(.Answer(.Snippet), mut db)
+        r.tell(.Menu(.Lang), mut db)
+        r.tell(.Pick(venule.LANGS.len()), mut db)
+        assert r.s.snippet.text == "GET https://a.test/z"
+
+        r.tell(.Palette, mut db)
+        r.tell(.Field { field: .Palette, text: "text to" }, mut db)
+        r.tell(.PaletteGo(0), mut db)
+        assert r.s.page is .Tools && r.s.palette is .None
+        r.s.tool_in = venule.Code.of("hi", "", true)
+        r.tell(.ToolGo, mut db)
+        assert r.s.tool_out.text == "aGk="
+
+        r.tell(.Page(.Workspace), mut db)
+        r.tell(.Field { field: .Proxy, text: "http://p.test" }, mut db)
+        r.tell(.Row { list: .Defaults, at: 0, edit: .Key("X-A") }, mut db)
+        r.tell(.Autosave, mut db)
+        assert db.transport(r.s.workspace)?.proxy == "http://p.test"
+        for i in 0..venule.EXPORTS.len() {
+            r.tell(.Page(.Folder(top)), mut db)
+            r.tell(.Export(top), mut db)
+            r.tell(.Pick(i), mut db)
+            assert r.s.wanted is .Some(_)
+            r.s.picked(.Export(top), std.path.join(dir.path(), "x"), mut db)
+            assert r.s.trouble == ""
+        }
+        for i in 0..venule.AUTH_KINDS.len() {
+            r.tell(.Page(.Request), mut db)
+            r.tell(.Ask(.Auth), mut db)
+            r.tell(.Menu(.Auth), mut db)
+            r.tell(.Pick(i), mut db)
+        }
+        for method in ["WS", "GRPC"] {
+            r.s.request.method = method.clone()
+            r.tell(.Ask(.Body), mut db)
+        }
+    }
+}

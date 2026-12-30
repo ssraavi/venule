@@ -1,0 +1,98 @@
+namespace venule
+
+test "a backup needs its password, and brings everything back" {
+    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = Store.open(std.path.join(dir.path(), "a.db"))?
+        defer Store.close(move s)
+        let ws = s.workspaces()?[0].id
+        s.import(ws, import_any(SAMPLE) ?? Imported {})?
+        s.save_transport(ws, Transport { proxy: "p:1", pass: "pw" })?
+        assert s.transport(ws)?.pass == "pw"
+        assert !s.setting("transport/$ws")?.contains("\"pw\"")
+        let _ = s.add_extra(ws, "mock", "M", "{}")?
+        let file = std.path.join(dir.path(), "b")
+        s.back_up(file, "long enough")?
+        let raw = std.text.from_utf8_lossy(std.sys.Fs.read(file)?)
+        assert !raw.contains("a.test")
+        let wrong: Option<u64> = try s.restore(file, "not the one")
+        assert wrong is .None
+        assert s.restore(file, "long enough")? == 1
+        let made = s.workspaces()?[1].id
+        assert s.collect(made, .None)?.len() == 2
+        assert s.collect(made, .None)?[0].items[0].request.auth.secret == "p"
+        assert s.transport(made)?.pass == "pw"
+        assert s.extras(made, "mock")?.len() == 1
+    }
+}
+
+test "a folder of files goes out and comes back, and keeps secrets here" {
+    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = Store.open(std.path.join(dir.path(), "a.db"))?
+        defer Store.close(move s)
+        let ws = s.workspaces()?[0].id
+        s.import(ws, import_any(SAMPLE) ?? Imported {})?
+        let secret = Kv { secret: true, ..Kv.of("k", "v3ry") }
+        let _ = s.add_environment(ws, "Dev", [secret])?
+        let folder = std.path.join(dir.path(), "sync")
+        s.sync_out(ws, folder)?
+        let file = std.path.join(folder, "Shop.postman_collection.json")
+        let text = std.sys.Fs.read_text(file)?
+        assert !text.contains("\"p\"")
+        std.sys.write_text(file, text.replace("a.test/n", "b.test/n"))?
+        assert s.sync_in(ws, folder)? == 2
+        assert s.folders(ws)?.len() == 2 && s.requests(ws)?.len() == 2
+        let all = s.collect(ws, .None)?
+        assert all[0].items[0].request.url == "b.test/n"
+        assert all[0].items[0].request.auth.secret == "p"
+        assert s.environments(ws)?[0].vars[0].value == "v3ry"
+        for f in s.folders(ws)? {
+            if f.parent is .None {
+                s.save_folder(FolderRow { name: "New", ..f.clone() })?
+            }
+        }
+        s.sync_out(ws, folder)?
+        assert !std.sys.Fs.exists(file)?
+    }
+}
+
+/// Needs a Restman database at `VENULE_RESTMAN`.
+test "a Restman database moves over" {
+    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+        let .Some(old) = std.sys.Env.var("VENULE_RESTMAN") else { return }
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = Store.open(std.path.join(dir.path(), "a.db"))?
+        defer Store.close(move s)
+        assert is_database(old)
+        assert s.import_restman(old)? == (1, 2)
+        let ws = s.workspaces()?[1].id
+        let all = s.collect(ws, .None)?
+        assert all[0].name == "Top" && all[0].auth.prefix == "Tok"
+        assert all[0].auth.secret == "" && all[1].parent == .Some(0)
+        let r = all[1].items[0].request.clone()
+        assert r.method == "POST" && !r.headers[0].on && r.pre == "x()"
+        assert r.body.kind == .Json && r.options.timeout_s == 5
+        assert r.auth.kind == .Inherit && !r.options.verify
+        assert s.environments(ws)?[0].vars[0].secret
+    }
+}
+
+test "plugins make code, and say what is wrong" {
+    provide { Native } {
+        let p = Plugin {
+            source: """
+                function generate(r) {
+                  return r.method + r.headers[0].name;
+                }
+                """
+        }
+        let c = Call { headers: [("A", "b")] }
+        assert p.call(c.plugin_json()) is .Ok(t) && t == "GETA"
+        let bad = Plugin { source: "", kind: .Import }
+        assert bad.call("\"x\"") is .Err(e) && e.contains("parse")
+    }
+}

@@ -1,0 +1,13 @@
+namespace venule
+
+test "JavaScript runs, fails and is stopped" {
+    provide { Native } {
+        let twice = "__output = JSON.stringify(JSON.parse(__input) * 2)"
+        assert js(twice, "21", 1000) is .Ok(t) && t == "42"
+        assert js("nope()", "", 1000) is .Err(t) && t.contains("nope")
+        assert js("for (;;) {}", "", 100) is .Err(_)
+        assert js("let a = []; for (;;) a.push('x'.repeat(1e6) + a.length)",
+            "", 5000) is .Err(_)
+        assert own_path().starts_with("/")
+    }
+}

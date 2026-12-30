@@ -1,0 +1,361 @@
+/// Small text tools, the cookie file, comparing texts and GraphQL schemas.
+namespace venule
+
+pub const TOOLS: [str; 13] = [
+    "Base64 encode", "Base64 decode", "URL encode", "URL decode"
+    "JSON format", "JSON minify", "JWT decode", "SHA-256", "SHA-1", "MD5"
+    "Hex encode", "Hex decode", "Time (seconds or RFC 3339)",
+]
+
+/// Does what the tool at `i` does. Problems come back as text too.
+pub fn run_tool(i: u64, text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    match i {
+        0 => std.enc.base64_str(bytes, .Standard)
+        1 => from_base64(text) ?? "This isn't Base64."
+        2 => escaped(text)
+        3 => {
+            let out = ""
+            let ok: Option<()> = try std.url.decode_component(text, mut out)
+            if ok is .None { "This isn't URL-encoded text." } else { out }
+        }
+        4 => std.json.format_pretty(text) ?? "This isn't JSON."
+        5 => {
+            let v: Option<std.json.Value> =
+                try std.json.decode_value_bytes(bytes, 200)
+            if v is .Some(v) { v.encode() } else { "This isn't JSON." }
+        }
+        6 => jwt_text(text)
+        7 => hex(std.crypto.sha256(bytes))
+        8 => hex(std.crypto.sha1(bytes))
+        9 => hex(std.crypto.md5(bytes))
+        10 => hex(bytes)
+        11 => {
+            let out: Vec<u8> = []
+            let high: Option<u8> = .None
+            for b in bytes {
+                if b == ' ' || b == '\n' { continue }
+                let .Some(n) = std.enc.hex_nibble(b) else {
+                    return "This isn't hex."
+                }
+                if high is .Some(h) { out.push(h * 16 + n); high = .None }
+                else { high = .Some(n) }
+            }
+            std.text.from_utf8_lossy(out)
+        }
+        _ => time_words(text)
+    }
+}
+
+priv fn from_base64(text: str) -> Option<str> {
+    let plain = text.trim().replace("\n", "").replace("-", "+")
+        .replace("_", "/").replace("=", "")
+    while plain.len() % 4 != 0 { plain.push("=") }
+    let out: Option<Vec<u8>> = try std.enc.base64_decode_vec(plain, .Standard)
+    let bytes = out?
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+priv fn jwt_text(text: str) -> str {
+    let parts = text.trim().split(".")
+    if parts.len() != 3 { return "A JWT has three parts with dots between." }
+    let out = ""
+    for i in 0..2u64 {
+        let json = from_base64(parts[i]) ?? ""
+        out.push(if i == 0 { "Header\n" } else { "\n\nPayload\n" })
+        out.push(std.json.format_pretty(json) ?? "This part isn't JSON.")
+    }
+    let v = read_tree(from_base64(parts[1]) ?? "")
+    for (key, words) in [("iat", "Issued"), ("exp", "Ends")] {
+        let at = text_of(v, key)
+        if !at.is_empty() { out.push("\n\n$words: ${time_words(at)}") }
+    }
+    out.push("\n\nThe signature isn't checked.")
+    out
+}
+
+priv fn time_words(text: str) -> str {
+    let t = text.trim()
+    let n: Option<i64> = try std.num.parse_i64(t)
+    if n is .Some(n) {
+        // Longer numbers are milliseconds.
+        let ns = if n > 100_000_000_000 { n * 1_000_000 }
+            else if n < 9_000_000_000 && n > -9_000_000_000 {
+                n * 1_000_000_000
+            }
+            else { return "This is too far away." }
+        return std.time.format_rfc3339(std.time.Timestamp { ns })
+    }
+    let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(t)
+    if at is .Some(at) { "${at.ns / 1_000_000_000}" }
+    else { "This isn't a time, such as 1767225600 or 2026-01-01T00:00:00Z." }
+}
+
+/// Bytes as hex with their text beside them.
+pub fn hex_dump(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = std.num.min(bytes.len(), 262_144)
+    let at: u64 = 0
+    while at < end {
+        let row = bytes[at..std.num.min(at + 16, end)]
+        let place: u64 = 28
+        while true {
+            out.push_byte(std.enc.hex_digit_lower((at >> place) & 15))
+            if place == 0 { break }
+            place -= 4
+        }
+        out.push_str("  ")
+        for i in 0..16u64 {
+            if i < row.len() { out.push_str(hex(row[i..i + 1])) }
+            else { out.push_str("  ") }
+            out.push_str(if i == 7 { "  " } else { " " })
+        }
+        out.push_byte(' ')
+        for b in row {
+            out.push_byte(if b >= 32 && b < 127 { b } else { '.' })
+        }
+        out.push_byte('\n')
+        at += 16
+    }
+    if end < bytes.len() { out.push_str("The rest isn't shown.\n") }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The lines that hold some words, or what a path such as `$.a[0].b` finds.
+pub fn filter_text(text: str, want: str) -> str {
+    let w = want.trim()
+    if w.is_empty() { return text.clone() }
+    if w.starts_with("$$") {
+        let found = follow_path(read_tree(text), w)
+        let .Some(v) = found else { return "Nothing is at $w." }
+        let json = v.encode()
+        return std.json.format_pretty(json) ?? json
+    }
+    let small = lowercase(w)
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if lowercase(line).contains(small) { out.push(line.clone()) }
+    }
+    if out.is_empty() { "No line has $w." } else { std.text.join(out, "\n") }
+}
+
+priv fn follow_path(root: std.json.Value, path: str)
+    -> Option<std.json.Value>
+{
+    let v = root.clone()
+    let plain = path[1..path.len()].clone().replace("[", ".")
+        .replace("]", "").replace("'", "").replace("\"", "")
+    for part in plain.split(".") {
+        if part.is_empty() { continue }
+        let n: Option<u64> = try std.num.parse_u64(part)
+        if v.is_array() {
+            let .Some(i) = n else { return .None }
+            let .Some(x) = v.at_view(i) else { return .None }
+            v = x.to_owned()
+        } else {
+            let .Some(x) = v.get_view(part) else { return .None }
+            v = x.to_owned()
+        }
+    }
+    .Some(v)
+}
+
+// Cookies, in the file curl keeps them in.
+
+@derive(Eq)
+pub struct Cookie {
+    domain: str, path: str, name: str, value: str
+    secure: bool, http_only: bool, ends: i64
+}
+
+pub fn read_cookies(text: str) -> Vec<Cookie> {
+    let out: Vec<Cookie> = []
+    for raw in text.lines() {
+        let hidden = raw.starts_with("#HttpOnly_")
+        if raw.starts_with("#") && !hidden { continue }
+        let line = if hidden {
+            raw[10..raw.len()].clone()
+        } else {
+            raw.clone()
+        }
+        let p = line.split("\t")
+        if p.len() < 7 { continue }
+        let ends: Option<i64> = try std.num.parse_i64(p[4])
+        out.push(Cookie {
+            domain: p[0].clone(), path: p[2].clone(), name: p[5].clone()
+            value: p[6].clone(), secure: p[3] == "TRUE", http_only: hidden
+            ends: ends ?? 0
+        })
+    }
+    out
+}
+
+/// The file without one of its cookies.
+pub fn drop_cookie(text: str, c: Cookie) -> str {
+    let out = ""
+    for raw in text.lines() {
+        let these = read_cookies(raw)
+        if these.len() == 1 && these[0] == c { continue }
+        out.push("$raw\n")
+    }
+    out
+}
+
+// Comparing.
+
+priv const COMPARE_MAX: u64 = 3000
+
+/// Two texts line by line, with `-` and `+` before what differs.
+pub fn compare(a: str, b: str) -> str {
+    let x = a.lines()
+    let y = b.lines()
+    let start: u64 = 0
+    while start < x.len() && start < y.len() && x[start] == y[start] {
+        start += 1
+    }
+    let xe = x.len()
+    let ye = y.len()
+    while xe > start && ye > start && x[xe - 1] == y[ye - 1] {
+        xe -= 1
+        ye -= 1
+    }
+    let n = xe - start
+    let m = ye - start
+    let out: Vec<str> = []
+    for i in 0..start { out.push("  ${x[i]}") }
+    if n > COMPARE_MAX || m > COMPARE_MAX {
+        for i in start..xe { out.push("- ${x[i]}") }
+        for i in start..ye { out.push("+ ${y[i]}") }
+    } else {
+        // How many lines the rest of each has in common.
+        let w = m + 1
+        let same = Vec.filled<u16>((n + 1) * w, 0)
+        for i in 0..n {
+            let r = n - 1 - i
+            for k in 0..m {
+                let c = m - 1 - k
+                same[r * w + c] = if x[start + r] == y[start + c] {
+                    same[(r + 1) * w + c + 1] + 1
+                } else {
+                    std.num.max(same[(r + 1) * w + c], same[r * w + c + 1])
+                }
+            }
+        }
+        let i: u64 = 0
+        let k: u64 = 0
+        while i < n || k < m {
+            if i < n && k < m && x[start + i] == y[start + k] {
+                out.push("  ${x[start + i]}")
+                i += 1
+                k += 1
+            } else if k == m || (i < n
+                && same[(i + 1) * w + k] >= same[i * w + k + 1])
+            {
+                out.push("- ${x[start + i]}")
+                i += 1
+            } else {
+                out.push("+ ${y[start + k]}")
+                k += 1
+            }
+        }
+    }
+    for i in xe..x.len() { out.push("  ${x[i]}") }
+    std.text.join(out, "\n")
+}
+
+/// A request and its reply as text to compare.
+pub fn visit_text(r: Request, reply: Reply) -> str {
+    let out = "${r.method} ${r.url}\n"
+    for kv in r.query {
+        if kv.live() { out.push("? ${kv.key}=${kv.value}\n") }
+    }
+    for kv in r.headers {
+        if kv.live() { out.push("${kv.key}: ${kv.value}\n") }
+    }
+    if !(r.body.kind is .None) { out.push("\n${r.body.text}\n") }
+    out.push("\n${reply.head}${reply.error}\n\n")
+    if reply.readable() is .Some((text, _)) { out.push(text) }
+    out
+}
+
+// GraphQL.
+
+pub const INTROSPECT: str = """
+    query { __schema { queryType { name } mutationType { name }
+    subscriptionType { name } types { kind name description fields { name
+    description args { name type { ...T } } type { ...T } } inputFields {
+    name type { ...T } } enumValues { name } possibleTypes { name } } } }
+    fragment T on __Type { kind name ofType { kind name ofType { kind name
+    ofType { kind name ofType { kind name } } } } }
+    """
+
+priv fn type_name(t: std.json.Value) -> str {
+    match text_of(t, "kind") {
+        "NON_NULL" => "${type_name(member(t, "ofType"))}!"
+        "LIST" => "[${type_name(member(t, "ofType"))}]"
+        _ => text_of(t, "name")
+    }
+}
+
+/// What a server said about its schema, in GraphQL's own way of writing it.
+pub fn graphql_schema(body: [u8]) -> Option<str> {
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(body, 60)
+    let root = member(member(read?, "data"), "__schema")
+    if root.is_null() { return .None }
+    let out = ""
+    let first: Vec<str> = []
+    for key in ["queryType", "mutationType", "subscriptionType"] {
+        first.push(text_of(member(root, key), "name"))
+    }
+    let blocks: Vec<str> = []
+    for t in list_of(root, "types") {
+        let name = text_of(t, "name")
+        if name.starts_with("__") { continue }
+        let kind = text_of(t, "kind")
+        let word = match kind {
+            "OBJECT" => "type"
+            "INTERFACE" => "interface"
+            "INPUT_OBJECT" => "input"
+            "ENUM" => "enum"
+            "UNION" => "union"
+            _ => continue
+        }
+        let b = ""
+        let about = text_of(t, "description").replace("\n", " ")
+        if !about.is_empty() { b.push("# $about\n") }
+        if kind == "UNION" {
+            let names: Vec<str> = []
+            for p in list_of(t, "possibleTypes") {
+                names.push(text_of(p, "name"))
+            }
+            b.push("union $name = ${std.text.join(names, " | ")}\n")
+        } else {
+            b.push("$word $name {\n")
+            for f in list_of(t, "fields") {
+                let args: Vec<str> = []
+                for a in list_of(f, "args") {
+                    let kind = type_name(member(a, "type"))
+                    args.push("${text_of(a, "name")}: $kind")
+                }
+                let given = if args.is_empty() { "" }
+                    else { "(${std.text.join(args, ", ")})" }
+                let kind = type_name(member(f, "type"))
+                b.push("  ${text_of(f, "name")}$given: $kind")
+                let about = text_of(f, "description").replace("\n", " ")
+                b.push(if about.is_empty() { "\n" } else { "  # $about\n" })
+            }
+            for f in list_of(t, "inputFields") {
+                let kind = type_name(member(f, "type"))
+                b.push("  ${text_of(f, "name")}: $kind\n")
+            }
+            for e in list_of(t, "enumValues") {
+                b.push("  ${text_of(e, "name")}\n")
+            }
+            b.push("}\n")
+        }
+        // What can be asked for comes before everything else.
+        if first.contains(name) { out.push("$b\n") } else { blocks.push(b) }
+    }
+    .Some("$out${std.text.join(blocks, "\n")}")
+}

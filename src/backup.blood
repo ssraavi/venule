@@ -1,0 +1,604 @@
+/// Whole workspaces in a file: encrypted for a backup, or as readable files
+/// in a folder for Git. Also moves a Restman database over.
+namespace venule
+
+priv const MAGIC: str = "VENULE-BACKUP-1\n"
+priv const ROUNDS: u32 = 600_000
+/// The shortest password a backup takes.
+pub const PASSWORD_MIN: u64 = 8
+
+@derive(std.Json)
+priv struct SavedItem { name: str, request: Request }
+
+@derive(std.Json)
+priv struct SavedFolder {
+    name: str, parent: i64, auth: Auth, vars: Vec<Kv>, items: Vec<SavedItem>
+}
+
+@derive(std.Json)
+priv struct SavedEnvironment { name: str, vars: Vec<Kv> }
+
+@derive(std.Json)
+priv struct SavedExtra { kind: str, name: str, data: str }
+
+@derive(std.Json)
+priv struct SavedWorkspace {
+    name: str
+    vars: Vec<Kv>
+    transport: Transport
+    folders: Vec<SavedFolder>
+    environments: Vec<SavedEnvironment>
+    extras: Vec<SavedExtra>
+}
+
+/// A folder of the database and all below it, in the order of an import.
+pub fn Store.collect(mut s: Store, workspace: i64, top: Option<i64>)
+    -> Vec<Folder> needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let rows = s.folders(workspace)?
+    let places = Map.new<i64, u64>()
+    let out: Vec<Folder> = []
+    let grown = true
+    while grown {
+        grown = false
+        for f in rows {
+            if places.contains(f.id) { continue }
+            let up = f.parent ?? 0
+            let first = top == .Some(f.id) || (top is .None && up == 0)
+            let parent = if first {
+                Option<u64>.None
+            } else {
+                places.lookup(up)
+            }
+            if !first && parent is .None { continue }
+            places.insert(f.id, out.len())
+            out.push(Folder {
+                name: f.name.clone(), parent, auth: f.auth.clone()
+                vars: f.vars.clone(), items: []
+            })
+            grown = true
+        }
+    }
+    for r in s.requests(workspace)? {
+        let .Some(at) = places.lookup(r.folder) else { continue }
+        let request = s.request(r.id)?
+        out[at].items.push(Item { name: r.name.clone(), request })
+    }
+    out
+}
+
+/// Everything in the database, secrets too, as JSON.
+priv fn Store.everything(mut s: Store) -> str
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let out: Vec<SavedWorkspace> = []
+    for w in s.workspaces()? {
+        let folders: Vec<SavedFolder> = []
+        for f in s.collect(w.id, .None)? {
+            let items: Vec<SavedItem> = []
+            for i in f.items {
+                items.push(SavedItem {
+                    name: i.name.clone(), request: i.request.clone()
+                })
+            }
+            let parent: i64 = if f.parent is .Some(p) {
+                p.to_i64()
+            } else {
+                -1
+            }
+            folders.push(SavedFolder {
+                name: f.name.clone(), parent, auth: f.auth.clone()
+                vars: f.vars.clone(), items
+            })
+        }
+        let environments: Vec<SavedEnvironment> = []
+        for e in s.environments(w.id)? {
+            environments.push(SavedEnvironment {
+                name: e.name.clone(), vars: e.vars.clone()
+            })
+        }
+        let extras: Vec<SavedExtra> = []
+        for kind in ["mock", "plugin"] {
+            for e in s.extras(w.id, kind)? {
+                extras.push(SavedExtra {
+                    kind: kind.clone(), name: e.name.clone()
+                    data: e.data.clone()
+                })
+            }
+        }
+        out.push(SavedWorkspace {
+            name: w.name.clone(), vars: s.workspace_vars(w.id)?.0
+            transport: s.transport(w.id)?, folders, environments, extras
+        })
+    }
+    std.json.encode(out)
+}
+
+priv fn key_of(password: str, salt: [u8]) -> [u8; 32] fails { Refused } {
+    let made: Option<Vec<u8>> = try std.crypto.pbkdf2_hmac_sha256(
+        std.bytes.of_str(password), salt, ROUNDS, 32,
+    )
+    let .Some(made) = made else {
+        fail Refused { why: "That password can't be used" }
+    }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = made[i] }
+    key
+}
+
+/// Encrypts text with a password. `random` is 28 fresh random bytes.
+pub fn lock_text(text: str, password: str, random: [u8]) -> Vec<u8>
+    fails { Refused }
+{
+    if password.len() < PASSWORD_MIN {
+        fail Refused { why: "Use a password of at least 8 characters" }
+    }
+    let key = key_of(password, random[0..16])?
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12u64 { nonce[i] = random[16 + i] }
+    let out = std.bytes.Bytes.new()
+    out.push_str(MAGIC)
+    out.push_bytes(random[0..28])
+    let done: Option<()> = try std.crypto.chacha20_poly1305_seal(
+        key, nonce, std.bytes.of_str(MAGIC), std.bytes.of_str(text), mut out,
+    )
+    if done is .None { fail Refused { why: "The backup is too large" } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn unlock_text(data: [u8], password: str) -> str fails { Refused } {
+    let head = MAGIC.len()
+    if data.len() < head + 28
+        || std.text.from_utf8_lossy(data[0..head]) != MAGIC
+    {
+        fail Refused { why: "This isn't a Venule backup" }
+    }
+    let key = key_of(password, data[head..head + 16])?
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12u64 { nonce[i] = data[head + 16 + i] }
+    let out = std.bytes.Bytes.new()
+    let done: Option<()> = try std.crypto.chacha20_poly1305_open(
+        key, nonce, std.bytes.of_str(MAGIC), data[head + 28..data.len()],
+        mut out,
+    )
+    if done is .None {
+        fail Refused { why: "The password is wrong, or the file is damaged" }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn Store.back_up(mut s: Store, path: str, password: str)
+    needs { std.sys.Fs, std.sys.Random, Vault }
+    fails { bsqlite.Error, Refused }
+{
+    let random: Option<Vec<u8>> = try std.sys.Random.bytes(28)
+    let .Some(random) = random else {
+        fail Refused { why: "This computer gives no random numbers" }
+    }
+    let data = lock_text(s.everything()?, password, random)?
+    let done: Option<()> = try std.sys.Fs.write(path, data)
+    if done is .None { fail Refused { why: "Could not write $path" } }
+}
+
+/// Adds the workspaces of a backup beside the ones here. Gives their number.
+pub fn Store.restore(mut s: Store, path: str, password: str) -> u64
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
+{
+    let data: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(data) = data else {
+        fail Refused { why: "Could not read $path" }
+    }
+    let text = unlock_text(data, password)?
+    let read: Option<Vec<SavedWorkspace>> =
+        try std.json.decode<Vec<SavedWorkspace>>(text)
+    let .Some(all) = read else {
+        fail Refused { why: "The backup is from a newer Venule" }
+    }
+    for w in all {
+        let id = s.add_workspace(w.name)?
+        s.save_workspace_vars(id, w.vars)?
+        s.save_transport(id, w.transport)?
+        let got = Imported {}
+        for f in w.folders {
+            let items: Vec<Item> = []
+            for i in f.items {
+                items.push(Item {
+                    name: i.name.clone(), request: i.request.clone()
+                })
+            }
+            let parent: Option<u64> =
+                if f.parent < 0 { .None } else { .Some(f.parent.to_u64()) }
+            got.folders.push(Folder {
+                name: f.name.clone(), parent, auth: f.auth.clone()
+                vars: f.vars.clone(), items
+            })
+        }
+        for e in w.environments {
+            got.environments.push((e.name.clone(), e.vars.clone()))
+        }
+        s.import(id, got)?
+        for e in w.extras { let _ = s.add_extra(id, e.kind, e.name, e.data)? }
+    }
+    all.len()
+}
+
+// A folder of readable files.
+
+priv const COLLECTION_END: str = ".postman_collection.json"
+priv const ENVIRONMENT_END: str = ".postman_environment.json"
+
+/// Writes a workspace as Postman files, one for each top folder and
+/// environment, without secrets. Files of things that are gone go too.
+pub fn Store.sync_out(mut s: Store, workspace: i64, folder: str)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
+{
+    let made: Option<()> = try std.sys.Fs.make_dir_all(folder)
+    if made is .None { fail Refused { why: "Could not open $folder" } }
+    let wanted = Set.new<str>()
+    for f in s.folders(workspace)? {
+        if f.parent is .Some(_) { continue }
+        let text = export_postman(s.collect(workspace, .Some(f.id))?)
+        let name = free_file(plain_name(f.name), COLLECTION_END, mut wanted)
+        write_if_new(std.path.join(folder, name), text)?
+    }
+    for e in s.environments(workspace)? {
+        let text = export_environment(e.name, e.vars)
+        let name = free_file(plain_name(e.name), ENVIRONMENT_END, mut wanted)
+        write_if_new(std.path.join(folder, name), text)?
+    }
+    let files: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    for f in files ?? [] {
+        let ours = f.name.ends_with(COLLECTION_END)
+            || f.name.ends_with(ENVIRONMENT_END)
+        if ours && !wanted.contains(f.name) {
+            let _ = try std.sys.Fs.remove(std.path.join(folder, f.name))
+        }
+    }
+}
+
+priv fn free_file(name: str, end: str, mut taken: Set<str>) -> str {
+    let n: u64 = 1
+    while true {
+        let file = if n == 1 { "$name$end" } else { "$name $n$end" }
+        if taken.insert(file.clone()) { return file }
+        n += 1
+    }
+    ""
+}
+
+priv fn write_if_new(path: str, text: str)
+    needs { std.sys.Fs } fails { Refused }
+{
+    let old: Option<str> = try std.sys.Fs.read_text(path)
+    if old == .Some(text.clone()) { return }
+    let done: Option<()> = try std.sys.write_text(path, text)
+    if done is .None { fail Refused { why: "Could not write $path" } }
+}
+
+pub fn export_environment(name: str, vars: Vec<Kv>) -> str {
+    let rows: Vec<str> = []
+    for kv in vars {
+        let value = if kv.secret { "" } else { kv.value.clone() }
+        let row = "{\"key\":${json_text(kv.key)},\"value\":"
+        row.push("${json_text(value)},\"enabled\":${kv.on}")
+        if kv.secret { row.push(",\"type\":\"secret\"") }
+        row.push("}")
+        rows.push(row)
+    }
+    let out = "{\"name\":${json_text(name)},\"values\":["
+    out.push("${std.text.join(rows, ",")}],")
+    out.push("\"_postman_variable_scope\":\"environment\"}")
+    std.json.format_pretty(out) ?? out
+}
+
+/// Reads the files of a folder in. A collection or environment here with the
+/// same name is replaced, but keeps the secrets that files don't hold.
+pub fn Store.sync_in(mut s: Store, workspace: i64, folder: str) -> u64
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
+{
+    let files: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let .Some(files) = files else {
+        fail Refused { why: "Could not open $folder" }
+    }
+    let n: u64 = 0
+    for f in files {
+        let ours = f.name.ends_with(COLLECTION_END)
+            || f.name.ends_with(ENVIRONMENT_END)
+        if !ours { continue }
+        let text: Option<str> =
+            try std.sys.Fs.read_text(std.path.join(folder, f.name))
+        let .Some(got) = import_postman(text ?? "") else { continue }
+        if !got.folders.is_empty() { s.replace_folder(workspace, mut got)? }
+        for i in 0..got.environments.len() {
+            let name = got.environments[i].0.clone()
+            for e in s.environments(workspace)? {
+                if e.name != name { continue }
+                keep_vars(mut got.environments[i].1, e.vars)
+                let on = s.workspace_vars(workspace)?.1 == .Some(e.id)
+                s.save_environment(Environment {
+                    id: e.id, name: name.clone()
+                    vars: got.environments[i].1.clone()
+                })?
+                if on { s.use_environment(workspace, .Some(e.id))? }
+                name = ""
+                break
+            }
+            if !name.is_empty() {
+                let vars = got.environments[i].1.clone()
+                let _ = s.add_environment(workspace, name, vars)?
+            }
+        }
+        got.environments = []
+        s.import(workspace, got)?
+        n += 1
+    }
+    n
+}
+
+priv fn keep_vars(mut fresh: Vec<Kv>, old: Vec<Kv>) {
+    for kv in mut fresh {
+        for o in old {
+            if kv.key == o.key && o.secret && kv.value.is_empty() {
+                kv.value = o.value.clone()
+                kv.secret = true
+            }
+        }
+    }
+}
+
+priv fn keep_auth(mut fresh: Auth, old: Auth) {
+    if fresh.kind != old.kind { return }
+    if fresh.secret.is_empty() { fresh.secret = old.secret.clone() }
+    if fresh.session.is_empty() { fresh.session = old.session.clone() }
+    if fresh.password.is_empty() { fresh.password = old.password.clone() }
+    if fresh.refresh.is_empty() { fresh.refresh = old.refresh.clone() }
+}
+
+priv fn Store.replace_folder(mut s: Store, workspace: i64, mut got: Imported)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let all = s.folders(workspace)?
+    for f in all {
+        if f.parent is .Some(_) || f.name != got.folders[0].name { continue }
+        let old = s.collect(workspace, .Some(f.id))?
+        for i in 0..got.folders.len() {
+            let path = trail(got.folders, i)
+            for k in 0..old.len() {
+                if trail(old, k) != path { continue }
+                keep_auth(mut got.folders[i].auth, old[k].auth)
+                keep_vars(mut got.folders[i].vars, old[k].vars)
+                for item in mut got.folders[i].items {
+                    for o in old[k].items {
+                        if o.name == item.name {
+                            keep_auth(mut item.request.auth, o.request.auth)
+                        }
+                    }
+                }
+            }
+        }
+        let inside: Vec<i64> = [f.id]
+        let at: u64 = 0
+        while at < inside.len() {
+            for c in all {
+                if c.parent == .Some(inside[at]) { inside.push(c.id) }
+            }
+            at += 1
+        }
+        s.remove_folder(f.id, inside)?
+        return
+    }
+}
+
+/// The names of a folder and those around it.
+priv fn trail(folders: Vec<Folder>, at: u64) -> str {
+    let out = folders[at].name.clone()
+    let next = folders[at].parent
+    while next is .Some(i) {
+        out = "${folders[i].name}\n$out"
+        next = folders[i].parent
+    }
+    out
+}
+
+// Restman.
+
+/// The text of a secret that Restman kept in the keychain.
+priv const MASK: str = "••••••••"
+
+priv fn unmasked(v: std.json.Value, key: str, mut lost: u64) -> str {
+    let text = text_of(v, key)
+    if text == MASK { lost += 1; "" } else { text }
+}
+
+priv fn restman_auth(text: str, mut lost: u64) -> Auth {
+    let v = read_tree(text)
+    if text_of(v, "mode") == "inherit" { return Auth {} }
+    match text_of(v, "type") {
+        "bearer" => Auth {
+            kind: .Bearer, secret: unmasked(v, "token", mut lost)
+            prefix: if v.get_view("prefix") is .Some(_) {
+                text_of(v, "prefix")
+            } else { "Bearer" }
+        }
+        "basic" => Auth {
+            kind: .Basic, name: text_of(v, "username")
+            secret: unmasked(v, "password", mut lost)
+        }
+        "api_key" => Auth {
+            kind: .ApiKey, name: text_of(v, "key")
+            secret: unmasked(v, "value", mut lost)
+            in_query: text_of(v, "location") == "query"
+        }
+        "aws_sig_v4" => Auth {
+            kind: .Aws, name: text_of(v, "accessKey")
+            secret: unmasked(v, "secretKey", mut lost)
+            area: text_of(v, "region"), service: text_of(v, "service")
+            session: unmasked(v, "sessionToken", mut lost)
+        }
+        "o_auth2" => Auth {
+            kind: .OAuth, name: text_of(v, "clientId")
+            secret: unmasked(v, "clientSecret", mut lost)
+            auth_url: text_of(v, "authUrl"), token_url: text_of(v, "tokenUrl")
+            scope: text_of(v, "scope"), user: text_of(v, "username")
+            password: unmasked(v, "password", mut lost)
+            refresh: unmasked(v, "refreshToken", mut lost)
+            grant: match text_of(v, "grantType") {
+                "authorization_code" => .Code
+                "password" => .Password
+                "refresh_token" => .Refresh
+                _ => .Client
+            }
+        }
+        _ => Auth { kind: .None }
+    }
+}
+
+priv fn restman_rows(v: std.json.Value) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    let i: u64 = 0
+    while v.at_view(i) is .Some(row) {
+        let name = text_of(row, "name")
+        if name.is_empty() { name = text_of(row, "key") }
+        let kv = Kv.of(name, text_of(row, "value"))
+        kv.on = member(row, "enabled").as_bool() ?? true
+        kv.file = member(row, "isFile").as_bool() ?? false
+        out.push(kv)
+        i += 1
+    }
+    out
+}
+
+priv fn restman_body(text: str) -> Body {
+    let v = read_tree(text)
+    let d = member(v, "data")
+    match text_of(v, "mode") {
+        "json" => Body { kind: .Json, text: text_of(v, "data") }
+        "raw" => Body { kind: .Text, text: text_of(d, "content") }
+        "urlEncoded" => Body { kind: .Form, fields: restman_rows(d) }
+        "formData" => Body { kind: .Multipart, fields: restman_rows(d) }
+        "binary" => Body { kind: .File, path: text_of(d, "path") }
+        "graphql" => Body {
+            kind: .Graphql, text: text_of(d, "query")
+            variables: text_of(d, "variables")
+        }
+        _ => Body {}
+    }
+}
+
+priv fn restman_vars(
+    mut db: bsqlite.Database, place: str, id: str, mut lost: u64,
+) -> Vec<Kv> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = "SELECT key, value, is_secret, enabled FROM variables WHERE "
+    sql.push(if place.is_empty() {
+        "workspace_id IS NULL AND collection_id IS NULL "
+    } else { "$place = ? " })
+    if place.is_empty() { sql.push("AND environment_id IS NULL ") }
+    sql.push("ORDER BY sort_order")
+    let vals: Vec<bsqlite.OwnedVal> =
+        if place.is_empty() { [] } else { [txt(id)] }
+    let rows = db.query_params(sql, vals)?
+    let out: Vec<Kv> = []
+    for i in 0..rows.len() {
+        let kv = Kv.of(text_at(rows, i, 0), text_at(rows, i, 1))
+        kv.secret = int_at(rows, i, 2) != 0
+        kv.on = int_at(rows, i, 3) != 0
+        if kv.secret { lost += 1 }
+        out.push(kv)
+    }
+    out
+}
+
+/// Whether a file is a database of Restman's.
+pub fn is_database(path: str) -> bool needs { std.sys.Fs } {
+    let data: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(data) = data else { return false }
+    data.len() > 16
+        && std.text.from_utf8_lossy(data.view_of()[0..15]) == "SQLite format 3"
+}
+
+/// Copies every workspace out of a Restman database, which stays as it is.
+/// Gives the number of requests, and of secrets left in Restman's keychain.
+pub fn Store.import_restman(mut s: Store, path: str) -> (u64, u64)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let lost: u64 = 0
+    let count: u64 = 0
+    let general = restman_vars(mut db, "", "", mut lost)?
+    let spaces = db.query(
+        "SELECT id, name FROM workspaces ORDER BY created_at")?
+    for w in 0..spaces.len() {
+        let id = text_at(spaces, w, 0)
+        let mine = s.add_workspace(text_at(spaces, w, 1))?
+        let vars = general.clone()
+        for kv in restman_vars(mut db, "workspace_id", id, mut lost)? {
+            vars.push(kv.clone())
+        }
+        s.save_workspace_vars(mine, vars)?
+        let got = Imported {}
+        let sql = "SELECT id, parent_id, name, auth_json FROM collections "
+        sql.push("WHERE workspace_id = ? ORDER BY sort_order, name")
+        let rows = db.query_params(sql, [txt(id)])?
+        let places = Map.new<str, u64>()
+        let grown = true
+        while grown {
+            grown = false
+            for i in 0..rows.len() {
+                let own = text_at(rows, i, 0)
+                let up = text_at(rows, i, 1)
+                if places.contains(own) { continue }
+                let parent = places.lookup(up)
+                if !up.is_empty() && parent is .None { continue }
+                places.insert(own.clone(), got.folders.len())
+                got.folders.push(Folder {
+                    name: text_at(rows, i, 2), parent
+                    auth: restman_auth(text_at(rows, i, 3), mut lost)
+                    vars: restman_vars(mut db, "collection_id", own, mut lost)?
+                    items: []
+                })
+                grown = true
+            }
+        }
+        let sql = "SELECT r.collection_id, r.name, r.method, r.url, "
+        sql.push("r.headers_json, r.query_json, r.body_json, r.options_json, ")
+        sql.push("r.auth_json, r.pre_request_script, r.post_response_script ")
+        sql.push(
+            "FROM requests r JOIN collections c ON c.id = r.collection_id ")
+        sql.push("WHERE c.workspace_id = ? ORDER BY r.sort_order")
+        let rows = db.query_params(sql, [txt(id)])?
+        for i in 0..rows.len() {
+            let .Some(at) = places.lookup(text_at(rows, i, 0)) else {
+                continue
+            }
+            let o = read_tree(text_at(rows, i, 7))
+            let wait: Option<u64> =
+                try std.num.parse_u64(text_of(o, "timeoutSecs"))
+            got.folders[at].items.push(Item {
+                name: text_at(rows, i, 1), request: Request {
+                    method: text_at(rows, i, 2), url: text_at(rows, i, 3)
+                    headers: restman_rows(read_tree(text_at(rows, i, 4)))
+                    query: restman_rows(read_tree(text_at(rows, i, 5)))
+                    body: restman_body(text_at(rows, i, 6))
+                    options: Options {
+                        timeout_s: wait ?? 30
+                        follow: member(o, "followRedirects").as_bool() ?? true
+                        verify: member(o, "verifySsl").as_bool() ?? true
+                    }
+                    auth: restman_auth(text_at(rows, i, 8), mut lost)
+                    pre: text_at(rows, i, 9), post: text_at(rows, i, 10)
+                }
+            })
+            count += 1
+        }
+        let sql = "SELECT id, name FROM environments WHERE workspace_id = ?"
+        let rows = db.query_params(sql, [txt(id)])?
+        for i in 0..rows.len() {
+            let own = text_at(rows, i, 0)
+            let vars = restman_vars(mut db, "environment_id", own, mut lost)?
+            got.environments.push((text_at(rows, i, 1), vars))
+        }
+        s.import(mine, got)?
+    }
+    (count, lost)
+}

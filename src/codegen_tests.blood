@@ -1,0 +1,31 @@
+namespace venule
+
+/// Writes every language's code to `VENULE_CODE`, for real tools to check.
+test "code is written for every language and body" {
+    let base = Call {
+        method: "POST", url: "http://127.0.0.1:8765/x?a=1"
+        headers: [("X-A", "it's \"$$HOME\" #{x}")]
+    }
+    let multi: Payload = .Multipart {
+        fields: [Kv.of("a", "1"), Kv { file: true, ..Kv.of("f",
+            "/tmp/v.txt") }]
+    }
+    let all: Vec<Payload> = [
+        .None, .Text { text: "{\"a\":\"é'\\\\\"}\n" }
+        .File { path: "/tmp/v.txt" }, move multi
+    ]
+    provide { std.sys.Host } {
+        let to = std.sys.Env.var("VENULE_CODE")
+        for i in 0..all.len() {
+            let c = Call { payload: all[i].clone(), ..base.clone() }
+            for k in 0..LANGS.len() {
+                let code = c.code(LANGS[k])
+                assert code.contains("127.0.0.1:8765/x?a=1")
+                assert code.contains("X-A")
+                if to is .Some(dir) {
+                    std.sys.write_text("$dir/$i-$k", code)?
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,289 @@
+/// Small servers on this computer that answer with what they are told to.
+namespace venule
+
+priv const HEAD_MAX: u64 = 65_536
+priv const BODY_MAX: u64 = 10_000_000
+priv const CONNECTIONS_MAX: u64 = 200
+priv const HITS_KEPT: u64 = 200
+
+/// An answer, and what a request has to look like to get it. The first rule
+/// that fits is used.
+@derive(Eq, std.Json)
+pub struct MockRule {
+    on: bool = true
+    /// Any method, if this is empty.
+    method: str = ""
+    /// `/users/:id` fits any one part there, and `*` at the end fits the rest.
+    path: str = "/"
+    query: Vec<Kv> = []
+    needs: Vec<Kv> = []
+    /// Text the body has to hold.
+    contains: str = ""
+    status: str = "200"
+    headers: Vec<Kv> = []
+    body: str = ""
+    delay_ms: str = "0"
+}
+
+/// A request that a server got.
+@derive(Eq)
+pub struct Hit { method: str, target: str, status: u64 }
+
+priv struct Asked { method: str, target: str, headers: Vec<Kv>, body: str }
+
+priv linear struct Guest {
+    fd: std.os.Fd
+    got: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64
+    /// When to answer, in nanoseconds.
+    due: i64
+    answered: bool
+    born: i64
+}
+
+pub linear struct MockServer {
+    fd: std.os.Fd
+    port: u16
+    rules: Vec<MockRule>
+    guests: Vec<Guest>
+    hits: Vec<Hit>
+}
+
+/// Starts a server that only this computer can reach. Port 0 takes any.
+pub fn MockServer.start(port: u16, rules: Vec<MockRule>) -> MockServer
+    needs { std.sys.Net } fails { std.sys.IoError }
+{
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port)
+    let fd = std.sys.Net.listen(at, std.sys.ListenOptions {})?
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let real: Option<u16> = try std.sys.Net.local_port(fd)
+    MockServer {
+        fd: move fd, port: real ?? port, rules: rules.clone()
+        guests: Vec.new_linear<Guest>(), hits: []
+    }
+}
+
+priv fn Guest.close(move g: Guest) needs { std.sys.Net } {
+    let Guest { fd, .. } = move g
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn MockServer.stop(move m: MockServer) needs { std.sys.Net } {
+    let MockServer { fd, guests, .. } = move m
+    std.sys.Net.close_quiet(move fd)
+    close_all(move guests)
+}
+
+priv fn close_all(move guests: Vec<Guest>) needs { std.sys.Net } {
+    while move (try guests.pop_linear()).ok() is .Some(g) {
+        Guest.close(move g)
+    }
+    match move Vec.into_empty(move guests) {
+        .Ok(_) => {}
+        .Err(more) => close_all(move more)
+    }
+}
+
+/// The names in a path that fits a pattern, or nothing if it doesn't.
+pub fn fit_path(pattern: str, path: str) -> Option<Map<str, str>> {
+    let names = Map.new<str, str>()
+    let want = pattern.split("/")
+    let have = path.split("/")
+    for i in 0..want.len() {
+        if want[i] == "*" && i + 1 == want.len() { return .Some(names) }
+        if i >= have.len() { return .None }
+        if want[i].starts_with(":") && want[i].len() > 1 {
+            if have[i].is_empty() { return .None }
+            let name = want[i][1..want[i].len()].clone()
+            names.insert(name, decoded(have[i].clone()))
+        } else if want[i] != have[i] { return .None }
+    }
+    if have.len() == want.len() { .Some(names) } else { .None }
+}
+
+priv fn holds(have: Vec<Kv>, want: Vec<Kv>, loose: bool) -> bool {
+    for w in want {
+        if !w.live() { continue }
+        let found = false
+        for h in have {
+            let same = if loose { same_name(h.key, w.key) }
+                else { h.key == w.key }
+            if same && (w.value.is_empty() || h.value == w.value) {
+                found = true
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+/// Finds the rule for a request, and the names its path fills in.
+priv fn pick_rule(rules: Vec<MockRule>, a: Asked)
+    -> Option<(MockRule, Map<str, str>)>
+{
+    let mark = a.target.find("?") ?? a.target.len()
+    let path = a.target[0..mark].clone()
+    let query = if mark == a.target.len() { "" }
+        else { a.target[mark + 1..a.target.len()].clone() }
+    for r in rules {
+        if !r.on { continue }
+        if !r.method.is_empty() && !same_name(r.method, a.method) { continue }
+        let .Some(names) = fit_path(r.path, path) else { continue }
+        if !holds(pairs_of(query), r.query, false) { continue }
+        if !holds(a.headers, r.needs, true) { continue }
+        if !r.contains.is_empty() && !a.body.contains(r.contains) { continue }
+        for kv in pairs_of(query) {
+            if !names.contains(kv.key) {
+                names.insert(kv.key.clone(), kv.value.clone())
+            }
+        }
+        return .Some((r.clone(), names))
+    }
+    .None
+}
+
+/// Reads a whole request, or nothing if more has to come.
+priv fn read_request(got: [u8]) -> Option<Asked> {
+    let text = std.text.from_utf8_lossy(got)
+    let end = text.find("\r\n\r\n") ?? text.len()
+    if end == text.len() { return .None }
+    let lines = text[0..end].clone().split("\r\n")
+    let first = lines[0].split(" ")
+    let headers: Vec<Kv> = []
+    let size: u64 = 0
+    let chunked = false
+    for i in 1..lines.len() {
+        let colon = lines[i].find(":") ?? 0
+        if colon == 0 { continue }
+        let line = lines[i].clone()
+        let kv = Kv.of(line[0..colon].trim(),
+            line[colon + 1..line.len()].trim())
+        if same_name(kv.key, "content-length") {
+            let n: Option<u64> = try std.num.parse_u64(kv.value)
+            size = n ?? 0
+        }
+        if same_name(kv.key, "transfer-encoding") { chunked = true }
+        headers.push(kv)
+    }
+    let start = std.bytes.of_str(text[0..end + 4]).len()
+    let rest = got[start..got.len()]
+    if chunked {
+        let all = std.text.from_utf8_lossy(rest)
+        if !all.contains("0\r\n\r\n") { return .None }
+    } else if rest.len() < size { return .None }
+    .Some(Asked {
+        method: first[0].clone()
+        target: if first.len() > 1 { first[1].clone() } else { "/" }
+        headers, body: std.text.from_utf8_lossy(rest)
+    })
+}
+
+priv fn number(text: str, otherwise: u64) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(text.trim())
+    n ?? otherwise
+}
+
+priv fn answer_text(r: MockRule, names: Map<str, str>, head: bool) -> str {
+    let body = fill(r.body, names)
+    let status = std.num.clamp(number(r.status, 200), 100, 599)
+    let out = "HTTP/1.1 $status Mock\r\nConnection: close\r\n"
+    let typed = false
+    for kv in r.headers {
+        if !kv.live() || same_name(kv.key, "content-length") { continue }
+        if same_name(kv.key, "content-type") { typed = true }
+        out.push("${one_line(kv.key)}: ${one_line(fill(kv.value, names))}\r\n")
+    }
+    let start = body.trim()
+    if !typed && !body.is_empty() {
+        let json = start.starts_with("{") || start.starts_with("[")
+        let kind = if json { "application/json" } else { "text/plain" }
+        out.push("Content-Type: $kind; charset=utf-8\r\n")
+    }
+    out.push("Content-Length: ${body.len()}\r\n\r\n")
+    if !head { out.push(body) }
+    out
+}
+
+/// Takes in and answers what it can without waiting. Says if there is news.
+pub fn MockServer.pump(mut m: MockServer, now: i64) -> bool
+    needs { std.sys.Net }
+{
+    let before = m.hits.len()
+    let fresh = false
+    while m.guests.len() < CONNECTIONS_MAX {
+        let next: Option<std.os.Fd> =
+            try std.sys.Net.accept_nonblocking(m.fd)
+        let .Some(fd) = move next else { break }
+        m.guests.push_linear(Guest {
+            fd: move fd, got: std.bytes.Bytes.new()
+            out: std.bytes.Bytes.new(), sent: 0, due: 0, answered: false
+            born: now
+        })
+    }
+    let left = Vec.new_linear<Guest>()
+    while move (try m.guests.pop_linear()).ok() is .Some(g) {
+        if m.serve(mut g, now) { left.push_linear(move g) }
+        else { Guest.close(move g) }
+    }
+    close_all(std.mem.replace(mut m.guests, move left))
+    if m.hits.len() != before { fresh = true }
+    if m.hits.len() > HITS_KEPT { m.hits = m.hits.slice(100, m.hits.len()) }
+    fresh
+}
+
+/// Goes on with one connection. Says whether to keep it.
+priv fn MockServer.serve(mut m: MockServer, mut g: Guest, now: i64) -> bool
+    needs { std.sys.Net }
+{
+    // A browser can open a connection and never use it.
+    if now - g.born > 120_000_000_000 { return false }
+    if !g.answered {
+        let r: Result<u64, std.sys.IoError> =
+            try std.sys.Net.recv_upto(g.fd, mut g.got, HEAD_MAX)
+        match r {
+            .Ok(n) => if n == 0 { return false }
+            .Err(e) => if !(e.kind is .WouldBlock) { return false }
+        }
+        if g.got.len() > BODY_MAX { return false }
+        let .Some(a) = read_request(g.got) else { return true }
+        g.answered = true
+        let missing = MockRule {
+            status: "404", body: "{\"error\": \"No mock rule fits this\"}"
+        }
+        let (rule, names) = pick_rule(m.rules, a)
+            ?? (missing, Map.new<str, str>())
+        g.due = now + number(rule.delay_ms, 0).to_i64() * 1_000_000
+        g.out.push_str(answer_text(rule, names, a.method == "HEAD"))
+        m.hits.push(Hit {
+            method: a.method, target: a.target
+            status: number(rule.status, 200)
+        })
+    }
+    if now < g.due { return true }
+    let n: Result<u64, std.sys.IoError> =
+        try std.sys.Net.send_from(g.fd, g.out, g.sent)
+    match n {
+        .Ok(n) => g.sent += n
+        .Err(e) => if !(e.kind is .WouldBlock) { return false }
+    }
+    if g.sent < g.out.len() { return true }
+    let _ = try std.sys.Net.shutdown_write(g.fd)
+    false
+}
+
+/// Rules that answer the requests of some folders.
+pub fn rules_for(folders: Vec<Folder>) -> Vec<MockRule> {
+    let out: Vec<MockRule> = []
+    for f in folders {
+        for item in f.items {
+            let (_, path) = split_path(item.request.url)
+            out.push(MockRule {
+                method: item.request.method.clone()
+                path: path.replace("{", ":").replace("}", "")
+                body: "{\"mock\": ${json_text(item.name)}}"
+            })
+        }
+    }
+    out
+}

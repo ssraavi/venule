@@ -1,0 +1,773 @@
+/// What happens when something is clicked, typed or sent.
+namespace venule.app
+
+priv const SAVE_AFTER_MS: i64 = 1000
+priv const PASTED_LEN: u64 = 8
+
+/// Reads everything about the current workspace.
+pub fn App.reload(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.transport = venule.Transport {}
+    s.workspaces = db.workspaces()?
+    let known = false
+    for w in s.workspaces { if w.id == s.workspace { known = true } }
+    if !known { s.workspace = s.workspaces[0].id }
+    let (vars, on) = db.workspace_vars(s.workspace)?
+    s.workspace_vars = vars
+    s.environment = on
+    s.environments = db.environments(s.workspace)?
+    s.visits = db.visits(s.workspace)?
+    s.transport = db.transport(s.workspace)?
+    s.mocks = db.extras(s.workspace, "mock")?
+    s.plugins = db.extras(s.workspace, "plugin")?
+    let sync = db.setting("sync/${s.workspace}")?
+    s.sync_live = sync.starts_with("live ")
+    s.sync = if s.sync_live { sync[5..sync.len()].clone() } else { sync }
+    s.relist(mut db)?
+}
+
+fn App.relist(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.folders = db.folders(s.workspace)?
+    s.requests = db.requests(s.workspace)?
+    s.arrange()
+}
+
+pub fn App.start(mut db: venule.Store, home: str) -> App
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let s = App { home: home.clone() }
+    let last: Option<i64> = try std.num.parse_i64(db.setting("workspace")?)
+    s.workspace = last ?? 0
+    s.reload(mut db)?
+    s.open_tabs(mut db)?
+    s
+}
+
+fn trouble_of(e: bsqlite.Error) -> str {
+    match e {
+        .Busy => "The database is in use. Close the other Venule first."
+        .Full => "The disk is full."
+        _ => "The database refused that ($e)."
+    }
+}
+
+pub fn App.update(
+    mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: venule.Store,
+) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
+    std.sys.Random } {
+    let quit = msg is .Quit
+    let done: Result<(), bsqlite.Error> =
+        try s.handle(move msg, mut cmds, mut db)
+    if done is .Err(e) { s.trouble = trouble_of(e) }
+    else if db.lost_secret() {
+        s.trouble = "No keychain here. Secrets last until you quit."
+    }
+    if quit { cmds.quit() }
+}
+
+/// Notes that something was typed. What is saved is written shortly after.
+fn App.touched(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.dirty = true
+    s.sure = false
+    if !s.saving { cmds.after(std.time.millis(SAVE_AFTER_MS), .Autosave) }
+    s.saving = true
+}
+
+/// Writes what is open, if it has a place in the database.
+fn App.store(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if !s.dirty { return }
+    match s.page {
+        .Request => {
+            let .Some(id) = s.open else { return }
+            let r = s.edited_request()
+            let name = s.name.trim()
+            if name.is_empty() { name = r.title() }
+            db.save_request(id, name, r)?
+            for row in mut s.requests {
+                if row.id != id { continue }
+                row.name = name.clone()
+                row.method = r.method.clone()
+                row.url = r.url.clone()
+            }
+        }
+        .Folder(id) => if s.folder_at(id) is .Some(at) {
+            db.save_folder(s.folders[at])?
+        }
+        .Environment(id) => if s.environment_at(id) is .Some(at) {
+            db.save_environment(s.environments[at])?
+        }
+        .Workspace => {
+            db.save_workspace_vars(s.workspace, s.workspace_vars)?
+            db.save_transport(s.workspace, s.transport)?
+            let mark = if s.sync_live { "live " } else { "" }
+            db.set_setting("sync/${s.workspace}", "$mark${s.sync.trim()}")?
+            for w in s.workspaces {
+                if w.id == s.workspace { db.rename_workspace(w.id, w.name)? }
+            }
+        }
+        .Mock(id) => if extra_at(s.mocks, id) is .Some(at) {
+            db.save_extra(s.mocks[at])?
+            // A server that runs goes on with the new rules.
+            if s.mocks_on.contains(id) { s.mock_wishes.push((id, true)) }
+        }
+        .Plugin(id) => if extra_at(s.plugins, id) is .Some(at) {
+            let p = venule.Plugin.read(s.plugins[at].data)
+            p.source = s.source.text.clone()
+            s.plugins[at].data = std.json.encode(p)
+            db.save_extra(s.plugins[at])?
+        }
+        _ => {}
+    }
+    s.dirty = false
+    s.trouble = ""
+    if s.sync_live && !s.sync.is_empty() {
+        let done: Option<()> = try db.sync_out(s.workspace, s.sync)
+        if done is .None { s.trouble = "Could not write to the synced folder" }
+    }
+}
+
+/// Goes to another page, once what is on this one is safe.
+fn App.go(mut s: App, page: Page, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.store(mut db)?
+    s.dirty = false
+    s.sure = false
+    s.reveal = false
+    if page != s.page { s.report = "" }
+    s.page = page
+    s.menu = .None
+    match page {
+        .Folder(id) => s.folder = .Some(id)
+        .Cookies => s.load_cookies()
+        .Plugin(id) => if extra_at(s.plugins, id) is .Some(at) {
+            let p = venule.Plugin.read(s.plugins[at].data)
+            s.source = venule.Code.of(p.source, "js", true)
+        }
+        _ => {}
+    }
+}
+
+fn App.show(mut s: App, r: venule.Request) {
+    s.body = venule.Code.of(r.body.text, "json", true)
+    s.variables = venule.Code.of(r.body.variables, "json", true)
+    s.timeout = "${r.options.timeout_s}"
+    s.request = r.clone()
+    s.pre = venule.Code.of(r.pre, "js", true)
+    s.post = venule.Code.of(r.post, "js", true)
+    s.color_body()
+    s.ask = if !(r.body.kind is .None) { .Body }
+        else if r.query.is_empty() && !r.headers.is_empty() { .Headers }
+        else { .Params }
+    s.clear_reply()
+}
+
+priv fn App.color_body(mut s: App) {
+    let json = s.request.body.kind is .Json || s.request.method == "GRPC"
+    s.body.lang = if json { "json" } else { "" }
+}
+
+fn App.clear_reply(mut s: App) {
+    if s.tabs[s.tab].uid == s.task_uid { s.stop() }
+    s.outcome = .None
+    s.got = venule.Reply {}
+    s.tested = venule.Outcome {}
+    s.checks = venule.Code { editable: false }
+    s.filter = ""
+    s.failure = ""
+    s.reply = venule.Code { editable: false }
+    s.head = venule.Code { lang: "headers", editable: false }
+    if s.answer is .Snippet { s.answer = .Reply }
+}
+
+/// Shows what came back.
+pub fn App.show_reply(mut s: App, r: venule.Reply) {
+    s.got = r.clone()
+    s.failure = r.error.clone()
+    s.outcome = .Some(Facts {
+        status: r.status, micros: r.micros, bytes: r.body.len()
+    })
+    s.lay_out()
+    s.head = venule.Code.of(r.head, "headers", false)
+    if s.answer is .Snippet { s.answer = .Reply }
+}
+
+/// Shows the reply again, after its filter or view changed.
+fn App.lay_out(mut s: App) {
+    if s.hex {
+        s.reply = venule.Code.of(venule.hex_dump(s.got.body), "", false)
+        return
+    }
+    let .Some((text, lang)) = s.got.readable() else {
+        let size = venule.size_text(s.got.body.len())
+        let note = "This reply isn't text ($size). Hex shows its bytes."
+        s.reply = venule.Code.of(note, "", false)
+        return
+    }
+    s.reply = venule.Code.of(venule.filter_text(text, s.filter), lang, false)
+}
+
+fn App.show_checks(mut s: App, o: venule.Outcome) {
+    s.tested = o.clone()
+    let out = ""
+    if o.skipped { out.push("A script stopped this request.\n") }
+    if !o.error.is_empty() { out.push("${o.error}\n") }
+    for t in o.tests {
+        out.push(if t.ok { "PASS  ${t.name}\n" } else { "FAIL  ${t.name}\n" })
+        if !t.ok { out.push("      ${t.error}\n") }
+    }
+    if !o.logs.is_empty() { out.push("\nLog\n") }
+    for line in o.logs { out.push("  $line\n") }
+    s.checks = venule.Code.of(out, "", false)
+}
+
+/// Takes in a reply that just arrived, for the tab that asked for it, and
+/// notes it in the history.
+pub fn App.arrived(
+    mut s: App, r: venule.Reply, o: venule.Outcome, mut db: venule.Store,
+) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let shown = r.clone()
+    // The request may never have been sent.
+    if r.status == 0 && !o.error.is_empty() { shown.error = o.error.clone() }
+    if o.skipped { shown.error = "A script stopped this request." }
+    if s.tabs[s.tab].uid == s.task_uid && s.page is .Request {
+        s.show_reply(shown)
+        s.show_checks(o)
+        if r.status != 0 && o.failed() { s.answer = .Checks }
+    }
+    for t in mut s.tabs {
+        if t.uid == s.task_uid {
+            t.reply = .Some(shown.clone())
+            t.outcome = o.clone()
+        }
+    }
+    let at = std.sys.Clock.wall().ns / 1_000_000_000
+    if !o.skipped { db.add_visit(s.workspace, s.sent, shown, at)? }
+    s.visits = db.visits(s.workspace)?
+}
+
+priv fn App.handle(
+    mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: venule.Store,
+) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
+    std.sys.Random } fails { bsqlite.Error } {
+    let menu = s.menu
+    // Doing anything else closes the menu.
+    if !(msg is .Autosave || msg is .Start) { s.menu = .None }
+    match move msg {
+        .Start => cmds.focus(url_id())
+        .Quit => { s.store(mut db)?; s.keep_tabs(mut db)? }
+        .Panel(p) => { s.panel = p; s.side_top = 0.0 }
+        .Page(p) => s.go(p, mut db)?
+        .Menu(m) => s.menu = if menu == m { .None } else { m }
+        .Pick(i) => s.pick(menu, i, mut cmds, mut db)?
+        .Search(t) => { s.search = move t; s.side_top = 0.0; s.arrange() }
+        .SideWheel(dy) => s.side_top = std.num.max(s.side_top + dy, 0.0)
+        .Fold(id) => {
+            if !s.folded.remove(id) { let _ = s.folded.insert(id) }
+            s.arrange()
+        }
+        .Open(id) => {
+            s.go(.Request, mut db)?
+            s.palette = .None
+            if s.tab_with(id) is .Some(i) { s.use_tab(i); return }
+            s.fresh_tab()
+            let r = db.request(id)?
+            for row in s.requests {
+                if row.id != id { continue }
+                s.name = row.name.clone()
+                s.folder = .Some(row.folder)
+            }
+            s.open = .Some(id)
+            s.show(r)
+            s.stash()
+        }
+        .Visit(id) => {
+            s.go(.Request, mut db)?
+            let (r, reply) = db.visit(id)?
+            s.fresh_tab()
+            s.open = .None
+            s.name = ""
+            s.show(r)
+            s.show_reply(reply)
+            s.stash()
+        }
+        .ClearHistory => {
+            if !s.sure { s.sure = true; return }
+            db.clear_history(s.workspace)?
+            s.visits = []
+            s.sure = false
+        }
+        .NewRequest => {
+            s.go(.Request, mut db)?
+            s.palette = .None
+            s.fresh_tab()
+            s.open = .None
+            s.name = ""
+            s.show(venule.Request {})
+            cmds.focus(url_id())
+        }
+        .NewFolder(parent) => {
+            let name = if parent is .None { "New collection" }
+                else { "New folder" }
+            let id = db.add_folder(s.workspace, parent, name)?
+            if parent is .Some(p) { let _ = s.folded.remove(p) }
+            s.relist(mut db)?
+            s.go(.Folder(id), mut db)?
+        }
+        .NewEnvironment => {
+            let name = "New environment"
+            let id = db.add_environment(s.workspace, name, [])?
+            s.environments = db.environments(s.workspace)?
+            s.go(.Environment(id), mut db)?
+        }
+        .NewWorkspace => {
+            let id = db.add_workspace("New workspace")?
+            s.enter(id, mut db)?
+            s.page = .Workspace
+        }
+        .Delete => s.delete(mut db)?
+        .Name(t) => { s.rename(t); s.touched(mut cmds) }
+        .Url(t) => {
+            // A person types one letter at a time.
+            let pasted = t.len() > s.request.url.len() + PASTED_LEN
+            s.request.url = move t
+            if pasted { s.pasted_address() }
+            s.touched(mut cmds)
+        }
+        .Row { list, at, edit } => {
+            s.edit_row(list, at, move edit)
+            s.touched(mut cmds)
+        }
+        .Auth { field, text } => {
+            s.edit_auth(field, text)
+            s.touched(mut cmds)
+        }
+        .Flag(f) => {
+            match f {
+                .InQuery => {
+                    let auth = s.auth_open()
+                    auth.in_query = !auth.in_query
+                    s.set_auth(auth)
+                }
+                .Follow => {
+                    s.request.options.follow = !s.request.options.follow
+                }
+                .Verify => {
+                    s.request.options.verify = !s.request.options.verify
+                }
+                .Cookies => s.transport.cookies = !s.transport.cookies
+                .SyncLive => s.sync_live = !s.sync_live
+                .Bail => { s.bail = !s.bail; return }
+                .Hex => { s.hex = !s.hex; s.lay_out(); return }
+                .Split => return
+            }
+            s.touched(mut cmds)
+        }
+        .Timeout(t) => { s.timeout = move t; s.touched(mut cmds) }
+        .Path(t) => { s.request.body.path = move t; s.touched(mut cmds) }
+        .PickUpload(at) => {
+            s.wanted = .Some(if at is .Some(i) { .Field(i) } else { .Body })
+        }
+        .Ask(tab) => s.ask = tab
+        .Answer(tab) => {
+            s.answer = tab
+            if tab is .Snippet { s.write_snippet() }
+        }
+        .Reveal => s.reveal = !s.reveal
+        .Act { which, act, pane } => s.act(which, act, pane, mut cmds)
+        .Send => s.send(mut db)?
+        .Cancel => {
+            if s.palette is .Some(_) { s.palette = .None; return }
+            if menu is .None { s.stop() }
+        }
+        .Copy => s.copied = .Some(s.code(s.answer_pane()).text.clone())
+        .Save => s.keep(mut db)?
+        .Autosave => {
+            s.saving = false
+            s.store(mut db)?
+            s.keep_tabs(mut db)?
+        }
+        .PickImport => s.wanted = .Some(.Import)
+        .RunImport => {
+            let text = s.paste.text.clone()
+            s.import_text(text, mut db)?
+        }
+        .Export(id) => { s.exporting = .Some(id); s.menu = .Export }
+        other => s.more(move other, mut cmds, mut db)?
+    }
+}
+
+/// Goes to another workspace.
+fn App.enter(mut s: App, id: i64, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    s.go(.Request, mut db)?
+    if id != 0 { s.keep_tabs(mut db)? }
+    s.stop()
+    for on in s.mocks_on { s.mock_wishes.push((on, false)) }
+    s.workspace = id
+    db.set_setting("workspace", "$id")?
+    s.open = .None
+    s.folder = .None
+    s.name = ""
+    s.search = ""
+    s.side_top = 0.0
+    s.reload(mut db)?
+    s.open_tabs(mut db)?
+}
+
+fn App.pick(
+    mut s: App, menu: Menu, i: u64, mut cmds: ui.Cmds<Msg>,
+    mut db: venule.Store,
+) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
+    std.sys.Random } fails { bsqlite.Error } {
+    match menu {
+        .None => {}
+        .Workspace => {
+            if i < s.workspaces.len() { s.enter(s.workspaces[i].id, mut db)? }
+        }
+        .Environment => {
+            // The first choice is to use none.
+            s.environment = if i == 0 { .None }
+                else { .Some(s.environments[i - 1].id) }
+            db.use_environment(s.workspace, s.environment)?
+        }
+        .Method => {
+            s.request.method = CHOICES[i].clone()
+            s.color_body()
+            s.touched(mut cmds)
+        }
+        .Body => {
+            s.request.body.kind = venule.BODY_KINDS[i]
+            s.color_body()
+            s.touched(mut cmds)
+        }
+        .Auth => {
+            let auth = s.auth_open()
+            auth.kind = venule.AUTH_KINDS[i]
+            s.set_auth(auth)
+            s.touched(mut cmds)
+        }
+        .Lang => { s.lang = i; s.write_snippet() }
+        .Grant => {
+            let auth = s.auth_open()
+            auth.grant = venule.GRANTS[i]
+            s.set_auth(auth)
+            s.touched(mut cmds)
+        }
+        .More => s.go(MORE_PAGES[i], mut db)?
+        .Rpc => { s.use_method(i); s.touched(mut cmds) }
+        .Export => {
+            s.export_how = i
+            if s.exporting is .Some(id) { s.wanted = .Some(.Export(id)) }
+        }
+        .Tool => { s.tool = i; s.use_tool() }
+        .PluginKind => if s.page is .Plugin(id) {
+            if extra_at(s.plugins, id) is .Some(at) {
+                let p = venule.Plugin.read(s.plugins[at].data)
+                p.kind = venule.PLUGIN_KINDS[i]
+                s.plugins[at].data = std.json.encode(p)
+                s.touched(mut cmds)
+            }
+        }
+    }
+}
+
+/// The sign-in on the screen, a folder's or a request's.
+pub fn App.auth_open(s: App) -> venule.Auth {
+    if s.page is .Folder(id) && s.folder_at(id) is .Some(at) {
+        return s.folders[at].auth.clone()
+    }
+    s.request.auth.clone()
+}
+
+fn App.set_auth(mut s: App, auth: venule.Auth) {
+    if s.page is .Folder(id) && s.folder_at(id) is .Some(at) {
+        s.folders[at].auth = auth.clone()
+        return
+    }
+    s.request.auth = auth.clone()
+}
+
+priv fn App.edit_auth(mut s: App, field: AuthField, text: str) {
+    let auth = s.auth_open()
+    match field {
+        .Prefix => auth.prefix = text.clone()
+        .Name => auth.name = text.clone()
+        .Secret => auth.secret = text.clone()
+        .Area => auth.area = text.clone()
+        .Service => auth.service = text.clone()
+        .Session => auth.session = text.clone()
+        .AuthUrl => auth.auth_url = text.clone()
+        .TokenUrl => auth.token_url = text.clone()
+        .Scope => auth.scope = text.clone()
+        .User => auth.user = text.clone()
+        .Password => auth.password = text.clone()
+        .Refresh => auth.refresh = text.clone()
+    }
+    s.set_auth(auth)
+}
+
+priv fn App.rename(mut s: App, name: str) {
+    match s.page {
+        .Request => s.name = name.clone()
+        .Mock(id) => if extra_at(s.mocks, id) is .Some(at) {
+            s.mocks[at].name = name.clone()
+        }
+        .Plugin(id) => if extra_at(s.plugins, id) is .Some(at) {
+            s.plugins[at].name = name.clone()
+        }
+        .Folder(id) => if s.folder_at(id) is .Some(at) {
+            s.folders[at].name = name.clone()
+        }
+        .Environment(id) => if s.environment_at(id) is .Some(at) {
+            s.environments[at].name = name.clone()
+        }
+        .Workspace => for w in mut s.workspaces {
+            if w.id == s.workspace { w.name = name.clone() }
+        }
+        _ => {}
+    }
+}
+
+/// A pasted curl command or an address with a query is taken apart.
+priv fn App.pasted_address(mut s: App) {
+    if venule.import_curl(s.request.url) is .Some(r) {
+        s.show(r)
+        return
+    }
+    if s.request.url.contains("?") {
+        venule.split_query(mut s.request)
+        s.ask = .Params
+    }
+}
+
+priv fn change_row(mut rows: Vec<venule.Kv>, at: u64, move edit: RowEdit) {
+    // The row after the last one is where a new one is typed.
+    if at >= rows.len() { rows.push(venule.Kv {}) }
+    let i = std.num.min(at, rows.len() - 1)
+    match move edit {
+        .Key(t) => rows[i].key = move t
+        .Value(t) => rows[i].value = move t
+        .Toggle => rows[i].on = !rows[i].on
+        .Secret => rows[i].secret = !rows[i].secret
+        .File => { rows[i].file = !rows[i].file; rows[i].value = "" }
+        .Remove => { let _ = try rows.remove(i) }
+    }
+}
+
+fn App.edit_row(mut s: App, list: Rows, at: u64, move edit: RowEdit) {
+    match list {
+        .Query => change_row(mut s.request.query, at, move edit)
+        .Headers => change_row(mut s.request.headers, at, move edit)
+        .Fields => change_row(mut s.request.body.fields, at, move edit)
+        .Defaults => change_row(mut s.transport.headers, at, move edit)
+        .Vars => match s.page {
+            .Folder(id) => if s.folder_at(id) is .Some(k) {
+                change_row(mut s.folders[k].vars, at, move edit)
+            }
+            .Environment(id) => if s.environment_at(id) is .Some(k) {
+                change_row(mut s.environments[k].vars, at, move edit)
+            }
+            _ => change_row(mut s.workspace_vars, at, move edit)
+        }
+    }
+}
+
+/// Saves the open request. A new one gets its place here.
+fn App.keep(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if !(s.page is .Request) || s.open is .Some(_) {
+        s.dirty = true
+        s.store(mut db)?
+        return
+    }
+    let into = s.folder
+    if into is .None && !s.folders.is_empty() {
+        for f in s.folders {
+            if f.parent is .None { into = .Some(f.id); break }
+        }
+    }
+    let r = s.edited_request()
+    let name = s.name.trim()
+    if name.is_empty() { name = r.title() }
+    let folder: i64 = if into is .Some(id) { id }
+        else { db.add_folder(s.workspace, .None, "My collection")? }
+    let id = db.add_request(folder, name, r)?
+    s.open = .Some(id)
+    s.folder = .Some(folder)
+    s.name = name
+    s.dirty = false
+    s.panel = .Collections
+    s.relist(mut db)?
+}
+
+/// Deletes what is open, on the second click.
+fn App.delete(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if !s.sure { s.sure = true; return }
+    s.sure = false
+    s.dirty = false
+    match s.page {
+        .Mock(id) => {
+            db.remove_extra(id)?
+            s.mock_wishes.push((id, false))
+            s.mocks = db.extras(s.workspace, "mock")?
+            s.page = .Mocks
+            return
+        }
+        .Plugin(id) => {
+            db.remove_extra(id)?
+            s.plugins = db.extras(s.workspace, "plugin")?
+            s.page = .Plugins
+            return
+        }
+        .Request => {
+            if s.open is .Some(id) { db.remove_request(id)? }
+        }
+        .Folder(id) => {
+            let inside = s.below(id)
+            db.remove_folder(id, inside)?
+            for t in mut s.tabs {
+                if t.folder is .Some(f) && inside.contains(f) {
+                    t.open = .None
+                    t.folder = .None
+                }
+            }
+            s.folder = .None
+        }
+        .Environment(id) => {
+            db.remove_environment(id)?
+            if s.environment == .Some(id) { s.environment = .None }
+            s.environments = db.environments(s.workspace)?
+        }
+        .Workspace => {
+            if s.workspaces.len() < 2 {
+                s.trouble = "The last workspace has to stay."
+                return
+            }
+            db.remove_workspace(s.workspace)?
+            s.enter(0, mut db)?
+        }
+        _ => return
+    }
+    s.page = .Request
+    s.open = .None
+    s.name = ""
+    s.show(venule.Request {})
+    s.relist(mut db)?
+}
+
+priv fn App.write_snippet(mut s: App)
+    needs { std.sys.Clock, venule.Native }
+ {
+    if s.lang >= venule.LANGS.len() {
+        let made: Result<venule.Call, venule.Refused> = try s.make_call()
+        let i = s.lang - venule.LANGS.len()
+        let list = s.code_plugins()
+        let text = match made {
+            .Ok(c) => match list[i].call(c.plugin_json()) {
+                .Ok(text) => text.clone()
+                .Err(e) => "The plugin failed: $e"
+            }
+            .Err(e) => e.why.clone()
+        }
+        s.snippet = venule.Code.of(text, "", false)
+        return
+    }
+    let lang = venule.LANGS[s.lang]
+    let made: Result<venule.Call, venule.Refused> = try s.make_call()
+    let text = match made {
+        .Ok(c) => c.code(lang)
+        .Err(e) => e.why.clone()
+    }
+    s.snippet = venule.Code.of(text, "", false)
+}
+
+priv fn App.act(
+    mut s: App, which: Which, act: venule.Act, pane: venule.Pane,
+    mut cmds: ui.Cmds<Msg>,
+) {
+    if act is .Key { key: .Char { ch }, mods } && mods.cmd {
+        if ch == 'c' || ch == 'x' {
+            let text = s.code(which).selected()
+            if text.is_empty() { return }
+            s.copied = .Some(move text)
+        }
+        if ch == 'v' { s.pasting = .Some(which) }
+    }
+    let changed = match which {
+        .Body => change(mut s.body, act, pane)
+        .Variables => change(mut s.variables, act, pane)
+        .Reply => change(mut s.reply, act, pane)
+        .Head => change(mut s.head, act, pane)
+        .Snippet => change(mut s.snippet, act, pane)
+        .Paste => change(mut s.paste, act, pane)
+        .Pre => change(mut s.pre, act, pane)
+        .Post => change(mut s.post, act, pane)
+        .Checks | .Report => change(mut s.checks, act, pane)
+        .Source => change(mut s.source, act, pane)
+        .ToolIn => change(mut s.tool_in, act, pane)
+        .ToolOut => change(mut s.tool_out, act, pane)
+        .Compared => change(mut s.compared, act, pane)
+    }
+    if !changed { return }
+    match which {
+        .Paste => {}
+        .ToolIn => s.use_tool()
+        _ => s.touched(mut cmds)
+    }
+}
+
+priv fn change(mut c: venule.Code, act: venule.Act, pane: venule.Pane)
+    -> bool
+{
+    let before = c.revision
+    let cut = act is .Key { key: .Char { ch: 'x' }, mods } && mods.cmd
+    if cut { c.cut() } else { c.act(act, pane) }
+    c.revision != before
+}
+
+/// Puts text from the clipboard in the pane that asked for it.
+pub fn App.paste_text(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
+    if s.pasting is .Some(which) {
+        let act: venule.Act = .Paste { text: text.clone() }
+        s.act(which, act, venule.Pane {}, mut cmds)
+        s.pasting = .None
+    }
+}
+
+pub fn App.import_text(mut s: App, text: str, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault, venule.Native } fails { bsqlite.Error }
+{
+    let known = venule.import_any(text)
+    if known is .None { known = s.plugin_import(text) }
+    let .Some(got) = known else {
+        s.report = "Nothing here knows this format. Postman, OpenAPI, HAR, "
+        s.report.push("Insomnia, Bruno, .http files and curl commands work, ")
+        s.report.push("and plugins can add more.")
+        return
+    }
+    db.import(s.workspace, got)?
+    let n = got.count()
+    let e = got.environments.len()
+    s.report = "Imported $n ${if n == 1 { "request" } else { "requests" }}"
+    if e > 0 {
+        s.report.push(" and $e ")
+        s.report.push(if e == 1 { "environment" } else { "environments" })
+    }
+    s.report.push(".\n")
+    if !got.notes.is_empty() { s.report.push("\nTo check:\n") }
+    for line in got.notes { s.report.push("- $line\n") }
+    s.paste = venule.Code { lang: "json" }
+    s.environments = db.environments(s.workspace)?
+    s.panel = if n == 0 && e > 0 { .Environments } else { .Collections }
+    s.relist(mut db)?
+}

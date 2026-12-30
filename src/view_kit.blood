@@ -1,0 +1,83 @@
+/// Pieces that several pages share.
+namespace venule.app
+
+fn heading(mut v: ui.View<Msg>, key: str, text: str) {
+    let st = v.style(ui.Style {
+        color: .Some(rgb(SOFT)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        pad: ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 }
+    })
+    v.text(key, text, st)
+}
+
+/// The top line of a page that has a name of its own.
+fn page_title(mut v: ui.View<Msg>, text: str) {
+    let st = word(mut v, 14.0, ui.FACE_SEMIBOLD, INK)
+    v.text("name", text, st)
+    v.space()
+}
+
+fn main_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let look = ui.kit.ButtonStyle { kind: .Primary, size: .Sm }
+    ui.kit.button(mut v, key, label, look, .Dark, move msg)
+}
+
+fn check_line(
+    mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg,
+) {
+    let state: ui.kit.CheckState = if on { .Checked } else { .Unchecked }
+    ui.kit.checkbox(mut v, key, label, state, move msg, .Dark)
+}
+
+fn note(mut v: ui.View<Msg>, text: str) {
+    let st = v.style(ui.Style {
+        color: .Some(rgb(QUIET)), pad: ui.Insets.all(16.0)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    v.text("note", text, st)
+}
+
+/// Stands in for a secret until someone asks to see it.
+fn hidden(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {
+        color: .Some(rgb(QUIET)), bg: .Some(rgb(PANEL))
+        hover_bg: .Some(rgb(RAISED)), border: .Some(rgb(EDGE)), border_w: 1.0
+        radius: 5.0, pad: ui.Insets.xy(10.0, 7.0)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    let label = "Hidden. Click to show and edit."
+    v.button_box("hidden", label, .Fill, .Fixed(30.0), st, .Reveal)
+}
+
+/// A field of a page, as wide as it is told to be.
+fn entry(
+    mut v: ui.View<Msg>, key: str, hint: str, w: ui.Sizing, value: str,
+    field: Field,
+) {
+    let st = field_style(mut v, value.is_empty(), ui.FACE_MONO)
+    let spec = ui.FieldSpec { w, h: .Fixed(30.0), style: st }
+    v.field(key, hint, value, spec, {
+        move t => Msg.Field { field, text: move t }
+    })
+}
+
+/// A field with its label in front, in a line of its own.
+fn labelled(
+    s: App, mut v: ui.View<Msg>, label: str, hint: str, value: str,
+    field: Field,
+) {
+    let line = ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }
+    v.row(label, line) { mut v =>
+        let st = word(mut v, 12.0, ui.FACE_REGULAR, SOFT)
+        v.text_box("label", label, .Fixed(120.0), .Hug, st)
+        let secret = field is .Pass || field is .BackupPassword
+        if secret && !s.reveal && !value.is_empty() && field is .Pass {
+            hidden(mut v)
+        } else { entry(mut v, "value", hint, .Fill, value, field) }
+        match field {
+            .Cert => small(mut v, "pick", "Choose", .PickFile(.Cert))
+            .Key => small(mut v, "pick", "Choose", .PickFile(.Key))
+            .Data => small(mut v, "pick", "Choose", .PickFile(.Data))
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,97 @@
+/// `{{name}}` variables.
+namespace venule
+
+/// Text can't grow past this, whatever its variables hold.
+priv const FILL_MAX: u64 = 16_000_000
+/// A variable's value can name other variables, this deep.
+priv const FILL_DEPTH: u64 = 5
+
+/// Adds a list to `into`. Later lists win.
+pub fn add_vars(mut into: Map<str, str>, list: Vec<Kv>) {
+    for kv in list {
+        if kv.live() { into.insert(kv.key.trim(), kv.value.clone()) }
+    }
+}
+
+/// Puts the values of `{{names}}` in. A name without a value stays as it is.
+pub fn fill(text: str, vars: Map<str, str>) -> str {
+    let s = text.clone()
+    if !s.contains("{{") { return s }
+    for _ in 0..FILL_DEPTH {
+        let out = ""
+        let at: u64 = 0
+        let changed = false
+        while (try s.find_from("{{", at)) is .Ok(open) {
+            if out.len() > FILL_MAX { return out }
+            let close = s.find_from("}}", open) ?? s.len()
+            if close == s.len() { break }
+            out.push(s[at..open])
+            if vars.lookup(s[open + 2..close].trim()) is .Some(value) {
+                out.push(value)
+                changed = true
+            } else {
+                out.push(s[open..close + 2])
+            }
+            at = close + 2
+        }
+        out.push(s[at..s.len()])
+        s = out
+        if !changed { break }
+    }
+    s
+}
+
+priv fn fill_rows(rows: Vec<Kv>, vars: Map<str, str>) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for kv in rows {
+        out.push(Kv {
+            key: fill(kv.key, vars), value: fill(kv.value, vars), ..kv.clone()
+        })
+    }
+    out
+}
+
+pub fn Auth.filled(a: Auth, vars: Map<str, str>) -> Auth {
+    Auth {
+        kind: a.kind, in_query: a.in_query, grant: a.grant
+        auth_url: fill(a.auth_url, vars), token_url: fill(a.token_url, vars)
+        scope: fill(a.scope, vars), user: fill(a.user, vars)
+        password: fill(a.password, vars), refresh: fill(a.refresh, vars)
+        prefix: fill(a.prefix, vars), name: fill(a.name, vars)
+        secret: fill(a.secret, vars), area: fill(a.area, vars)
+        service: fill(a.service, vars), session: fill(a.session, vars)
+    }
+}
+
+/// The request with every variable that has a value filled in.
+pub fn Request.filled(r: Request, vars: Map<str, str>) -> Request {
+    Request {
+        method: r.method.clone(), url: fill(r.url, vars)
+        headers: fill_rows(r.headers, vars), query: fill_rows(r.query, vars)
+        body: Body {
+            kind: r.body.kind, text: fill(r.body.text, vars)
+            fields: fill_rows(r.body.fields, vars)
+            path: fill(r.body.path, vars)
+            variables: fill(r.body.variables, vars)
+        }
+        auth: r.auth.filled(vars), options: r.options
+        pre: r.pre.clone(), post: r.post.clone()
+    }
+}
+
+/// The `{{names}}` left in a text, each once.
+pub fn names_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while (try text.find_from("{{", at)) is .Ok(open) {
+        let close = text.find_from("}}", open) ?? text.len()
+        if close == text.len() { break }
+        let name = text[open + 2..close].trim()
+        // Two brackets can also be part of a JSON body.
+        let real = !name.is_empty() && !name.contains("\"")
+            && !name.contains("\n")
+        if real && !out.contains(name) { out.push(name) }
+        at = close + 2
+    }
+    out
+}

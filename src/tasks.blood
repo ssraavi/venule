@@ -1,0 +1,442 @@
+/// Sending, running, signing in and asking for schemas. The engine asks for
+/// the next step here, does it, and brings back what came of it.
+namespace venule.app
+
+priv const RUN_NAME: str = "Venule run"
+
+/// Starts something that sends calls. It takes the place of what was going on.
+priv fn App.begin(mut s: App, task: Task) {
+    s.task = task
+    s.task_uid = s.tabs[s.tab].uid
+    s.sending = true
+    s.failure = ""
+}
+
+pub fn App.stop(mut s: App) {
+    s.task = .Idle
+    s.sending = false
+    s.single = .None
+}
+
+/// Loads the tokens that these sign-ins could use.
+fn App.load_tokens(mut s: App, plans: Vec<venule.Plan>, mut db: venule.Store)
+    needs { venule.Vault }
+{
+    let vars = s.vars()
+    for p in plans {
+        if !(p.auth.kind is .OAuth) { continue }
+        let id = p.auth.filled(vars).token_id()
+        if s.tokens.contains(id) { continue }
+        let t = db.token(id)
+        if !t.access.is_empty() || !t.refresh.is_empty() {
+            s.tokens.insert(id, t)
+        }
+    }
+}
+
+fn App.send(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault } fails { bsqlite.Error }
+{
+    if s.page is .Runner(_) { s.run_all(mut db)?; return }
+    if !(s.page is .Request) { return }
+    s.store(mut db)?
+    s.clear_reply()
+    s.sent = s.edited_request()
+    if s.sent.method == "WS" { s.socket_press(); return }
+    if s.sent.method == "GRPC" { s.send_grpc(); return }
+    let plan = s.plan()
+    s.load_tokens([plan.clone()], mut db)
+    s.run = venule.Run { plans: [plan], vars: s.vars() }
+    s.begin(.Send)
+}
+
+/// Connects a WebSocket, or closes the one that is open.
+priv fn App.socket_press(mut s: App) needs { std.sys.Clock } {
+    if s.socket_open { s.socket = .Some(.Close); return }
+    let made: Result<venule.Call, venule.Refused> = try s.make_call()
+    match made {
+        .Ok(c) => {
+            s.socket_lines = []
+            s.socket = .Some(.Open(c.clone()))
+        }
+        .Err(e) => s.failure = e.why.clone()
+    }
+}
+
+// gRPC. The body goes to curl through a file.
+
+priv fn App.body_file(s: App) -> str { std.path.join(s.home, "grpc-body") }
+
+priv fn App.grpc_ready(s: App, method: str, body: Vec<u8>) -> venule.Call
+    needs { std.sys.Fs } fails { venule.Refused }
+{
+    let path = s.body_file()
+    let done: Option<()> = try std.sys.Fs.write(path, body)
+    if done is .None {
+        fail venule.Refused { why: "Could not write to ${s.home}" }
+    }
+    let vars = s.vars()
+    let r = s.edited_request()
+    let auth = s.sign_in(r.auth).filled(vars)
+    let c = venule.grpc_call(r.filled(vars), auth, method, path)?
+    c.transport = s.transport.clone()
+    c
+}
+
+fn App.get_schema(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
+    s.clear_reply()
+    if s.request.method != "GRPC" {
+        let r = venule.Request { ..s.edited_request() }
+        r.method = "POST"
+        r.body = venule.Body { kind: .Graphql, text: venule.INTROSPECT }
+        let vars = s.vars()
+        let auth = s.sign_in(r.auth).filled(vars)
+        let made: Result<venule.Call, venule.Refused> =
+            try r.filled(vars).call(auth, std.sys.Clock.wall())
+        match made {
+            .Ok(c) => {
+                let c = c.clone()
+                c.transport = s.transport.clone()
+                s.single = .Some(c)
+                s.begin(.Graphql)
+            }
+            .Err(e) => s.failure = e.why.clone()
+        }
+        return
+    }
+    let path = venule.fill(s.request.body.path, s.vars()).trim()
+    if path.is_empty() {
+        s.reflecting = venule.Reflecting.start()
+        s.begin(.Reflect)
+        s.reflect_on()
+        return
+    }
+    let made: Result<proto.gen.Schema, venule.Refused> =
+        try venule.load_proto(path)
+    match made {
+        .Ok(schema) => s.use_schema(schema)
+        .Err(e) => s.failure = e.why.clone()
+    }
+}
+
+/// Makes the next call of a reflection, or ends it.
+priv fn App.reflect_on(mut s: App) needs { std.sys.Fs } {
+    if s.reflecting.stage is .Ready {
+        s.stop()
+        s.failure = s.reflecting.error.clone()
+        if s.reflecting.schema is .Some(schema) { s.use_schema(schema) }
+        return
+    }
+    let name = venule.REFLECT[s.reflecting.version].clone()
+    let made: Result<venule.Call, venule.Refused> =
+        try s.grpc_ready(name, s.reflecting.body)
+    match made {
+        .Ok(c) => s.single = .Some(c.clone())
+        .Err(e) => { s.stop(); s.failure = e.why.clone() }
+    }
+}
+
+priv fn App.use_schema(mut s: App, schema: proto.gen.Schema) {
+    s.methods = venule.methods_of(schema)
+    s.schema = .Some(schema.clone())
+    let known = false
+    for m in s.methods { if m.path == s.variables.text { known = true } }
+    if !known && !s.methods.is_empty() { s.use_method(0) }
+}
+
+/// Chooses a method, with a message to start from.
+fn App.use_method(mut s: App, i: u64) {
+    let .Some(schema) = s.schema else { return }
+    if i >= s.methods.len() { return }
+    let m = s.methods[i].clone()
+    s.variables = venule.Code.of(m.path, "", true)
+    let one = venule.sample_message(schema, m.input, 0)
+    let text = if m.many_in { "[$one]" } else { one }
+    s.body = venule.Code.of(std.json.format_pretty(text) ?? text, "json", true)
+}
+
+priv fn App.method_open(s: App) -> Option<venule.Method> {
+    for m in s.methods {
+        if m.path == s.variables.text { return .Some(m.clone()) }
+    }
+    .None
+}
+
+priv fn App.send_grpc(mut s: App) needs { std.sys.Fs } {
+    let .Some(m) = s.method_open() else {
+        s.failure = "Get the schema and choose a method first."
+        return
+    }
+    let .Some(schema) = s.schema else { return }
+    let text = venule.fill(s.body.text, s.vars())
+    let made: Result<venule.Call, venule.Refused> = try {
+        s.grpc_ready(m.path, venule.grpc_body(schema, m, text)?)?
+    }
+    match made {
+        .Ok(c) => { s.single = .Some(c.clone()); s.begin(.Grpc) }
+        .Err(e) => s.failure = e.why.clone()
+    }
+}
+
+// Running a folder.
+
+fn App.run_all(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let .Runner(id) = s.page else { return }
+    let plans: Vec<venule.Plan> = []
+    let own = s.folder
+    for at in s.requests_in(id) {
+        let row = s.requests[at].clone()
+        if row.method == "WS" || row.method == "GRPC" { continue }
+        s.folder = .Some(row.folder)
+        let r = db.request(row.id)?
+        // Variables of folders further in go into the request itself.
+        let near = Map.new<str, str>()
+        let around = s.around()
+        around.reverse()
+        for f in around { venule.add_vars(mut near, s.folders[f].vars) }
+        plans.push(venule.Plan {
+            id: row.id, name: row.name, auth: s.sign_in(r.auth)
+            transport: s.transport.clone(), request: r, near
+        })
+    }
+    s.folder = own
+    let rows: Vec<Vec<venule.Kv>> = []
+    if !s.data.trim().is_empty() {
+        let text: Option<str> = try std.sys.Fs.read_text(s.data.trim())
+        rows = venule.rows_of_data(text ?? "")
+        if rows.is_empty() {
+            s.trouble = "The data file has no rows."
+            return
+        }
+    } else {
+        let n: Option<u64> = try std.num.parse_u64(s.turns.trim())
+        for _ in 0..std.num.clamp(n ?? 1, 1, 10_000) { rows.push([]) }
+    }
+    let delay: Option<u64> = try std.num.parse_u64(s.delay.trim())
+    s.load_tokens(plans, mut db)
+    let base = Map.new<str, str>()
+    venule.add_vars(mut base, s.workspace_vars)
+    let vars = Map.new<str, str>()
+    if s.environment is .Some(e) && s.environment_at(e) is .Some(at) {
+        venule.add_vars(mut vars, s.environments[at].vars)
+    }
+    s.run = venule.Run {
+        plans, rows, delay_ms: delay ?? 0, stop_early: s.bail, base, vars
+    }
+    s.total = s.run.total()
+    s.results = []
+    if s.total == 0 {
+        s.trouble = "This folder has no requests to run."
+        return
+    }
+    s.begin(.Runner)
+}
+
+/// How a run went, in one line.
+pub fn App.run_text(s: App) -> str {
+    let bad: u64 = 0
+    let tests: u64 = 0
+    let failed: u64 = 0
+    for o in s.results {
+        if o.failed() { bad += 1 }
+        for t in o.tests { tests += 1; if !t.ok { failed += 1 } }
+    }
+    let n = s.results.len()
+    let out = "$n of ${s.total} requests, $bad failed. "
+    out.push("$tests tests, $failed failed.")
+    out
+}
+
+// Signing in.
+
+/// Gets a new token for the sign-in on the screen.
+fn App.get_token(mut s: App) {
+    let auth = s.sign_in(s.auth_open()).filled(s.vars())
+    s.token_auth = auth.clone()
+    if auth.grant is .Code {
+        s.browse = .Some(auth)
+        s.trouble = "Go on in the browser."
+        return
+    }
+    let made: Result<venule.Call, venule.Refused> = try auth.token_call("")
+    s.token_step(made)
+}
+
+/// Makes a token call, from here or from a sign-in in the browser.
+pub fn App.token_step(
+    mut s: App, made: Result<venule.Call, venule.Refused>,
+) {
+    match made {
+        .Ok(c) => {
+            let c = c.clone()
+            c.transport = s.transport.clone()
+            s.single = .Some(c)
+            s.trouble = ""
+            s.begin(.Token)
+        }
+        .Err(e) => s.trouble = e.why.clone()
+    }
+}
+
+/// Whether the sign-in on the screen has a token now.
+pub fn App.token_text(s: App) -> str {
+    let id = s.sign_in(s.auth_open()).filled(s.vars()).token_id()
+    let t = s.tokens.lookup(id) ?? venule.Token {}
+    if t.access.is_empty() { return "No token yet." }
+    let end = std.num.min(t.access.len(), 6)
+    let ends = if t.ends == 0 { "" }
+        else { ", until ${venule.run_tool(12, "${t.ends}")}" }
+    "Has a token (${t.access[0..t.access.floor_char_boundary(end)]}...)$ends"
+}
+
+// The engine's side.
+
+/// What to do next, or nothing.
+pub fn App.next_step(mut s: App, mut db: venule.Store) -> venule.Step
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
+    match s.task {
+        .Idle => .Done
+        .Send | .Runner => {
+            let step = s.run.next(mut s.tokens, std.sys.Clock.wall())
+            if s.run.done.len() != s.results.len() && s.task is .Runner {
+                s.results = s.run.done.clone()
+            }
+            if step is .Done { s.run_ended(mut db) }
+            step.clone()
+        }
+        _ => {
+            let c = std.mem.replace(mut s.single, .None)
+            if c is .Some(c) { .Call(c.clone()) } else { .Done }
+        }
+    }
+}
+
+priv fn App.run_ended(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
+    let runner = s.task is .Runner
+    s.stop()
+    let done: Result<(), bsqlite.Error> = try {
+        s.keep_changes(mut db)?
+        for p in s.run.plans {
+            if !(p.auth.kind is .OAuth) { continue }
+            let id = p.auth.filled(s.vars()).token_id()
+            if s.tokens.lookup(id) is .Some(t) { db.save_token(id, t) }
+            else { db.drop_token(id) }
+        }
+        if !runner && !s.run.done.is_empty() {
+            let o = s.run.done[0].clone()
+            s.arrived(o.reply, o, mut db)?
+        }
+    }
+    if done is .Err(e) { s.trouble = trouble_of(e) }
+}
+
+/// Keeps the variables that scripts set: in the environment in use, or in
+/// the workspace without one.
+priv fn App.keep_changes(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    if s.run.set.is_empty() && s.run.unset.is_empty() { return }
+    let at: Option<u64> =
+        if s.environment is .Some(id) { s.environment_at(id) } else { .None }
+    let vars = if at is .Some(i) { s.environments[i].vars.clone() }
+        else { s.workspace_vars.clone() }
+    let left: Vec<venule.Kv> = []
+    for kv in vars {
+        let gone = s.run.unset.contains(kv.key)
+        for new in s.run.set { if new.key == kv.key { gone = false } }
+        if !gone { left.push(kv.clone()) }
+    }
+    for new in s.run.set {
+        let found = false
+        for kv in mut left {
+            if kv.key == new.key { kv.value = new.value.clone(); found = true }
+        }
+        if !found { left.push(venule.Kv.of(new.key, new.value)) }
+    }
+    if at is .Some(i) {
+        s.environments[i].vars = left
+        db.save_environment(s.environments[i])?
+    } else {
+        s.workspace_vars = left
+        db.save_workspace_vars(s.workspace, s.workspace_vars)?
+    }
+}
+
+/// Takes in a reply for whatever is going on.
+pub fn App.replied(mut s: App, r: venule.Reply, mut db: venule.Store)
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+{
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    match s.task {
+        .Idle => {}
+        .Send | .Runner => s.run.replied(r, mut s.tokens, now)
+        .Token => {
+            s.stop()
+            let id = s.token_auth.token_id()
+            let got: Result<venule.Token, venule.Refused> =
+                try venule.Token.read(r, "", now)
+            match got {
+                .Ok(t) => {
+                    db.save_token(id, t)
+                    s.tokens.insert(id, t.clone())
+                }
+                .Err(e) => s.trouble = e.why.clone()
+            }
+        }
+        .Graphql => {
+            s.stop()
+            let text = venule.graphql_schema(r.body)
+            s.show_reply(r)
+            if text is .Some(text) {
+                s.reply = venule.Code.of(text, "", false)
+            }
+        }
+        .Reflect => { s.reflecting.take(r); s.reflect_on() }
+        .Grpc => {
+            s.stop()
+            let _ = try std.sys.Fs.remove(s.body_file())
+            let shown = r.clone()
+            if s.schema is .Some(schema) && s.method_open() is .Some(m) {
+                shown = venule.grpc_reply(schema, m, r)
+            }
+            let kept: Result<(), bsqlite.Error> =
+                try s.arrived(shown, venule.Outcome {}, mut db)
+            if kept is .Err(e) { s.trouble = trouble_of(e) }
+        }
+    }
+}
+
+/// Shows what an event stream has sent so far.
+pub fn App.partial(mut s: App, head: str, body: [u8]) {
+    if !(s.task is .Send) || s.tabs[s.tab].uid != s.task_uid { return }
+    let top = s.reply.top
+    s.reply = venule.Code.of(std.text.from_utf8_lossy(body), "", false)
+    s.reply.top = top
+    s.head = venule.Code.of(head, "headers", false)
+}
+
+/// Shows what went over the WebSocket, with the newest line in view.
+pub fn App.show_lines(mut s: App) {
+    let out = ""
+    for l in s.socket_lines {
+        let mark = match l.way {
+            .Got => "<- ", .Sent => "-> ", .Note => "   "
+        }
+        out.push("$mark${l.text}\n")
+    }
+    s.reply = venule.Code.of(out, "", false)
+}
+
+/// The results of a run as a file.
+pub fn App.run_file(s: App, xml: bool) -> str {
+    if xml {
+        venule.junit(RUN_NAME, s.results)
+    } else {
+        venule.run_json(s.results)
+    }
+}

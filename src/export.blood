@@ -1,0 +1,212 @@
+/// Writes folders as OpenAPI, HAR or a list of curl commands.
+namespace venule
+
+@derive(Copy, Eq)
+pub enum Export { Postman, OpenApi, Har, Curl }
+
+pub const EXPORTS: [Export; 4] = [.Postman, .OpenApi, .Har, .Curl]
+pub const EXPORT_LABELS: [str; 4] = [
+    "Postman", "OpenAPI", "HAR", "curl commands",
+]
+
+pub fn export_as(how: Export, folders: Vec<Folder>) -> str {
+    match how {
+        .Postman => export_postman(folders)
+        .OpenApi => export_openapi(folders)
+        .Har => export_har(folders)
+        .Curl => export_curl(folders)
+    }
+}
+
+/// A request as a call, with its names left in and its secrets left out.
+priv fn open_call(r: Request) -> Call {
+    let now = std.time.Timestamp { ns: 0 }
+    let made: Option<Call> = try r.call(Auth { kind: .None }, now)
+    made ?? Call { method: r.method.clone(), url: r.url.clone() }
+}
+
+priv fn export_curl(folders: Vec<Folder>) -> str {
+    let out = ""
+    for f in folders {
+        for item in f.items {
+            out.push("# ${f.name} / ${item.name}\n")
+            out.push(open_call(item.request).code(.Curl))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn export_har(folders: Vec<Folder>) -> str {
+    let entries: Vec<str> = []
+    let none = "\"httpVersion\":\"HTTP/1.1\",\"cookies\":[],"
+    none.push("\"headersSize\":-1,\"bodySize\":-1")
+    for f in folders {
+        for item in f.items {
+            let c = open_call(item.request)
+            let headers: Vec<str> = []
+            for (k, v) in c.headers { headers.push(named(k, v)) }
+            let query: Vec<str> = []
+            for kv in item.request.query {
+                if kv.live() { query.push(named(kv.key, kv.value)) }
+            }
+            let e = "{\"startedDateTime\":\"1970-01-01T00:00:00.000Z\","
+            e.push("\"time\":0,\"comment\":${json_text(item.name)},")
+            e.push("\"request\":{$none,\"method\":${json_text(c.method)},")
+            e.push("\"url\":${json_text(c.url)},")
+            e.push("\"headers\":[${std.text.join(headers, ",")}],")
+            e.push("\"queryString\":[${std.text.join(query, ",")}]")
+            let kind = json_text(c.header("content-type") ?? "")
+            match c.payload {
+                .Text { text } => {
+                    e.push(",\"postData\":{\"mimeType\":$kind,")
+                    e.push("\"text\":${json_text(text)}}")
+                }
+                .Multipart { fields } => {
+                    let rows: Vec<str> = []
+                    for kv in fields {
+                        let key = if kv.file { "fileName" } else { "value" }
+                        let name = json_text(kv.key)
+                        let value = json_text(kv.value)
+                        rows.push("{\"name\":$name,\"$key\":$value}")
+                    }
+                    e.push(",\"postData\":{\"mimeType\":")
+                    e.push("\"multipart/form-data\",\"params\":")
+                    e.push("[${std.text.join(rows, ",")}]}")
+                }
+                _ => {}
+            }
+            e.push("},\"response\":{$none,\"status\":0,\"statusText\":\"\",")
+            e.push("\"headers\":[],\"redirectURL\":\"\",\"content\":")
+            e.push("{\"size\":0,\"mimeType\":\"\"}},\"cache\":{},")
+            e.push("\"timings\":{\"send\":0,\"wait\":0,\"receive\":0}}")
+            entries.push(e)
+        }
+    }
+    let out = "{\"log\":{\"version\":\"1.2\",\"creator\":{\"name\":"
+    out.push("\"Venule\",\"version\":\"0.2\"},\"entries\":")
+    out.push("[${std.text.join(entries, ",")}]}}")
+    std.json.format_pretty(out) ?? out
+}
+
+priv fn named(name: str, value: str) -> str {
+    "{\"name\":${json_text(name)},\"value\":${json_text(value)}}"
+}
+
+/// Splits an address in its start and its path, with `{{id}}` as `{id}`.
+priv fn split_path(url: str) -> (str, str) {
+    let from_ = url.find("://") ?? 0
+    if from_ > 0 { from_ += 3 }
+    let slash = url.find_from("/", from_) ?? url.len()
+    let mark = url.find_from("?", from_) ?? url.len()
+    slash = std.num.min(slash, mark)
+    let path = url[slash..mark].clone().replace("{{", "{").replace("}}", "}")
+    (url[0..slash].clone(), if path.is_empty() { "/" } else { path })
+}
+
+priv fn export_openapi(folders: Vec<Folder>) -> str {
+    let paths = std.OrderedMap.new<str, str>()
+    let taken = Set.new<str>()
+    let server = ""
+    for i in 0..folders.len() {
+        for item in folders[i].items {
+            let r = item.request.clone()
+            let (start, path) = split_path(r.url)
+            if server.is_empty() { server = start }
+            let method = lowercase(r.method)
+            // OpenAPI has room for one request of each kind on a path.
+            if !taken.insert("$method $path") { continue }
+            let params: Vec<str> = []
+            for part in path.split("{") {
+                let end = part.find("}") ?? 0
+                if end == 0 { continue }
+                params.push(parameter(part[0..end].clone(), "path", "", true))
+            }
+            for kv in r.query {
+                if kv.key.is_empty() { continue }
+                params.push(parameter(kv.key, "query", kv.value, kv.on))
+            }
+            for kv in r.headers {
+                let name = lowercase(kv.key)
+                if name.is_empty() || name == "content-type"
+                    || name == "accept" || name == "authorization" { continue }
+                params.push(parameter(kv.key, "header", kv.value, kv.on))
+            }
+            let op = "\"summary\":${json_text(item.name)}"
+            if i > 0 { op.push(",\"tags\":[${json_text(folders[i].name)}]") }
+            op.push(",\"parameters\":[${std.text.join(params, ",")}]")
+            let body = body_media(r.body)
+            if !body.is_empty() {
+                op.push(",\"requestBody\":{\"content\":{$body}}")
+            }
+            op.push(",\"responses\":{\"200\":{\"description\":\"OK\"}}")
+            let old = try paths.get(path)
+            let all = if old is .Ok(text) { "$text," } else { "" }
+            paths.insert(path, "$all\"$method\":{$op}")
+        }
+    }
+    let list: Vec<str> = []
+    paths.for_each({ k, v => list.push("${json_text(k)}:{$v}") })
+    let title = if folders.is_empty() {
+        "API"
+    } else {
+        folders[0].name.clone()
+    }
+    let out = "{\"openapi\":\"3.0.3\",\"info\":{\"title\":"
+    out.push("${json_text(title)},\"version\":\"1.0.0\"},")
+    if !server.is_empty() {
+        for kv in if folders.is_empty() { [] }
+            else { folders[0].vars.clone() } {
+            server = server.replace("{{${kv.key}}}", kv.value)
+        }
+        out.push("\"servers\":[{\"url\":${json_text(server)}}],")
+    }
+    out.push("\"paths\":{${std.text.join(list, ",")}}}")
+    std.json.format_pretty(out) ?? out
+}
+
+priv fn parameter(name: str, place: str, value: str, required: bool) -> str {
+    let out = "{\"name\":${json_text(name)},\"in\":\"$place\","
+    out.push("\"required\":$required,\"schema\":{\"type\":\"string\"}")
+    if !value.is_empty() { out.push(",\"example\":${json_text(value)}") }
+    out.push("}")
+    out
+}
+
+priv fn body_media(b: Body) -> str {
+    match b.kind {
+        .None => ""
+        .Json => {
+            let ok: Option<std.json.Value> =
+                try std.json.decode_value_bytes(std.bytes.of_str(b.text), 200)
+            let sample = if ok is .Some(v) { v.encode() }
+                else { json_text(b.text) }
+            "\"application/json\":{\"example\":$sample}"
+        }
+        .Text => "\"text/plain\":{\"example\":${json_text(b.text)}}"
+        .Graphql => {
+            let text = "{\"query\":${json_text(b.text)}}"
+            "\"application/json\":{\"example\":$text}"
+        }
+        .File => {
+            let shape = "{\"type\":\"string\",\"format\":\"binary\"}"
+            "\"application/octet-stream\":{\"schema\":$shape}"
+        }
+        .Form | .Multipart => {
+            let props: Vec<str> = []
+            for kv in b.fields {
+                let extra = if kv.file { ",\"format\":\"binary\"" }
+                    else { ",\"example\":${json_text(kv.value)}" }
+                let shape = "{\"type\":\"string\"$extra}"
+                props.push("${json_text(kv.key)}:$shape")
+            }
+            let kind = if b.kind is .Form {
+                "application/x-www-form-urlencoded"
+            }
+                else { "multipart/form-data" }
+            let all = std.text.join(props, ",")
+            let shape = "{\"type\":\"object\",\"properties\":{$all}}"
+            "\"$kind\":{\"schema\":$shape}"
+        }
+    }
+}

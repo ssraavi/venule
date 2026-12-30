@@ -1,0 +1,23 @@
+syntax = "proto3";
+package shop.v1;
+import "google/protobuf/timestamp.proto";
+
+enum Kind { KIND_UNKNOWN = 0; KIND_BOOK = 1; }
+message Item {
+  string item_name = 1;
+  int64 id = 2;
+  sint32 delta = 3;
+  double price = 4;
+  repeated int32 sizes = 5;
+  map<string, Kind> kinds = 6;
+  Item inner = 7;
+  bytes raw = 8;
+  google.protobuf.Timestamp made = 9;
+  oneof extra { bool yes = 10; float no = 11; }
+}
+service Shop {
+  rpc Echo (Item) returns (Item);
+  rpc Many (Item) returns (stream Item);
+  rpc Join (stream Item) returns (Item);
+  rpc Fail (Item) returns (Item);
+}

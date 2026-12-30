@@ -1,0 +1,388 @@
+/// What the pages beside requests do.
+namespace venule.app
+
+fn App.load_cookies(mut s: App) needs { std.sys.Fs } {
+    let jar = s.jar()
+    let text: Option<str> =
+        if jar.is_empty() { .None } else { try std.sys.Fs.read_text(jar) }
+    s.cookies = venule.read_cookies(text ?? "")
+}
+
+fn App.use_tool(mut s: App) {
+    let text = venule.run_tool(s.tool, s.tool_in.text)
+    s.tool_out = venule.Code.of(text, "", false)
+}
+
+pub fn App.code_plugins(s: App) -> Vec<venule.Plugin> {
+    let out: Vec<venule.Plugin> = []
+    for e in s.plugins {
+        let p = venule.Plugin.read(e.data)
+        if p.on && p.kind is .Code { out.push(p) }
+    }
+    out
+}
+
+/// The languages to write code in, with the ones plugins add.
+pub fn App.lang_names(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in venule.LANG_LABELS { out.push(l.clone()) }
+    for e in s.plugins {
+        let p = venule.Plugin.read(e.data)
+        if p.on && p.kind is .Code { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// Asks every import plugin to read a text. A plugin gives back a text or an
+/// object in any format that Venule knows.
+fn App.plugin_import(mut s: App, text: str) -> Option<venule.Imported>
+    needs { venule.Native }
+{
+    for e in s.plugins {
+        let p = venule.Plugin.read(e.data)
+        if !p.on || !(p.kind is .Import) { continue }
+        if p.call(venule.json_text(text)) is .Ok(made) {
+            if venule.import_any(made) is .Some(got) { return .Some(got) }
+        }
+    }
+    .None
+}
+
+/// The ways to export, with the ones plugins add.
+pub fn App.export_names(s: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in venule.EXPORT_LABELS { out.push(l.clone()) }
+    for e in s.plugins {
+        let p = venule.Plugin.read(e.data)
+        if p.on && p.kind is .Export { out.push(e.name.clone()) }
+    }
+    out
+}
+
+priv fn App.export_text(s: App, id: i64, mut db: venule.Store) -> str
+    needs { std.sys.Fs, venule.Vault, venule.Native }
+    fails { bsqlite.Error, venule.Refused }
+{
+    let folders = db.collect(s.workspace, .Some(id))?
+    if s.export_how < venule.EXPORTS.len() {
+        return venule.export_as(venule.EXPORTS[s.export_how], folders)
+    }
+    let skip = s.export_how - venule.EXPORTS.len()
+    for e in s.plugins {
+        let p = venule.Plugin.read(e.data)
+        if !p.on || !(p.kind is .Export) { continue }
+        if skip > 0 { skip -= 1; continue }
+        match p.call(venule.export_postman(folders)) {
+            .Ok(text) => return text.clone()
+            .Err(e) => fail venule.Refused { why: "The plugin failed: $e" }
+        }
+    }
+    fail venule.Refused { why: "That plugin is gone" }
+}
+
+/// What a file dialog should say and do for each use.
+pub fn App.asking(s: App, w: Wanted) -> venule.Asking {
+    match w {
+        .Import | .Restore | .Restman => .Import
+        .Export(id) => {
+            let at = s.folder_at(id) ?? 0
+            let end = match s.export_how {
+                2 => "har"
+                3 => "sh"
+                n => if n > 3 { "txt" } else { "json" }
+            }
+            .Export { name: s.folders[at].name.clone(), end }
+        }
+        .Backup => .Export { name: "venule", end: "backup" }
+        .Junit => .Export { name: "results", end: "xml" }
+        .Json => .Export { name: "results", end: "json" }
+        .Reply => {
+            let kind = s.got.header("content-type")
+            let end = if kind.contains("json") { "json" }
+                else if kind.contains("html") { "html" }
+                else if kind.contains("xml") { "xml" }
+                else if kind.contains("png") { "png" }
+                else if kind.contains("jpeg") { "jpg" }
+                else if kind.contains("pdf") { "pdf" }
+                else if kind.contains("text/") { "txt" }
+                else { "bin" }
+            .Export { name: "reply", end }
+        }
+        _ => .Upload
+    }
+}
+
+/// Does what a file dialog was opened for, once a file is picked.
+pub fn App.picked(mut s: App, wanted: Wanted, path: str, mut db: venule.Store)
+    needs {
+        std.sys.Fs, venule.Vault, venule.Native, std.sys.Random
+    }
+{
+    let done: Result<(), venule.Refused> = try {
+        try { s.use_file(wanted, path, mut db)? } catch {
+            venule.Refused { why } => fail venule.Refused { why }
+            std.sys.IoError { .. } => {
+                fail venule.Refused { why: "Could not use $path" }
+            }
+            e => fail venule.Refused { why: trouble_of(e) }
+        }
+    }
+    if done is .Err(e) { s.trouble = e.why.clone() }
+}
+
+priv fn App.use_file(
+    mut s: App, wanted: Wanted, path: str, mut db: venule.Store,
+) needs { std.sys.Fs, venule.Vault, venule.Native, std.sys.Random }
+    fails { bsqlite.Error, venule.Refused, std.sys.IoError }
+{
+    s.trouble = ""
+    match wanted {
+        .Import => {
+            if venule.is_database(path) { s.use_file(.Restman, path, mut db)? }
+            else {
+                let text: Option<str> = try std.sys.Fs.read_text(path)
+                s.import_text(text ?? "", mut db)?
+            }
+        }
+        .Restman => {
+            let (n, lost) = db.import_restman(path)?
+            s.reload(mut db)?
+            s.report = "Moved $n requests from Restman, in workspaces of "
+            s.report.push("their own.\n")
+            if lost > 0 {
+                s.report.push("$lost secrets stay in Restman's part of the ")
+                s.report.push("keychain. Type them in again here.\n")
+            }
+        }
+        .Body => { s.request.body.path = path.clone(); s.dirty = true }
+        .Field(at) => {
+            s.edit_row(.Fields, at, .Value(path.clone()))
+            s.dirty = true
+        }
+        .Cert => { s.transport.cert = path.clone(); s.dirty = true }
+        .Key => { s.transport.key = path.clone(); s.dirty = true }
+        .Data => s.data = path.clone()
+        .Export(id) => std.sys.write_text(path, s.export_text(id, mut db)?)?
+        .Junit => std.sys.write_text(path, s.run_file(true))?
+        .Json => std.sys.write_text(path, s.run_file(false))?
+        .Reply => std.sys.Fs.write(path, s.got.body)?
+        .Backup => {
+            db.back_up(path, s.backup_password)?
+            s.backup_password = ""
+            s.report = "Backed everything up to $path"
+        }
+        .Restore => {
+            let n = db.restore(path, s.backup_password)?
+            s.backup_password = ""
+            s.reload(mut db)?
+            s.report = "Added $n workspaces from the backup."
+        }
+    }
+}
+
+priv fn App.set_field(mut s: App, f: Field, text: str) {
+    match f {
+        .Proxy => s.transport.proxy = text.clone()
+        .NoProxy => s.transport.no_proxy = text.clone()
+        .Cert => s.transport.cert = text.clone()
+        .Key => s.transport.key = text.clone()
+        .Pass => s.transport.pass = text.clone()
+        .Sync => s.sync = text.clone()
+        .Turns => s.turns = text.clone()
+        .Delay => s.delay = text.clone()
+        .Data => s.data = text.clone()
+        .BackupPassword => s.backup_password = text.clone()
+        .Filter => { s.filter = text.clone(); s.lay_out() }
+        .Palette => s.palette = .Some(text.clone())
+        .Port => if s.page is .Mock(id) && extra_at(s.mocks, id) is .Some(at) {
+            let m = venule.Mock.read(s.mocks[at].data)
+            m.port = text.clone()
+            s.mocks[at].data = std.json.encode(m)
+        }
+    }
+}
+
+/// Changes the rules of the mock server on the screen.
+priv fn App.edit_mock(mut s: App, change: |mut venule.Mock| -> ()) {
+    if s.page is .Mock(id) && extra_at(s.mocks, id) is .Some(at) {
+        let m = venule.Mock.read(s.mocks[at].data)
+        change(mut m)
+        s.mocks[at].data = std.json.encode(m)
+    }
+}
+
+fn App.more(
+    mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: venule.Store,
+) needs {
+    std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+} fails { bsqlite.Error } {
+    match move msg {
+        .Field { field, text } => {
+            s.set_field(field, text)
+            let saved = match field {
+                .Proxy | .NoProxy | .Cert | .Key | .Pass | .Sync
+                    | .Port => true
+                _ => false
+            }
+            if saved { s.touched(mut cmds) }
+        }
+        .Rule { at, field, text } => {
+            s.edit_mock({ mut m =>
+                if at < m.rules.len() {
+                    match field {
+                        .Method => m.rules[at].method = text.clone()
+                        .Path => m.rules[at].path = text.clone()
+                        .Status => m.rules[at].status = text.clone()
+                        .Delay => m.rules[at].delay_ms = text.clone()
+                        .Contains => m.rules[at].contains = text.clone()
+                        .Body => m.rules[at].body = text.clone()
+                    }
+                }
+            })
+            s.touched(mut cmds)
+        }
+        .RuleOn(at) => {
+            s.edit_mock({ mut m => m.rules[at].on = !m.rules[at].on })
+            s.touched(mut cmds)
+        }
+        .RuleRemove(at) => {
+            s.edit_mock({ mut m => let _ = try m.rules.remove(at) })
+            s.touched(mut cmds)
+        }
+        .RuleAdd => {
+            s.edit_mock({ mut m => m.rules.push(venule.MockRule {}) })
+            s.touched(mut cmds)
+        }
+        .NewMock => {
+            let data = std.json.encode(venule.Mock {
+                rules: [venule.MockRule {
+                    path: "/hello", body: "{\"ok\": true}"
+                }]
+            })
+            s.new_mock("New mock server", data, mut db)?
+        }
+        .MocksFrom(id) => {
+            let folders = db.collect(s.workspace, .Some(id))?
+            let data = std.json.encode(venule.Mock {
+                rules: venule.rules_for(folders)
+            })
+            s.new_mock("Mock of ${folders[0].name}", data, mut db)?
+        }
+        .ToggleMock(id) => {
+            s.store(mut db)?
+            s.mock_wishes.push((id, !s.mocks_on.contains(id)))
+        }
+        .NewPlugin => {
+            let source = "// Gets {method, url, headers, body}, gives text.\n"
+            source.push("function generate(request) {\n")
+            source.push("  return request.method + ' ' + request.url;\n}\n")
+            let data = std.json.encode(venule.Plugin { source })
+            let id = db.add_extra(s.workspace, "plugin", "New plugin", data)?
+            s.plugins = db.extras(s.workspace, "plugin")?
+            s.go(.Plugin(id), mut db)?
+        }
+        .PluginOn => if s.page is .Plugin(id) {
+            if extra_at(s.plugins, id) is .Some(at) {
+                let p = venule.Plugin.read(s.plugins[at].data)
+                p.on = !p.on
+                s.plugins[at].data = std.json.encode(p)
+                s.touched(mut cmds)
+            }
+        }
+        .Tab(i) => { s.go(.Request, mut db)?; s.use_tab(i) }
+        .CloseTab(i) => { s.go(.Request, mut db)?; s.close_tab(i) }
+        .GetToken => { s.store(mut db)?; s.get_token() }
+        .DropToken => {
+            let id = s.sign_in(s.auth_open()).filled(s.vars()).token_id()
+            let _ = s.tokens.remove(id)
+            db.drop_token(id)
+        }
+        .GetSchema => s.get_schema()
+        .RunAll => s.run_all(mut db)?
+        .StopRun => s.stop()
+        .CookieRemove(i) => {
+            let jar = s.jar()
+            let text: Option<str> = try std.sys.Fs.read_text(jar)
+            if i < s.cookies.len() {
+                let left = venule.drop_cookie(text ?? "", s.cookies[i])
+                let _ = try std.sys.write_text(jar, left)
+            }
+            s.load_cookies()
+        }
+        .CookiesClear => {
+            let _ = try std.sys.Fs.remove(s.jar())
+            s.load_cookies()
+        }
+        .ToolGo => s.use_tool()
+        .ComparePick(id) => {
+            let .Some(first) = s.first_pick else {
+                s.first_pick = .Some(id)
+                return
+            }
+            s.first_pick = .None
+            if first == id { return }
+            let (a, x) = db.visit(first)?
+            let (b, y) = db.visit(id)?
+            let text = venule.compare(
+                venule.visit_text(a, x), venule.visit_text(b, y),
+            )
+            s.compared = venule.Code.of(text, "diff", false)
+            s.go(.Compare, mut db)?
+        }
+        .PickFile(w) => s.wanted = .Some(w)
+        .BackUp => {
+            if s.backup_password.len() < venule.PASSWORD_MIN {
+                s.trouble = "Use a password of at least 8 characters."
+            } else { s.trouble = ""; s.wanted = .Some(.Backup) }
+        }
+        .Restore => s.wanted = .Some(.Restore)
+        .SaveReply => s.wanted = .Some(.Reply)
+        .SyncOut => s.sync_now(false, mut db)
+        .SyncIn => s.sync_now(true, mut db)
+        .SocketSend => {
+            let text = venule.fill(s.edited_request().body.text, s.vars())
+            s.socket = .Some(.Send(text))
+        }
+        .Palette => {
+            s.palette = if s.palette is .None { .Some("") } else { .None }
+            if s.palette is .Some(_) { cmds.focus(palette_id()) }
+        }
+        .PaletteGo(i) => {
+            let all = s.palette_rows()
+            s.palette = .None
+            if i < all.len() { s.update(all[i].1.clone(), mut cmds, mut db) }
+        }
+        _ => {}
+    }
+}
+
+priv fn App.new_mock(mut s: App, name: str, data: str, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let id = db.add_extra(s.workspace, "mock", name, data)?
+    s.mocks = db.extras(s.workspace, "mock")?
+    s.go(.Mock(id), mut db)?
+}
+
+priv fn App.sync_now(mut s: App, back: bool, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault }
+{
+    let folder = s.sync.trim()
+    if folder.is_empty() { s.trouble = "Type a folder first."; return }
+    let done: Result<(), venule.Refused> = try {
+        try {
+            if back {
+                let n = db.sync_in(s.workspace, folder)?
+                s.reload(mut db)?
+                s.trouble = "Read $n files."
+            } else {
+                db.sync_out(s.workspace, folder)?
+                s.trouble = "Wrote the files."
+            }
+        } catch {
+            venule.Refused { why } => fail venule.Refused { why }
+            e => fail venule.Refused { why: trouble_of(e) }
+        }
+    }
+    if done is .Err(e) { s.trouble = e.why.clone() }
+}

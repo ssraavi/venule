@@ -1,0 +1,51 @@
+namespace venule
+
+test "curl gets every part of a call, quoted" {
+    let c = Call {
+        method: "PUT", url: "https://a.test"
+        headers: [("X-A", "é \"q\""), ("X-Empty", "")]
+        payload: .Text { text: "a\\b\n" }
+    }
+    let s = c.curl_config()
+    assert s.contains("header = \"X-A: é \\\"q\\\"\"\n")
+    assert s.contains("header = \"X-Empty;\"\n")
+    assert s.contains("data-raw = \"a\\\\b\\n\"\n")
+    assert s.contains("request = \"PUT\"\n") && !s.contains("location")
+    assert Call { url: "x" }.curl_config().contains("location")
+}
+
+test "a reply keeps the last set of headers" {
+    let notes = "HTTP/1.1 302 Found\r\nA: 1\r\n\r\nHTTP/1.1 200 OK\r\n"
+
+    notes.push("Content-Type: application/json\r\n\r\n\n200 0.25 90")
+    let r = Reply.of(true, notes, std.bytes.of_str("{\"a\":1}"))
+    assert r.status == 200 && r.micros == 250_000 && !r.head.contains("302")
+    assert r.readable() is .Some((text, lang))
+        && text == "{\n  \"a\": 1\n}" && lang == "json"
+    let bad = Reply.of(false, "curl: (6) No host\n\n000 0.1 0", [])
+    assert bad.status == 0 && bad.error == "No host"
+    assert time_text(1_240_000) == "1.24 s" && size_text(2500) == "2.50 KB"
+}
+
+test "a curl command becomes a request" {
+    let text = "curl 'https://a.test/x?q=a%20b' \\\n  -H 'Accept: */*' "
+
+    text.push("-H \"Authorization: Bearer t\" --compressed ")
+    text.push("--data-raw $'{\"a\":\"it\\'s\"}' -k")
+    let .Some(r) = import_curl(text) else { assert false; return }
+    assert r.url == "https://a.test/x" && r.method == "POST"
+    assert r.query == [Kv.of("q", "a b")]
+    assert r.headers == [Kv.of("Accept", "*/*")]
+    assert r.auth.kind == .Bearer && r.auth.secret == "t"
+    assert r.body.kind == .Json && r.body.text == "{\"a\":\"it's\"}"
+    assert !r.options.verify && !r.options.follow
+
+    let f = import_curl("curl -XPUT -uada:pw -F a=1 -F f=@/t/x.png;type=a b.c")
+    let .Some(f) = f else { assert false; return }
+    assert f.method == "PUT" && f.url == "b.c" && f.auth.name == "ada"
+    assert f.body.fields.len() == 2 && f.body.fields[1].file
+    assert f.body.fields[1].value == "/t/x.png"
+    let g = import_curl("curl -G a.b -d x=1 -d 'y=a b'")
+    assert g is .Some(g) && g.method == "GET" && g.query.len() == 2
+    assert import_curl("wget a") is .None
+}

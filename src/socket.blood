@@ -1,0 +1,264 @@
+/// WebSocket connections. Plain ones use a socket of their own, and secure
+/// ones go through `openssl`, because Blood's own TLS is unaudited.
+namespace venule
+
+priv const READ_MAX: u64 = 65_536
+priv const LINES_KEPT: u64 = 1000
+priv const MESSAGE_MAX: u64 = 16_777_216
+
+@derive(Copy, Eq)
+pub enum Way { Sent, Got, Note }
+
+@derive(Eq)
+pub struct SocketLine { way: Way, text: str }
+
+pub linear struct Socket {
+    fd: Option<std.os.Fd>
+    tls: Option<std.sys.IoChild>
+    ws: http.WsClient
+    lines: Vec<SocketLine>
+    over: bool
+}
+
+priv fn four_random() -> [u8; 4] needs { std.sys.Random } {
+    let r: Option<Vec<u8>> = try std.sys.Random.bytes(4)
+    let b = r ?? [0, 0, 0, 0]
+    [b[0], b[1], b[2], b[3]]
+}
+
+/// Host and port of an address, with the port its scheme has otherwise.
+fn host_port(url: str) -> (str, u16) {
+    let whole = host_of(url)
+    let secure = url.starts_with("wss:") || url.starts_with("https:")
+    let port: u16 = if secure { 443 } else { 80 }
+    let bracket = whole.find("]") ?? 0
+    let colon = whole.find_from(":", bracket) ?? whole.len()
+    if colon < whole.len() {
+        let typed = whole[colon + 1..whole.len()].clone()
+        let n: Option<u64> = try std.num.parse_u64(typed)
+        if n is .Some(n) && n < 65_536 { port = n.to_u16() }
+    }
+    let host = whole[0..colon].clone().replace("[", "").replace("]", "")
+    (host, port)
+}
+
+pub fn Socket.open(c: Call) -> Socket
+    needs { std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Random }
+    fails { Refused }
+{
+    let url = c.url.clone()
+    if url.starts_with("https:") { url = "wss${url[5..url.len()]}" }
+    if url.starts_with("http:") { url = "ws${url[4..url.len()]}" }
+    let secure = url.starts_with("wss:")
+    if !secure && !url.starts_with("ws:") {
+        fail Refused { why: "A WebSocket address starts with ws or wss" }
+    }
+    let start = (url.find("://") ?? 0) + 3
+    let slash = url.find_from("/", start) ?? url.len()
+    let mark = url.find_from("?", start) ?? url.len()
+    let from_ = std.num.min(slash, mark)
+    let target = url[from_..url.len()].clone()
+    if !target.starts_with("/") { target = "/$target" }
+    let nonce: [u8; 16] = [0; 16]
+    let random: Option<Vec<u8>> = try std.sys.Random.bytes(16)
+    let .Some(random) = random else {
+        fail Refused { why: "This computer gives no random numbers" }
+    }
+    for i in 0..16u64 { nonce[i] = random[i] }
+    let extra: Vec<(str, str)> = []
+    let protocol: Option<str> = .None
+    for (k, v) in c.headers {
+        if same_name(k, "sec-websocket-protocol") {
+            protocol = .Some(v.clone())
+        }
+        else if !same_name(k, "content-type") {
+            extra.push((k.clone(), v.clone()))
+        }
+    }
+    let limits = http.WsClientConfig {
+        max_frame_bytes: MESSAGE_MAX, max_message_bytes: MESSAGE_MAX
+    }
+    let made: Result<http.WsClient, http.WsError> = try http.WsClient.connect(
+        host_of(url), target, nonce, extra, protocol, limits,
+    )
+    let ws = match made {
+        .Ok(ws) => ws.clone()
+        .Err(e) => fail Refused { why: "$e" }
+    }
+    let (host, port) = host_port(url)
+    let s = Socket {
+        fd: .None, tls: .None, ws, lines: [], over: false
+    }
+    if secure {
+        match try std.sys.spawn_io(tls_command(c, host, port),
+            std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .Capture
+            own_group: true, reset_sigpipe: true
+        }) {
+            .Ok(child) => {
+                s.keep_tls(move child)
+            }
+            .Err(_) => {
+                Socket.drop(move s)
+                fail Refused { why: "Secure WebSockets need openssl" }
+            }
+        }
+        return s
+    }
+    let found: Option<Vec<str>> = try std.sys.Dns.resolve(host)
+    for ip in found ?? [host.clone()] {
+        let dial: Option<std.os.Fd> = try {
+            let at = std.sys.SocketAddr.parse_ip(ip, port)?
+            let wait = std.os.Timespec { sec: 5, nsec: 0 }
+            std.sys.Net.connect(at, .Some(wait))?
+        }
+        if move dial is .Some(fd) {
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            if std.mem.replace(mut s.fd, .Some(move fd)) is .Some(old) {
+                std.sys.Net.close_quiet(move old)
+            }
+            return s
+        }
+    }
+    Socket.drop(move s)
+    fail Refused { why: "Could not connect to $host" }
+}
+
+priv fn tls_command(c: Call, host: str, port: u16) -> std.sys.Command {
+    let named = !host.contains(":")
+    let digits = true
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if !(b == '.' || (b >= '0' && b <= '9')) { digits = false }
+    }
+    let ip = digits || !named
+    let place = if named { "$host:$port" } else { "[$host]:$port" }
+    let words: Vec<str> = [
+        "openssl", "s_client", "-quiet", "-connect", place
+    ]
+    if !ip { words.push("-servername"); words.push(host.clone()) }
+    if c.options.verify {
+        words.push("-verify_return_error")
+        words.push(if ip { "-verify_ip" } else { "-verify_hostname" })
+        words.push(host.clone())
+    }
+    if !c.transport.cert.trim().is_empty() {
+        words.push("-cert")
+        words.push(c.transport.cert.trim())
+    }
+    if !c.transport.key.trim().is_empty() {
+        words.push("-key")
+        words.push(c.transport.key.trim())
+    }
+    std.sys.argv_command(words)
+}
+
+pub fn Socket.drop(move s: Socket) needs { std.sys.Net, std.sys.Process } {
+    let Socket { fd, tls, .. } = move s
+    if move fd is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move tls is .Some(child) { std.sys.IoChild.abort(move child) }
+}
+
+priv fn Socket.note(mut s: Socket, way: Way, text: str) {
+    if s.lines.len() >= LINES_KEPT {
+        s.lines = s.lines.slice(200, s.lines.len())
+    }
+    s.lines.push(SocketLine { way, text: text.clone() })
+}
+
+pub fn Socket.is_open(s: Socket) -> bool {
+    !s.over && s.ws.phase() is .Open
+}
+
+pub fn Socket.send(mut s: Socket, text: str) needs { std.sys.Random } {
+    let mask = four_random()
+    let done: Result<(), http.WsError> = try s.ws.send_text(text, mask)
+    match done {
+        .Ok(_) => s.note(.Sent, text)
+        .Err(e) => s.note(.Note, "Not sent: $e")
+    }
+}
+
+pub fn Socket.close(mut s: Socket) needs { std.sys.Random } {
+    let mask = four_random()
+    let _: Option<()> = try s.ws.close(http.WsClose.normal(), mask)
+}
+
+/// Reads and writes what it can without waiting. Says if there is news.
+pub fn Socket.pump(mut s: Socket)
+    -> bool needs { std.sys.Net, std.sys.Random, std.sys.Process }
+{
+    if s.over { return false }
+    let before = s.lines.len()
+    let was = s.ws.phase()
+    while s.ws.has_pending_reply() {
+        if !s.ws.encode_next_reply(four_random()) { break }
+    }
+    s.flush()
+    let got = std.bytes.Bytes.new()
+    let ended = false
+    if s.fd is .Some(fd) {
+        let r: Result<u64, std.sys.IoError> =
+            try std.sys.Net.recv_upto(fd, mut got, READ_MAX)
+        match r {
+            .Ok(n) => ended = n == 0
+            .Err(e) => ended = !(e.kind is .WouldBlock)
+        }
+    }
+    if move std.mem.replace(mut s.tls, .None) is .Some(child) {
+        let r: Option<u64> = try child.read_stdout_within(mut got, 0)
+        ended = r is .Some(0)
+        if ended && s.ws.phase() is .Handshaking {
+            let said = std.bytes.Bytes.new()
+            let _: Option<u64> = try child.read_stderr_within(mut said, 0)
+            for line in std.text.from_utf8_lossy(said).lines() {
+                if line.contains("rror") { s.note(.Note, line.trim()) }
+            }
+        }
+        s.keep_tls(move child)
+    }
+    let events: Vec<http.WsEvent> = []
+    let fault: Result<(), http.WsError> = try s.ws.receive(got, mut events)
+    for e in events {
+        match e {
+            .Opened { .. } => s.note(.Note, "Connected")
+            .Message(m) => match m {
+                .Text(t) => s.note(.Got, t)
+                .Binary(b) => {
+                    let size = size_text(b.len())
+                    s.note(.Got, "$size: ${std.enc.base64_str(b, .Standard)}")
+                }
+            }
+            .Closed(_) => { s.note(.Note, "Closed"); s.over = true }
+            _ => {}
+        }
+    }
+    if fault is .Err(e) { s.note(.Note, "$e"); s.over = true }
+    if ended && !s.over { s.note(.Note, "Disconnected"); s.over = true }
+    s.flush()
+    s.lines.len() != before || s.ws.phase() != was
+}
+
+priv fn Socket.flush(mut s: Socket) needs { std.sys.Net, std.sys.Process } {
+    if !s.ws.has_tx() { return }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(s.ws.tx_view())
+    if s.fd is .Some(fd) {
+        let n: Option<u64> = try std.sys.Net.send_from(fd, out, 0)
+        s.ws.consume_tx(n ?? 0)
+        return
+    }
+    if move std.mem.replace(mut s.tls, .None) is .Some(child) {
+        let _: Option<()> = try child.write_all(out)
+        s.ws.consume_tx(out.len())
+        s.keep_tls(move child)
+    }
+}
+
+priv fn Socket.keep_tls(mut s: Socket, move child: std.sys.IoChild)
+    needs { std.sys.Process }
+{
+    if std.mem.replace(mut s.tls, .Some(move child)) is .Some(old) {
+        std.sys.IoChild.abort(move old)
+    }
+}

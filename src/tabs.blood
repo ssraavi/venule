@@ -1,0 +1,135 @@
+/// Tabs: several requests open at once, and again after a restart.
+namespace venule.app
+
+/// A tab as it is kept. Secrets of requests without a place are left out.
+@derive(std.Json)
+priv struct KeptTab {
+    open: i64 = 0, folder: i64 = 0, name: str = ""
+    request: Option<venule.Request> = .None
+}
+
+@derive(std.Json)
+priv struct KeptTabs { at: u64 = 0, tabs: Vec<KeptTab> = [] }
+
+/// Puts what is on the screen in its tab.
+fn App.stash(mut s: App) {
+    let t = Tab {
+        uid: s.tabs[s.tab].uid, open: s.open, folder: s.folder
+        name: s.name.clone(), request: s.edited_request()
+        outcome: s.tested.clone()
+        reply: if s.outcome is .Some(_) { .Some(s.got.clone()) } else { .None }
+    }
+    s.tabs[s.tab] = t
+}
+
+/// Goes to another tab.
+fn App.use_tab(mut s: App, i: u64) {
+    s.page = .Request
+    if i == s.tab { return }
+    s.stash()
+    s.load_tab(i)
+}
+
+/// Puts a tab on the screen.
+priv fn App.load_tab(mut s: App, i: u64) {
+    s.page = .Request
+    s.tab = std.num.min(i, s.tabs.len() - 1)
+    let t = s.tabs[s.tab].clone()
+    let busy = s.sending && t.uid == s.task_uid
+    let task = s.task
+    s.open = t.open
+    s.folder = t.folder
+    s.name = t.name.clone()
+    s.show(t.request)
+    if busy { s.task = task; s.sending = true }
+    if t.reply is .Some(r) {
+        s.show_reply(r)
+        s.show_checks(t.outcome)
+    }
+}
+
+pub fn App.tab_with(s: App, id: i64) -> Option<u64> {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].open == .Some(id) { return .Some(i) }
+    }
+    .None
+}
+
+/// Opens an empty tab, or takes the one on the screen if it is empty.
+fn App.fresh_tab(mut s: App) {
+    s.stash()
+    let blank = s.open is .None && s.request.url.is_empty()
+        && s.body.text.is_empty() && s.name.is_empty()
+    if blank { return }
+    s.uids += 1
+    s.tabs.push(Tab { uid: s.uids, folder: s.folder })
+    s.tab = s.tabs.len() - 1
+}
+
+fn App.close_tab(mut s: App, i: u64) {
+    if i >= s.tabs.len() { return }
+    s.stash()
+    if s.sending && s.tabs[i].uid == s.task_uid { s.stop() }
+    let at = s.tab
+    let _ = try s.tabs.remove(i)
+    if s.tabs.is_empty() {
+        s.uids += 1
+        s.tabs.push(Tab { uid: s.uids })
+    }
+    if at > i || at >= s.tabs.len() { at = std.num.max(at, 1) - 1 }
+    s.load_tab(at)
+}
+
+/// The name a tab shows.
+pub fn App.tab_name(s: App, i: u64) -> str {
+    let here = i == s.tab
+    let name = if here { s.name.trim() } else { s.tabs[i].name.trim() }
+    if !name.is_empty() { return name }
+    if here { s.edited_request().title() } else { s.tabs[i].request.title() }
+}
+
+/// Notes which tabs are open, for the next start.
+fn App.keep_tabs(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if s.page is .Request { s.stash() }
+    let kept = KeptTabs { at: s.tab }
+    for t in s.tabs {
+        let r = t.request.clone()
+        let none: Vec<venule.Kv> = []
+        let _ = venule.seal(mut r.auth, mut none)
+        kept.tabs.push(KeptTab {
+            open: t.open ?? 0, folder: t.folder ?? 0, name: t.name.clone()
+            request: if t.open is .Some(_) { .None } else { .Some(r) }
+        })
+    }
+    db.set_setting("tabs/${s.workspace}", std.json.encode(kept))?
+}
+
+fn App.open_tabs(mut s: App, mut db: venule.Store)
+    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+{
+    let read: Option<KeptTabs> =
+        try std.json.decode<KeptTabs>(db.setting("tabs/${s.workspace}")?)
+    let kept = read ?? KeptTabs {}
+    s.tabs = []
+    for t in kept.tabs {
+        s.uids += 1
+        let tab = Tab { uid: s.uids, name: t.name.clone() }
+        if t.folder != 0 && s.folder_at(t.folder) is .Some(_) {
+            tab.folder = .Some(t.folder)
+        }
+        if t.open != 0 {
+            let known = false
+            for row in s.requests { if row.id == t.open { known = true } }
+            if !known { continue }
+            tab.open = .Some(t.open)
+            tab.request = db.request(t.open)?
+        } else if t.request is .Some(r) { tab.request = r.clone() }
+        s.tabs.push(move tab)
+    }
+    if s.tabs.is_empty() { s.uids += 1; s.tabs.push(Tab { uid: s.uids }) }
+    s.tab = std.num.min(kept.at, s.tabs.len() - 1)
+    let at = s.tab
+    s.load_tab(at)
+}

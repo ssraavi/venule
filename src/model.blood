@@ -1,0 +1,161 @@
+/// Requests, sign-ins and variables, as they are edited and stored.
+namespace venule
+
+pub const METHODS: [str; 7] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+]
+
+/// One row of a header, query, form or variable list.
+@derive(Eq, std.Json)
+pub struct Kv {
+    key: str = ""
+    value: str = ""
+    on: bool = true
+    /// The value is the path of a file to upload.
+    file: bool = false
+    /// The value belongs in the system's keychain, not in the database.
+    secret: bool = false
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum BodyKind { None, Json, Text, Form, Multipart, File, Graphql }
+
+pub const BODY_KINDS: [BodyKind; 7] = [
+    .None, .Json, .Text, .Form, .Multipart, .File, .Graphql,
+]
+pub const BODY_LABELS: [str; 7] = [
+    "None", "JSON", "Text", "Form", "Multipart", "File", "GraphQL",
+]
+
+/// A body keeps what was typed for each kind, so that switching loses nothing.
+@derive(Eq, std.Json)
+pub struct Body {
+    kind: BodyKind = .None
+    text: str = ""
+    fields: Vec<Kv> = []
+    path: str = ""
+    variables: str = ""
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum AuthKind { Inherit, None, Bearer, Basic, ApiKey, Aws, OAuth }
+
+pub const AUTH_KINDS: [AuthKind; 7] = [
+    .Inherit, .None, .Bearer, .Basic, .ApiKey, .Aws, .OAuth,
+]
+pub const AUTH_LABELS: [str; 7] = [
+    "From folder", "None", "Bearer token", "Basic", "API key", "AWS SigV4"
+    "OAuth 2.0",
+]
+
+/// How an OAuth token is asked for.
+@derive(Copy, Eq, std.Json)
+pub enum Grant { Client, Password, Code, Refresh }
+
+pub const GRANTS: [Grant; 4] = [.Client, .Password, .Code, .Refresh]
+pub const GRANT_LABELS: [str; 4] = [
+    "Client credentials", "Password", "Browser sign-in", "Refresh token",
+]
+
+/// `secret` holds the token, password, key value, AWS secret key or OAuth
+/// client secret, and `name` the OAuth client.
+@derive(Eq, std.Json)
+pub struct Auth {
+    kind: AuthKind = .Inherit
+    /// The word before a bearer token.
+    prefix: str = "Bearer"
+    /// The user name, API key name or AWS access key.
+    name: str = ""
+    secret: str = ""
+    in_query: bool = false
+    area: str = ""
+    service: str = ""
+    /// The AWS session token, which is a secret too.
+    session: str = ""
+    grant: Grant = .Client
+    auth_url: str = ""
+    token_url: str = ""
+    scope: str = ""
+    user: str = ""
+    password: str = ""
+    refresh: str = ""
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Options {
+    timeout_s: u64 = 30
+    follow: bool = true
+    verify: bool = true
+}
+
+@derive(Eq, std.Json)
+pub struct Request {
+    method: str = "GET"
+    url: str = ""
+    headers: Vec<Kv> = []
+    query: Vec<Kv> = []
+    body: Body = Body {}
+    auth: Auth = Auth {}
+    options: Options = Options {}
+    /// JavaScript to run before the request is sent, and after the reply.
+    pre: str = ""
+    post: str = ""
+}
+
+/// How a workspace reaches the network.
+@derive(Eq, std.Json)
+pub struct Transport {
+    proxy: str = ""
+    no_proxy: str = ""
+    /// Sent with every request that doesn't set them itself.
+    headers: Vec<Kv> = []
+    /// Paths of a client certificate and its key, and the key's password.
+    cert: str = ""
+    key: str = ""
+    pass: str = ""
+    cookies: bool = true
+}
+
+/// What can stop a request before it is sent.
+@derive(Eq)
+pub struct Refused { why: str }
+
+pub fn Kv.of(key: str, value: str) -> Kv {
+    Kv { key: key.clone(), value: value.clone() }
+}
+
+/// Whether a row counts.
+pub fn Kv.live(kv: Kv) -> bool { kv.on && !kv.key.trim().is_empty() }
+
+/// The first index of `kind` in `all`.
+pub fn index_in<T: Eq>(all: [T], kind: T) -> u64 {
+    for i in 0..all.len() { if all[i] == kind { return i } }
+    0
+}
+
+/// A name for a request that has none, such as `api.github.com/users`.
+pub fn Request.title(r: Request) -> str {
+    let url = r.url.trim()
+    let start = url.find("://") ?? 0
+    if start > 0 { start += 3 }
+    let end = url.find_from("?", start) ?? url.len()
+    let name = url[start..end].trim()
+    if name.is_empty() { "New request" } else { name }
+}
+
+priv fn lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+/// Whether two names are the same apart from capitals.
+pub fn same_name(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower(a.byte(i)) != lower(b.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn lowercase(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() { out.push_byte(lower(text.byte(i))) }
+    std.text.from_utf8_lossy(out)
+}

@@ -1,0 +1,331 @@
+/// The `pm` object that scripts use, and running them in another process.
+namespace venule
+
+pub const SCRIPT_MS: u64 = 8000
+
+@derive(Eq, std.Json)
+pub struct Check { name: str = "", ok: bool = true, error: str = "" }
+
+/// What a script did.
+@derive(Eq, std.Json)
+pub struct ScriptResult {
+    set: Vec<Kv> = []
+    unset: Vec<str> = []
+    /// Headers a script added to the request.
+    headers: Vec<Kv> = []
+    tests: Vec<Check> = []
+    logs: Vec<str> = []
+    aborted: bool = false
+    error: str = ""
+}
+
+@derive(std.Json)
+priv struct Job { code: str, input: str }
+
+priv struct Pair { name: str, value: str }
+
+priv fn map_json(rows: Vec<Pair>) -> str {
+    let out: Vec<str> = []
+    for p in rows { out.push("${json_text(p.name)}:${json_text(p.value)}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// What a script gets to see, as JSON.
+pub fn script_input(
+    c: Call, vars: Map<str, str>, data: Vec<Kv>, reply: Option<Reply>,
+    turn: u64,
+) -> str {
+    let headers: Vec<Pair> = []
+    for (name, value) in c.headers {
+        headers.push(Pair { name: name.clone(), value: value.clone() })
+    }
+    let known: Vec<Pair> = []
+    vars.for_each({ k, v =>
+        known.push(Pair { name: k.clone(), value: v.clone() })
+    })
+    let row: Vec<Pair> = []
+    for kv in data {
+        row.push(Pair { name: kv.key.clone(), value: kv.value.clone() })
+    }
+    let body = if c.payload is .Text { text } { text } else { "" }
+    let out = "{\"turn\":$turn,\"vars\":${map_json(known)}"
+    out.push(",\"data\":${map_json(row)},\"request\":{")
+    out.push("\"method\":${json_text(c.method)},\"url\":${json_text(c.url)}")
+    out.push(",\"headers\":${map_json(headers)},\"body\":${json_text(body)}}")
+    if reply is .Some(r) {
+        let got: Vec<Pair> = []
+        for line in r.head.lines() {
+            let colon = line.find(":") ?? 0
+            if colon == 0 { continue }
+            let value = line[colon + 1..line.len()].trim()
+            got.push(Pair { name: line[0..colon].trim(), value })
+        }
+        let text = std.text.from_utf8_lossy(r.body)
+        out.push(",\"response\":{\"code\":${r.status}")
+        out.push(",\"time\":${r.micros / 1000}")
+        out.push(",\"headers\":${map_json(got)},\"body\":${json_text(text)}}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn script_job(code: str, input: str) -> str {
+    std.json.encode(Job { code: code.clone(), input: input.clone() })
+}
+
+/// Runs a job here. This is what the helper process does.
+pub fn run_job(job: str) -> str needs { Native } {
+    let read: Option<Job> = try std.json.decode<Job>(job)
+    let .Some(j) = read else { return "" }
+    match js(j.code, j.input, SCRIPT_MS) {
+        .Ok(text) => text
+        .Err(e) => {
+            let why = if e.contains("interrupted") {
+                "The script took longer than ${SCRIPT_MS / 1000} seconds"
+            } else { e }
+            std.json.encode(ScriptResult { error: why })
+        }
+    }
+}
+
+/// A user's script with everything it can use around it.
+pub fn script_code(code: str) -> str {
+    "$PRELUDE\n__run(${json_text(code)});"
+}
+
+pub fn ScriptResult.read(text: str) -> ScriptResult {
+    let read: Option<ScriptResult> = try std.json.decode<ScriptResult>(text)
+    read ?? ScriptResult { error: "The script ended without a result" }
+}
+
+priv const PRELUDE: str = r##"
+'use strict';
+var __in = JSON.parse(__input);
+var __out = {set: [], unset: [], headers: [], tests: [], logs: [],
+  aborted: false, error: ''};
+var __vars = Object.assign({}, __in.vars);
+function __text(v) {
+  if (typeof v === 'string') return v;
+  if (v === undefined) return 'undefined';
+  try { return JSON.stringify(v); } catch (e) { return String(v); }
+}
+function __same(a, b) {
+  if (a === b) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    var x = Object.keys(a), y = Object.keys(b);
+    return x.length === y.length && x.every(function (k) {
+      return Object.prototype.hasOwnProperty.call(b, k) && __same(a[k], b[k]);
+    });
+  }
+  return a !== a && b !== b;
+}
+function __scope(source) {
+  return {
+    get: function (k) { return source[k]; },
+    has: function (k) { return Object.hasOwn(source, k); },
+    set: function (k, v) {
+      source[k] = __text(v);
+      __out.unset = __out.unset.filter(function (n) { return n !== k; });
+      __out.set = __out.set.filter(function (n) { return n.key !== k; });
+      __out.set.push({key: String(k), value: source[k]});
+    },
+    unset: function (k) {
+      delete source[k];
+      __out.set = __out.set.filter(function (n) { return n.key !== k; });
+      __out.unset.push(String(k));
+    },
+    toObject: function () { return Object.assign({}, source); },
+    replaceIn: function (t) {
+      return String(t).replace(/\{\{\s*([^}]+?)\s*\}\}/g, function (all, k) {
+        return Object.hasOwn(source, k) ? source[k] : all;
+      });
+    }
+  };
+}
+function __headers(map, add) {
+  var find = function (n) {
+    return Object.keys(map).find(function (k) {
+      return k.toLowerCase() === String(n).toLowerCase();
+    });
+  };
+  var put = function (h, v) {
+    var n = typeof h === 'object' ? h.key : h;
+    v = typeof h === 'object' ? h.value : v;
+    map[find(n) || n] = __text(v);
+    __out.headers.push({key: String(n), value: __text(v)});
+  };
+  var out = {
+    get: function (n) { return map[find(n)]; },
+    has: function (n) { return find(n) !== undefined; },
+    toObject: function () { return Object.assign({}, map); }
+  };
+  if (add) { out.add = put; out.upsert = put; }
+  return out;
+}
+function __expect(value, note) {
+  var no = false, deep = false, chain = {};
+  function check(ok, what) {
+    if (ok === no) {
+      throw new Error((note ? note + ': ' : '') + 'expected ' +
+        (value && value === pm.response ? 'the reply (' + value.code + ')'
+          : __text(value)) + (no ? ' not' : '') + ' to ' + what);
+    }
+    return chain;
+  }
+  function has(k) {
+    return value !== null && value !== undefined &&
+      Object.hasOwn(Object(value), k);
+  }
+  function kind(v) {
+    return Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v;
+  }
+  ['to', 'be', 'been', 'is', 'that', 'which', 'and', 'has', 'have', 'with',
+    'at', 'of', 'same', 'but', 'does', 'still'].forEach(function (w) {
+    Object.defineProperty(chain, w, {get: function () { return chain; }});
+  });
+  function flag(name, test) {
+    Object.defineProperty(chain, name, {get: function () {
+      return check(test(), 'be ' + name);
+    }});
+  }
+  Object.defineProperty(chain, 'not', {get: function () {
+    no = !no; return chain;
+  }});
+  Object.defineProperty(chain, 'deep', {get: function () {
+    deep = true; return chain;
+  }});
+  flag('ok', function () { return !!value; });
+  flag('true', function () { return value === true; });
+  flag('false', function () { return value === false; });
+  flag('null', function () { return value === null; });
+  flag('undefined', function () { return value === undefined; });
+  flag('exist', function () { return value !== null && value !== undefined; });
+  flag('empty', function () {
+    return value.length === 0 ||
+      (typeof value === 'object' && Object.keys(value).length === 0);
+  });
+  chain.equal = chain.equals = chain.eq = function (x) {
+    return check(deep ? __same(value, x) : value === x, 'equal ' + __text(x));
+  };
+  chain.eql = function (x) {
+    return check(__same(value, x), 'equal ' + __text(x));
+  };
+  chain.include = chain.includes = chain.contain = chain.contains =
+    function (x) {
+      var ok = typeof value === 'string' ? value.includes(x)
+        : Array.isArray(value) ? value.some(function (v) {
+          return __same(v, x);
+        }) : Object.keys(x).every(function (k) {
+          return has(k) && __same(value[k], x[k]);
+        });
+      return check(ok, 'include ' + __text(x));
+    };
+  chain.a = chain.an = function (t) {
+    return check(kind(value) === String(t).toLowerCase(), 'be a ' + t);
+  };
+  chain.length = chain.lengthOf = function (n) {
+    return check(value.length === n, 'have length ' + n);
+  };
+  chain.above = chain.greaterThan = chain.gt = function (n) {
+    return check(value > n, 'be above ' + n);
+  };
+  chain.least = chain.gte = function (n) {
+    return check(value >= n, 'be at least ' + n);
+  };
+  chain.below = chain.lessThan = chain.lt = function (n) {
+    return check(value < n, 'be below ' + n);
+  };
+  chain.most = chain.lte = function (n) {
+    return check(value <= n, 'be at most ' + n);
+  };
+  chain.within = function (a, b) {
+    return check(value >= a && value <= b, 'be within ' + a + '..' + b);
+  };
+  chain.oneOf = function (list) {
+    return check(list.includes(value), 'be one of ' + __text(list));
+  };
+  chain.match = function (re) {
+    return check(new RegExp(re).test(value), 'match ' + re);
+  };
+  chain.property = function (k, x) {
+    var ok = has(k) && (arguments.length < 2 || __same(value[k], x));
+    return check(ok, 'have property ' + k);
+  };
+  chain.keys = function () {
+    var want = [].concat.apply([], arguments);
+    return check(want.every(has), 'have keys ' + want.join(', '));
+  };
+  if (value === pm.response && value) {
+    chain.status = function (s) {
+      return check(value.code === s || value.status === s,
+        'have status ' + s);
+    };
+    chain.header = function (n, x) {
+      var got = value.headers.get(n);
+      return check(got !== undefined && (x === undefined || got === x),
+        'have header ' + n);
+    };
+    chain.jsonBody = function () {
+      var ok = true;
+      try { value.json(); } catch (e) { ok = false; }
+      return check(ok, 'have a JSON body');
+    };
+  }
+  return chain;
+}
+var pm = {
+  environment: __scope(__vars),
+  info: {iteration: __in.turn},
+  iterationData: {
+    get: function (k) { return __in.data[k]; },
+    toObject: function () { return Object.assign({}, __in.data); }
+  },
+  request: {
+    method: __in.request.method, url: __in.request.url,
+    body: __in.request.body,
+    headers: __headers(__in.request.headers, !__in.response)
+  },
+  test: function (name, fn) {
+    var t = {name: String(name), ok: true, error: ''};
+    try { fn(); } catch (e) { t.ok = false; t.error = String(e.message || e); }
+    __out.tests.push(t);
+  },
+  abort: function () { __out.aborted = true; }
+};
+pm.variables = pm.globals = pm.collectionVariables = pm.environment;
+pm.execution = {skipRequest: pm.abort};
+if (__in.response) {
+  pm.response = {
+    code: __in.response.code, status: __in.response.code,
+    responseTime: __in.response.time,
+    headers: __headers(__in.response.headers, false),
+    text: function () { return __in.response.body; },
+    json: function () { return JSON.parse(__in.response.body); }
+  };
+  Object.defineProperty(pm.response, 'to', {get: function () {
+    return __expect(pm.response);
+  }});
+}
+pm.expect = __expect;
+var console = {};
+['log', 'info', 'warn', 'error', 'debug'].forEach(function (k) {
+  console[k] = function () {
+    __out.logs.push([].slice.call(arguments).map(__text).join(' '));
+  };
+});
+var $randomInt = Math.floor(Math.random() * 1001);
+var $timestamp = Math.floor(Date.now() / 1000);
+var $guid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,
+  function (c) {
+    var r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+  });
+function __run(code) {
+  try { (0, eval)(code); } catch (e) {
+    __out.error = String(e);
+    if (/interrupted/.test(__out.error)) throw e;
+  }
+  globalThis.__output = JSON.stringify(__out);
+}
+"##

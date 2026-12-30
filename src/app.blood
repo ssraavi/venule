@@ -1,0 +1,552 @@
+/// What the window holds. `update.blood` changes it, `view*.blood` draws it.
+namespace venule.app
+
+/// The text panes.
+@derive(Copy, Eq)
+pub enum Which {
+    Body, Variables, Pre, Post, Reply, Head, Checks, Snippet, Paste, Source
+    ToolIn, ToolOut, Compared, Report
+}
+
+@derive(Copy, Eq)
+pub enum Panel { Collections, History, Environments }
+
+/// What fills the main part of the window.
+@derive(Copy, Eq)
+pub enum Page {
+    Request, Folder(i64), Environment(i64), Workspace, Import, Runner(i64)
+    Cookies, Mocks, Mock(i64), Plugins, Plugin(i64), Tools, Backup, Compare
+}
+
+@derive(Copy, Eq)
+pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
+
+@derive(Copy, Eq)
+pub enum Answer { Reply, Head, Checks, Snippet }
+
+/// The menu that is open.
+@derive(Copy, Eq)
+pub enum Menu {
+    None, Workspace, Environment, Method, Body, Auth, Lang, Grant, More, Rpc
+    Export, Tool, PluginKind
+}
+
+pub const MORE: [str; 6] = [
+    "Import", "Cookies", "Mock servers", "Plugins", "Text tools"
+    "Backup and moving",
+]
+pub const MORE_PAGES: [Page; 6] = [
+    .Import, .Cookies, .Mocks, .Plugins, .Tools, .Backup,
+]
+
+/// The methods to choose from. The last two aren't HTTP requests.
+pub const CHOICES: [str; 9] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WS", "GRPC",
+]
+
+/// The lists of rows that can be edited.
+@derive(Copy, Eq)
+pub enum Rows { Query, Headers, Fields, Vars, Defaults }
+
+pub enum RowEdit { Key(str), Value(str), Toggle, Secret, File, Remove }
+
+@derive(Copy, Eq)
+pub enum AuthField {
+    Prefix, Name, Secret, Area, Service, Session, AuthUrl, TokenUrl, Scope
+    User, Password, Refresh
+}
+
+/// The single fields of the pages.
+@derive(Copy, Eq)
+pub enum Field {
+    Proxy, NoProxy, Cert, Key, Pass, Sync, Turns, Delay, Data, Port
+    BackupPassword, Filter, Palette
+}
+
+/// The fields of a mock rule.
+@derive(Copy, Eq)
+pub enum RuleField { Method, Path, Status, Delay, Contains, Body }
+
+@derive(Copy, Eq)
+pub enum Flag { InQuery, Follow, Verify, Cookies, SyncLive, Bail, Hex, Split }
+
+pub enum Msg {
+    Start
+    Quit
+    Panel(Panel)
+    Page(Page)
+    Menu(Menu)
+    /// Something was picked from the menu that is open.
+    Pick(u64)
+    Search(str)
+    SideWheel(f32)
+    Fold(i64)
+    Open(i64)
+    Visit(i64)
+    ClearHistory
+    NewRequest
+    NewFolder(Option<i64>)
+    NewEnvironment
+    NewWorkspace
+    Delete
+    Name(str)
+    Url(str)
+    Row { list: Rows, at: u64, edit: RowEdit }
+    Auth { field: AuthField, text: str }
+    Flag(Flag)
+    Timeout(str)
+    Path(str)
+    PickUpload(Option<u64>)
+    Field { field: Field, text: str }
+    Rule { at: u64, field: RuleField, text: str }
+    RuleOn(u64)
+    RuleRemove(u64)
+    RuleAdd
+    MocksFrom(i64)
+    NewMock
+    ToggleMock(i64)
+    NewPlugin
+    PluginOn
+    Tab(u64)
+    CloseTab(u64)
+    GetToken
+    DropToken
+    GetSchema
+    RunAll
+    StopRun
+    CookieRemove(u64)
+    CookiesClear
+    ToolGo
+    ComparePick(i64)
+    BackUp
+    Restore
+    PickFile(Wanted)
+    SyncOut
+    SyncIn
+    SaveReply
+    SocketSend
+    Palette
+    PaletteGo(u64)
+    Ask(Ask)
+    Answer(Answer)
+    Reveal
+    Act { which: Which, act: venule.Act, pane: venule.Pane }
+    Send
+    Cancel
+    Copy
+    Save
+    Autosave
+    PickImport
+    RunImport
+    Export(i64)
+}
+
+/// What a file dialog is for.
+@derive(Copy)
+pub enum Wanted {
+    Import, Body, Field(u64), Export(i64), Data, Backup, Restore, Restman
+    Reply, Junit, Json, Cert, Key
+}
+
+/// A request that is open in a tab of its own.
+pub struct Tab {
+    uid: u64 = 0
+    open: Option<i64> = .None
+    folder: Option<i64> = .None
+    name: str = ""
+    request: venule.Request = venule.Request {}
+    reply: Option<venule.Reply> = .None
+    outcome: venule.Outcome = venule.Outcome {}
+}
+
+/// What the engine is doing for the window.
+@derive(Copy, Eq)
+pub enum Task { Idle, Send, Runner, Token, Graphql, Reflect, Grpc }
+
+/// What the window wants from the open WebSocket.
+pub enum SocketWish { Open(venule.Call), Send(str), Close }
+
+/// What the reply's status line shows.
+@derive(Copy)
+pub struct Facts { status: i64, micros: i64, bytes: u64 }
+
+/// One line in the list of folders and requests.
+@derive(Copy, Eq)
+pub struct Node { depth: u64, folder: bool, at: u64 }
+
+pub struct App {
+    code_face: u8 = ui.FACE_MONO
+    workspaces: Vec<venule.Workspace> = []
+    workspace: i64 = 0
+    workspace_vars: Vec<venule.Kv> = []
+    folders: Vec<venule.FolderRow> = []
+    requests: Vec<venule.RequestRow> = []
+    environments: Vec<venule.Environment> = []
+    environment: Option<i64> = .None
+    visits: Vec<venule.Visit> = []
+
+    panel: Panel = .Collections
+    page: Page = .Request
+    menu: Menu = .None
+    search: str = ""
+    nodes: Vec<Node> = []
+    folded: Set<i64> = Set.new()
+    side_top: f32 = 0.0
+
+    /// The saved request that is open, and the folder new ones go into.
+    open: Option<i64> = .None
+    folder: Option<i64> = .None
+    name: str = ""
+    request: venule.Request = venule.Request {}
+    timeout: str = "30"
+    body: venule.Code = venule.Code { lang: "json" }
+    variables: venule.Code = venule.Code { lang: "json" }
+    ask: Ask = .Params
+    /// Secrets are shown as they are.
+    reveal: bool = false
+    /// Something was typed since the last save, and a save is on its way.
+    dirty: bool = false
+    saving: bool = false
+    sure: bool = false
+
+    /// The folder the database is in.
+    home: str = ""
+    tabs: Vec<Tab> = [Tab {}]
+    tab: u64 = 0
+    /// Goes up with every new tab.
+    uids: u64 = 0
+    pre: venule.Code = venule.Code { lang: "js" }
+    post: venule.Code = venule.Code { lang: "js" }
+
+    sending: bool = false
+    /// What is going on, and the tab that asked for it.
+    task: Task = .Idle
+    task_uid: u64 = 0
+    run: venule.Run = venule.Run { plans: [] }
+    /// The request that was sent, for the history.
+    sent: venule.Request = venule.Request {}
+    /// The one call of a task that isn't a run.
+    single: Option<venule.Call> = .None
+    tokens: Map<str, venule.Token> = Map.new()
+    transport: venule.Transport = venule.Transport {}
+    /// A sign-in that should start in the browser, and the one going on.
+    browse: Option<venule.Auth> = .None
+    token_auth: venule.Auth = venule.Auth {}
+    got: venule.Reply = venule.Reply {}
+    tested: venule.Outcome = venule.Outcome {}
+    checks: venule.Code = venule.Code { editable: false }
+    filter: str = ""
+    hex: bool = false
+
+    reflecting: venule.Reflecting = venule.Reflecting {}
+    methods: Vec<venule.Method> = []
+    schema: Option<proto.gen.Schema> = .None
+    socket: Option<SocketWish> = .None
+    socket_open: bool = false
+    socket_lines: Vec<venule.SocketLine> = []
+
+    turns: str = "1"
+    delay: str = "0"
+    data: str = ""
+    bail: bool = false
+    results: Vec<venule.Outcome> = []
+    total: u64 = 0
+
+    cookies: Vec<venule.Cookie> = []
+    mocks: Vec<venule.Extra> = []
+    /// Servers to start or stop, those that run, and what they were asked.
+    mock_wishes: Vec<(i64, bool)> = []
+    mocks_on: Vec<i64> = []
+    hits: Vec<(i64, venule.Hit)> = []
+    plugins: Vec<venule.Extra> = []
+    source: venule.Code = venule.Code { lang: "js" }
+    tool: u64 = 0
+    tool_in: venule.Code = venule.Code {}
+    tool_out: venule.Code = venule.Code { editable: false }
+    first_pick: Option<i64> = .None
+    compared: venule.Code = venule.Code { editable: false }
+    export_how: u64 = 0
+    exporting: Option<i64> = .None
+    sync: str = ""
+    sync_live: bool = false
+    backup_password: str = ""
+    palette: Option<str> = .None
+
+    outcome: Option<Facts> = .None
+    failure: str = ""
+    reply: venule.Code = venule.Code { editable: false }
+    head: venule.Code = venule.Code { lang: "headers", editable: false }
+    answer: Answer = .Reply
+    lang: u64 = 0
+    snippet: venule.Code = venule.Code { editable: false }
+
+    paste: venule.Code = venule.Code { lang: "json" }
+    report: str = ""
+    trouble: str = ""
+    /// Text on its way to the clipboard, and the pane that wants what is
+    /// on it.
+    copied: Option<str> = .None
+    pasting: Option<Which> = .None
+    wanted: Option<Wanted> = .None
+}
+
+pub fn App.code(s: App, which: Which) -> view venule.Code {
+    match which {
+        .Body => s.body
+        .Variables => s.variables
+        .Reply => s.reply
+        .Head => s.head
+        .Snippet => s.snippet
+        .Paste => s.paste
+        .Pre => s.pre
+        .Post => s.post
+        .Checks => s.checks
+        .Source => s.source
+        .ToolIn => s.tool_in
+        .ToolOut => s.tool_out
+        .Compared => s.compared
+        .Report => s.checks
+    }
+}
+
+pub fn App.answer_pane(s: App) -> Which {
+    match s.answer {
+        .Reply => .Reply
+        .Head => .Head
+        .Checks => .Checks
+        .Snippet => .Snippet
+    }
+}
+
+/// The request as it is on the screen.
+pub fn App.edited_request(s: App) -> venule.Request {
+    let r = s.request.clone()
+    r.body.text = s.body.text.clone()
+    r.body.variables = s.variables.text.clone()
+    r.pre = s.pre.text.clone()
+    r.post = s.post.text.clone()
+    let typed: Option<u64> = try std.num.parse_u64(s.timeout.trim())
+    r.options.timeout_s = typed ?? 30
+    r
+}
+
+pub fn App.folder_at(s: App, id: i64) -> Option<u64> {
+    for i in 0..s.folders.len() {
+        if s.folders[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn App.environment_at(s: App, id: i64) -> Option<u64> {
+    for i in 0..s.environments.len() {
+        if s.environments[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The folders from the open request's own up to the top one.
+pub fn App.around(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let next = s.folder
+    while next is .Some(id) {
+        let .Some(at) = s.folder_at(id) else { break }
+        if out.len() > s.folders.len() { break }
+        out.push(at)
+        next = s.folders[at].parent
+    }
+    out
+}
+
+/// Every variable the open request can use. The nearest one wins: first the
+/// environment, then its folders from the inside out, then the workspace.
+pub fn App.vars(s: App) -> Map<str, str> {
+    let all = Map.new<str, str>()
+    venule.add_vars(mut all, s.workspace_vars)
+    let around = s.around()
+    around.reverse()
+    for at in around { venule.add_vars(mut all, s.folders[at].vars) }
+    if s.environment is .Some(id) && s.environment_at(id) is .Some(at) {
+        venule.add_vars(mut all, s.environments[at].vars)
+    }
+    all
+}
+
+/// The sign-in to use, from the nearest folder that has one.
+pub fn App.sign_in(s: App, own: venule.Auth) -> venule.Auth {
+    if !(own.kind is .Inherit) { return own.clone() }
+    for at in s.around() {
+        if !(s.folders[at].auth.kind is .Inherit) {
+            return s.folders[at].auth.clone()
+        }
+    }
+    venule.Auth { kind: .None }
+}
+
+/// The open request, ready to send.
+pub fn App.make_call(s: App) -> venule.Call
+    needs { std.sys.Clock } fails { venule.Refused }
+{
+    let vars = s.vars()
+    let r = s.edited_request()
+    let auth = s.sign_in(r.auth).filled(vars)
+    let c = r.filled(vars).call(auth, std.sys.Clock.wall())?
+    c.transport = s.transport.clone()
+    c.jar = s.jar()
+    c
+}
+
+/// The file with this workspace's cookies, or nothing if it keeps none.
+pub fn App.jar(s: App) -> str {
+    if s.home.is_empty() || !s.transport.cookies { return "" }
+    std.path.join(s.home, "cookies-${s.workspace}.txt")
+}
+
+/// The names in the open request that have no value.
+pub fn App.missing(s: App) -> Vec<str> {
+    let r = s.edited_request().filled(s.vars())
+    let text = r.url.clone()
+    for list in [r.headers.clone(), r.query.clone()] {
+        for kv in list {
+            if kv.live() { text.push("\n${kv.key}\n${kv.value}") }
+        }
+    }
+    if !(r.body.kind is .None) { text.push("\n${r.body.text}") }
+    venule.names_in(text)
+}
+
+/// The rows being edited.
+pub fn App.rows(s: App, list: Rows) -> Vec<venule.Kv> {
+    match list {
+        .Query => s.request.query.clone()
+        .Headers => s.request.headers.clone()
+        .Fields => s.request.body.fields.clone()
+        .Defaults => s.transport.headers.clone()
+        .Vars => match s.page {
+            .Folder(id) => {
+                let .Some(at) = s.folder_at(id) else { return [] }
+                s.folders[at].vars.clone()
+            }
+            .Environment(id) => {
+                let .Some(at) = s.environment_at(id) else { return [] }
+                s.environments[at].vars.clone()
+            }
+            _ => s.workspace_vars.clone()
+        }
+    }
+}
+
+/// Lays out the list of folders and requests again.
+pub fn App.arrange(mut s: App) {
+    let words = venule.lowercase(s.search.trim())
+    let nodes: Vec<Node> = []
+    if !words.is_empty() {
+        for i in 0..s.requests.len() {
+            let r = s.requests[i].clone()
+            let text = venule.lowercase("${r.name} ${r.method} ${r.url}")
+            if text.contains(words) {
+                nodes.push(Node { depth: 0, folder: false, at: i })
+            }
+        }
+        s.nodes = move nodes
+        return
+    }
+    let below = Map.new<i64, Vec<u64>>()
+    let inside = Map.new<i64, Vec<u64>>()
+    for i in 0..s.folders.len() {
+        below.push_entry(s.folders[i].parent ?? 0, i)
+    }
+    for i in 0..s.requests.len() {
+        inside.push_entry(s.requests[i].folder, i)
+    }
+    s.branch(0, 0, below, inside, mut nodes)
+    s.nodes = move nodes
+}
+
+priv fn App.branch(
+    s: App, id: i64, depth: u64, below: Map<i64, Vec<u64>>,
+    inside: Map<i64, Vec<u64>>, mut out: Vec<Node>,
+) {
+    if below.get_view(id) is .Some(list) {
+        for at in list {
+            out.push(Node { depth, folder: true, at })
+            let child = s.folders[at].id
+            if s.folded.contains(child) { continue }
+            s.branch(child, depth + 1, below, inside, mut out)
+        }
+    }
+    if inside.get_view(id) is .Some(list) {
+        for at in list { out.push(Node { depth, folder: false, at }) }
+    }
+}
+
+/// A folder and every folder below it.
+pub fn App.below(s: App, id: i64) -> Vec<i64> {
+    let out: Vec<i64> = [id]
+    let next: u64 = 0
+    while next < out.len() {
+        for f in s.folders {
+            if f.parent == .Some(out[next]) { out.push(f.id) }
+        }
+        next += 1
+    }
+    out
+}
+
+/// What the open request needs from around it.
+pub fn App.plan(s: App) -> venule.Plan {
+    let r = s.edited_request()
+    venule.Plan {
+        id: s.open ?? 0, name: s.name.clone(), auth: s.sign_in(r.auth)
+        transport: s.transport.clone(), jar: s.jar(), request: r
+    }
+}
+
+/// A new row number for a page's list of extras.
+pub fn extra_at(list: Vec<venule.Extra>, id: i64) -> Option<u64> {
+    for i in 0..list.len() { if list[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Every request in a folder and below it, in the order of the list.
+pub fn App.requests_in(s: App, id: i64) -> Vec<u64> {
+    let ids = s.below(id)
+    let all = App { folders: s.folders.clone(), requests: s.requests.clone() }
+    all.arrange()
+    let out: Vec<u64> = []
+    for n in all.nodes {
+        if !n.folder && ids.contains(s.requests[n.at].folder) {
+            out.push(n.at)
+        }
+    }
+    out
+}
+
+/// The commands and requests that fit what was typed in the palette. A
+/// command has the message that does it.
+pub fn App.palette_rows(s: App) -> Vec<(str, Msg)> {
+    let words = venule.lowercase(s.palette ?? "").trim()
+    let all: Vec<(str, Msg)> = [
+        ("New request", .NewRequest), ("New collection", .NewFolder(.None))
+        ("New environment", .NewEnvironment), ("New workspace", .NewWorkspace)
+        ("Send", .Send), ("Save", .Save), ("Import", .Page(.Import))
+        ("Workspace settings", .Page(.Workspace))
+        ("Cookies", .Page(.Cookies)), ("Mock servers", .Page(.Mocks))
+        ("Plugins", .Page(.Plugins)), ("Text tools", .Page(.Tools))
+        ("Backup and moving", .Page(.Backup))
+    ]
+    let out: Vec<(str, Msg)> = []
+    for (name, msg) in all {
+        if venule.lowercase(name).contains(words) {
+            out.push((name.clone(), msg.clone()))
+        }
+    }
+    for r in s.requests {
+        if out.len() >= 12 { break }
+        let name = "${r.method} ${r.name}"
+        if venule.lowercase("$name ${r.url}").contains(words) {
+            out.push((name, .Open(r.id)))
+        }
+    }
+    while out.len() > 12 { let _ = try out.pop() }
+    out
+}

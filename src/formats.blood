@@ -1,0 +1,719 @@
+/// Reads OpenAPI, HAR, Insomnia, Bruno and `.http` files.
+namespace venule
+
+priv fn root_folder(name: str) -> Folder {
+    Folder {
+        name: name.clone(), parent: .None, auth: Auth { kind: .None }
+        vars: [], items: []
+    }
+}
+
+priv fn yaml_json(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut left: u64)
+    -> str
+{
+    // Aliases can repeat a part of the file without end.
+    if depth > 100 || left == 0 { return "null" }
+    left -= 1
+    let id = doc.resolve(id) ?? id
+    match doc.kind(id) {
+        .Map => {
+            let out: Vec<str> = []
+            let i: u64 = 0
+            while doc.at(id, i) is .Some(key)
+                && doc.at(id, i + 1) is .Some(v) {
+                let name = json_text(doc.as_str(key) ?? "")
+                out.push("$name:${yaml_json(doc, v, depth + 1, mut left)}")
+                i += 2
+            }
+            "{${std.text.join(out, ",")}}"
+        }
+        .Seq => {
+            let out: Vec<str> = []
+            let i: u64 = 0
+            while doc.at(id, i) is .Some(v) {
+                out.push(yaml_json(doc, v, depth + 1, mut left))
+                i += 1
+            }
+            "[${std.text.join(out, ",")}]"
+        }
+        _ => {
+            if doc.is_null(id) { return "null" }
+            if doc.as_bool(id) is .Some(b) { return "$b" }
+            if doc.as_i64(id) is .Some(n) { return "$n" }
+            let text = doc.as_str(id) ?? ""
+            if doc.as_f64(id) is .Some(_) {
+                let ok: Option<std.json.Value> =
+                    try std.json.decode_value_bytes(std.bytes.of_str(text), 2)
+                if ok is .Some(_) { return text }
+            }
+            json_text(text)
+        }
+    }
+}
+
+/// JSON or YAML as a value.
+pub fn read_tree(text: str) -> std.json.Value {
+    let start = text.trim()
+    if start.starts_with("{") || start.starts_with("[") {
+        let read: Option<std.json.Value> =
+            try std.json.decode_value_bytes(std.bytes.of_str(start), 200)
+        return read ?? .Null
+    }
+    let doc: Option<yaml.Doc> = try yaml.parse(text)
+    let .Some(doc) = doc else { return .Null }
+    let .Some(root) = doc.root_id() else { return .Null }
+    let left: u64 = 500_000
+    let json = yaml_json(doc, root, 0, mut left)
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(std.bytes.of_str(json), 200)
+    read ?? .Null
+}
+
+// OpenAPI 3 and Swagger 2.
+
+/// Follows `#/a/b`. References to other files are left alone.
+priv fn follow(root: std.json.Value, v: std.json.Value) -> std.json.Value {
+    let at = v.clone()
+    for _ in 0..20u64 {
+        let link = text_of(at, "$$ref")
+        if !link.starts_with("#/") { return at }
+        let next = root.clone()
+        for part in link[2..link.len()].clone().split("/") {
+            next = member(next, part.replace("~1", "/").replace("~0", "~"))
+        }
+        at = next
+    }
+    .Null
+}
+
+/// An example of what a schema describes, as JSON.
+priv fn sample(root: std.json.Value, given: std.json.Value, depth: u64)
+    -> str
+{
+    let s = follow(root, given)
+    for key in ["example", "default"] {
+        if s.get_view(key) is .Some(v) { return v.encode() }
+    }
+    let options = list_of(s, "enum")
+    if !options.is_empty() { return options[0].encode() }
+    if depth > 6 { return "null" }
+    for key in ["oneOf", "anyOf"] {
+        let list = list_of(s, key)
+        if !list.is_empty() { return sample(root, list[0], depth + 1) }
+    }
+    let props: Vec<str> = []
+    let parts = list_of(s, "allOf")
+    parts.push(s.clone())
+    for part in parts {
+        let fields = member(follow(root, part), "properties")
+        for name in keys_of(fields) {
+            let value = sample(root, member(fields, name), depth + 1)
+            props.push("${json_text(name)}:$value")
+        }
+    }
+    let kind = text_of(s, "type")
+    if !props.is_empty() || kind == "object" {
+        return "{${std.text.join(props, ",")}}"
+    }
+    match kind {
+        "array" => "[${sample(root, member(s, "items"), depth + 1)}]"
+        "integer" | "number" => "0"
+        "boolean" => "true"
+        "string" => match text_of(s, "format") {
+            "date" => "\"2026-01-01\""
+            "date-time" => "\"2026-01-01T00:00:00Z\""
+            "email" => "\"user@example.com\""
+            "uuid" => "\"00000000-0000-4000-8000-000000000000\""
+            _ => "\"string\""
+        }
+        _ => "null"
+    }
+}
+
+priv fn plain(json: str) -> str {
+    let v: Option<std.json.Value> =
+        try std.json.decode_value_bytes(std.bytes.of_str(json), 50)
+    if v is .Some(v) && v.as_str() is .Some(text) {
+        text
+    } else {
+        json.clone()
+    }
+}
+
+/// `/a/{id}` as `/a/{{id}}`.
+priv fn path_names(path: str) -> str {
+    path.replace("{", "{{").replace("}", "}}")
+}
+
+priv fn scheme_auth(root: std.json.Value, security: Vec<std.json.Value>)
+    -> Option<Auth>
+{
+    if security.is_empty() { return .None }
+    let names = keys_of(security[0])
+    if names.is_empty() { return .Some(Auth { kind: .None }) }
+    let places = member(member(root, "components"), "securitySchemes")
+    if places.is_null() { places = member(root, "securityDefinitions") }
+    let s = follow(root, member(places, names[0]))
+    let how = lowercase(text_of(s, "scheme"))
+    match text_of(s, "type") {
+        "basic" => .Some(Auth { kind: .Basic })
+        "http" => .Some(Auth {
+            kind: if how == "basic" { .Basic } else { .Bearer }
+            secret: if how == "basic" { "" } else { "{{token}}" }
+        })
+        "apiKey" => .Some(Auth {
+            kind: .ApiKey, name: text_of(s, "name"), secret: "{{api_key}}"
+            in_query: text_of(s, "in") == "query"
+        })
+        "oauth2" => {
+            let flows = member(s, "flows")
+            let f = if flows.is_null() {
+                s.clone()
+            } else {
+                std.json.Value.Null
+            }
+            let grant: Grant = .Client
+            for (key, g) in [
+                ("clientCredentials", Grant.Client)
+                ("authorizationCode", Grant.Code), ("password", Grant.Password)
+            ] {
+                if f.is_null() && flows.get_view(key) is .Some(v) {
+                    f = v.to_owned()
+                    grant = g
+                }
+            }
+            .Some(Auth {
+                kind: .OAuth, grant, auth_url: text_of(f, "authorizationUrl")
+                token_url: text_of(f, "tokenUrl")
+                scope: std.text.join(keys_of(member(f, "scopes")), " ")
+            })
+        }
+        _ => .None
+    }
+}
+
+pub fn import_openapi(root: std.json.Value) -> Option<Imported> {
+    let new = !text_of(root, "openapi").is_empty()
+    if !new && text_of(root, "swagger").is_empty() { return .None }
+    let title = text_of(member(root, "info"), "title")
+    let top = root_folder(if title.is_empty() {
+        "Imported API"
+    } else {
+        title
+    })
+    let base = ""
+    if new {
+        let servers = list_of(root, "servers")
+        if !servers.is_empty() { base = text_of(servers[0], "url") }
+    } else {
+        let schemes = list_of(root, "schemes")
+        let scheme = if schemes.is_empty() { "https" }
+            else { schemes[0].as_str() ?? "https" }
+        let host = text_of(root, "host")
+        if !host.is_empty() { base = "$scheme://$host" }
+        base.push(text_of(root, "basePath"))
+    }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    top.vars.push(Kv.of("base_url", base))
+    if scheme_auth(root, list_of(root, "security")) is .Some(a) {
+        top.auth = a
+    }
+    let out = Imported { folders: [move top] }
+    let places = Map.new<str, u64>()
+    let paths = member(root, "paths")
+    for path in keys_of(paths) {
+        let item = follow(root, member(paths, path))
+        for method in [
+            "get", "post", "put", "patch", "delete", "head", "options"
+        ] {
+            let op = member(item, method)
+            if op.is_null() { continue }
+            let at: u64 = 0
+            let tags = list_of(op, "tags")
+            if !tags.is_empty() && tags[0].as_str() is .Some(tag) {
+                at = places.lookup(tag) ?? out.folders.len()
+                if at == out.folders.len() {
+                    places.insert(tag.clone(), at)
+                    let f = root_folder(tag)
+                    f.parent = .Some(0)
+                    f.auth = Auth {}
+                    out.folders.push(move f)
+                }
+            }
+            let name = text_of(op, "summary")
+            if name.is_empty() { name = text_of(op, "operationId") }
+            if name.is_empty() { name = path.clone() }
+            let request = operation(root, item, op, method, path)
+            out.folders[at].items.push(Item { name, request })
+        }
+    }
+    .Some(out)
+}
+
+priv fn operation(
+    root: std.json.Value, item: std.json.Value, op: std.json.Value,
+    method: str, path: str,
+) -> Request {
+    let r = Request { url: "{{base_url}}${path_names(path)}" }
+    r.method = method.clone()
+    for m in METHODS { if same_name(m, method) { r.method = m.clone() } }
+    let params = list_of(item, "parameters")
+    for p in list_of(op, "parameters") { params.push(p.clone()) }
+    for each in params {
+        let p = follow(root, each)
+        let shape = member(p, "schema")
+        if shape.is_null() { shape = p.clone() }
+        let value = text_of(p, "example")
+        if value.is_empty() { value = plain(sample(root, shape, 0)) }
+        if value == "null" { value = "" }
+        let kv = Kv.of(text_of(p, "name"), value)
+        kv.on = member(p, "required").as_bool() ?? false
+        match text_of(p, "in") {
+            "query" => r.query.push(kv)
+            "header" => r.headers.push(kv)
+            "formData" => {
+                r.body.kind = .Form
+                kv.file = text_of(p, "type") == "file"
+                if kv.file { r.body.kind = .Multipart; kv.value = "" }
+                r.body.fields.push(kv)
+            }
+            "body" => {
+                r.body.kind = .Json
+                let text = sample(root, member(p, "schema"), 0)
+                r.body.text = std.json.format_pretty(text) ?? text
+            }
+            _ => {}
+        }
+    }
+    let content = member(follow(root, member(op, "requestBody")), "content")
+    let kinds = keys_of(content)
+    if !kinds.is_empty() {
+        let kind = kinds[0].clone()
+        for k in kinds { if k.contains("json") { kind = k.clone(); break } }
+        let media = member(content, kind)
+        let shape = follow(root, member(media, "schema"))
+        let text = if media.get_view("example") is .Some(e) { e.encode() }
+            else { sample(root, shape, 0) }
+        if kind.contains("json") {
+            r.body.kind = .Json
+            r.body.text = std.json.format_pretty(text) ?? text
+        } else if kind.contains("form") {
+            let whole = kind.contains("multipart")
+            r.body.kind = if whole { .Multipart } else { .Form }
+            let fields = member(shape, "properties")
+            for name in keys_of(fields) {
+                let f = follow(root, member(fields, name))
+                let kv = Kv.of(name, plain(sample(root, f, 0)))
+                kv.file = whole && text_of(f, "format") == "binary"
+                if kv.file { kv.value = "" }
+                r.body.fields.push(kv)
+            }
+        } else {
+            r.body.kind = .Text
+            r.body.text = plain(text)
+            r.headers.push(Kv.of("Content-Type", kind))
+        }
+    }
+    if op.get_view("security") is .Some(_) {
+        let own = list_of(op, "security")
+        r.auth = scheme_auth(root, own) ?? Auth { kind: .None }
+    }
+    r
+}
+
+// HAR.
+
+priv fn pair_rows(v: std.json.Value, key: str) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for h in list_of(v, key) {
+        let kv = Kv.of(text_of(h, "name"), text_of(h, "value"))
+        kv.on = !off(h)
+        if !text_of(h, "fileName").is_empty() {
+            kv.file = true
+            kv.value = text_of(h, "fileName")
+        }
+        out.push(kv)
+    }
+    out
+}
+
+/// Headers that belong to one connection, not to the request.
+priv fn is_wire_header(name: str) -> bool {
+    let n = lowercase(name)
+    n.starts_with(":") || n == "content-length" || n == "host"
+        || n == "connection" || n == "accept-encoding"
+}
+
+pub fn import_har(root: std.json.Value) -> Option<Imported> {
+    let log = member(root, "log")
+    if !(log.get_view("entries") is .Some(_)) { return .None }
+    let top = root_folder("Imported from HAR")
+    for entry in list_of(log, "entries") {
+        let q = member(entry, "request")
+        let r = Request { url: text_of(q, "url"), auth: Auth {} }
+        r.method = text_of(q, "method")
+        split_query(mut r)
+        for kv in pair_rows(q, "headers") {
+            if !is_wire_header(kv.key) { r.headers.push(kv.clone()) }
+        }
+        let post = member(q, "postData")
+        if !post.is_null() {
+            let kind = text_of(post, "mimeType")
+            let params = pair_rows(post, "params")
+            if kind.contains("multipart") {
+                r.body = Body { kind: .Multipart, fields: params }
+            } else if !params.is_empty() {
+                r.body = Body { kind: .Form, fields: params }
+            } else {
+                set_text(mut r, text_of(post, "text"))
+            }
+        }
+        lift_bearer(mut r)
+        top.items.push(Item { name: r.title(), request: r })
+    }
+    .Some(Imported { folders: [move top] })
+}
+
+// Insomnia.
+
+/// Insomnia writes `{{ _.name }}` where others write `{{name}}`.
+priv fn insomnia_text(v: std.json.Value, key: str) -> str {
+    text_of(v, key).replace("{{ _.", "{{").replace("{{_.", "{{")
+        .replace(" }}", "}}")
+}
+
+priv fn insomnia_auth(a: std.json.Value) -> Auth {
+    if a.is_null() || off(a) { return Auth {} }
+    match text_of(a, "type") {
+        "" => Auth {}
+        "bearer" => Auth { kind: .Bearer, secret: insomnia_text(a, "token") }
+        "basic" => Auth {
+            kind: .Basic, name: insomnia_text(a, "username")
+            secret: insomnia_text(a, "password")
+        }
+        "apikey" => Auth {
+            kind: .ApiKey, name: insomnia_text(a, "key")
+            secret: insomnia_text(a, "value")
+            in_query: text_of(a, "addTo").contains("query")
+        }
+        "iam" => Auth {
+            kind: .Aws, name: insomnia_text(a, "accessKeyId")
+            secret: insomnia_text(a, "secretAccessKey")
+            area: insomnia_text(a, "region")
+            service: insomnia_text(a, "service")
+            session: insomnia_text(a, "sessionToken")
+        }
+        "oauth2" => Auth {
+            kind: .OAuth, name: insomnia_text(a, "clientId")
+            secret: insomnia_text(a, "clientSecret")
+            auth_url: insomnia_text(a, "authorizationUrl")
+            token_url: insomnia_text(a, "accessTokenUrl")
+            scope: insomnia_text(a, "scope")
+            user: insomnia_text(a, "username")
+            password: insomnia_text(a, "password")
+            grant: match text_of(a, "grantType") {
+                "authorization_code" => .Code
+                "password" => .Password
+                _ => .Client
+            }
+        }
+        _ => Auth { kind: .None }
+    }
+}
+
+pub fn import_insomnia(root: std.json.Value) -> Option<Imported> {
+    let all = list_of(root, "resources")
+    if all.is_empty() { return .None }
+    let out = Imported { folders: [root_folder("Imported from Insomnia")] }
+    let places = Map.new<str, u64>()
+    let parents: Vec<(u64, str)> = []
+    for v in all {
+        match text_of(v, "_type") {
+            "workspace" => {
+                places.insert(text_of(v, "_id"), 0)
+                let name = text_of(v, "name")
+                if !name.is_empty() { out.folders[0].name = name }
+                let a = insomnia_auth(member(v, "authentication"))
+                if !(a.kind is .Inherit) { out.folders[0].auth = a }
+            }
+            "request_group" => {
+                let f = root_folder(text_of(v, "name"))
+                f.auth = insomnia_auth(member(v, "authentication"))
+                f.parent = .Some(0)
+                places.insert(text_of(v, "_id"), out.folders.len())
+                parents.push((out.folders.len(), text_of(v, "parentId")))
+                out.folders.push(move f)
+            }
+            "environment" => {
+                let vars: Vec<Kv> = []
+                let data = member(v, "data")
+                for key in keys_of(data) {
+                    vars.push(Kv.of(key, insomnia_text(data, key)))
+                }
+                if !vars.is_empty() {
+                    out.environments.push((text_of(v, "name"), vars))
+                }
+            }
+            _ => {}
+        }
+    }
+    for (at, id) in parents {
+        let up = places.lookup(id) ?? 0
+        // A folder can come before the one it is in. Imports go in order,
+        // so such a folder moves up to the top one.
+        out.folders[at].parent = .Some(if up < at { up } else { 0 })
+    }
+    for v in all {
+        if text_of(v, "_type") != "request" { continue }
+        let r = Request {
+            method: text_of(v, "method"), url: insomnia_text(v, "url")
+            auth: insomnia_auth(member(v, "authentication"))
+        }
+        if r.url.is_empty() {
+            r.url = insomnia_text(member(v, "url"), "raw")
+        }
+        split_query(mut r)
+        for kv in pair_rows(v, "parameters") { r.query.push(kv.clone()) }
+        for kv in pair_rows(v, "headers") { r.headers.push(kv.clone()) }
+        let b = member(v, "body")
+        let kind = text_of(b, "mimeType")
+        let text = insomnia_text(b, "text")
+        if kind.contains("multipart") {
+            r.body = Body { kind: .Multipart, fields: pair_rows(b, "params") }
+        } else if kind.contains("urlencoded") {
+            r.body = Body { kind: .Form, fields: pair_rows(b, "params") }
+        } else if kind.contains("graphql") {
+            let g = read_tree(text)
+            let vars = member(g, "variables")
+            r.body = Body {
+                kind: .Graphql, text: text_of(g, "query")
+                variables: if vars.is_null() { "" } else { vars.encode() }
+            }
+        } else if !text.is_empty() {
+            r.body = Body { kind: if kind.contains("json") { .Json }
+                else { .Text }, text }
+        }
+        let at = places.lookup(text_of(v, "parentId")) ?? 0
+        out.folders[at].items.push(Item {
+            name: text_of(v, "name"), request: r
+        })
+    }
+    .Some(out)
+}
+
+// Bruno.
+
+priv struct Block { name: str, text: str }
+
+/// `name { ... }` blocks. A block ends at a `}` at the start of a line.
+priv fn bruno_blocks(text: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let name = ""
+    let lines: Vec<str> = []
+    let inside = false
+    for raw in text.split("\n") {
+        let line = raw.replace("\r", "")
+        if inside {
+            if line.starts_with("}") || line.starts_with("]") {
+                out.push(Block {
+                    name: name.clone(), text: std.text.join(lines, "\n")
+                })
+                inside = false
+            } else {
+                let cut = std.num.min(line.len(), 2)
+                let lead = line[0..cut].trim().is_empty()
+                lines.push(if lead { line[cut..line.len()].clone() }
+                    else { line.clone() })
+            }
+        } else if line.trim().ends_with("{") || line.trim().ends_with("[") {
+            let t = line.trim()
+            name = t[0..t.len() - 1].trim()
+            lines = []
+            inside = true
+        }
+    }
+    out
+}
+
+priv fn bruno_rows(text: str) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        let colon = line.find(":") ?? 0
+        if colon == 0 { continue }
+        let kv = Kv.of(line[0..colon].trim(),
+            line[colon + 1..line.len()].trim())
+        if kv.key.starts_with("~") {
+            kv.on = false
+            kv.key = kv.key[1..kv.key.len()].clone()
+        }
+        if kv.value.starts_with("@file(") && kv.value.ends_with(")") {
+            kv.file = true
+            kv.value = kv.value[6..kv.value.len() - 1].clone()
+        }
+        out.push(kv)
+    }
+    out
+}
+
+priv fn value_of(rows: Vec<Kv>, key: str) -> str {
+    for kv in rows { if kv.key == key { return kv.value.clone() } }
+    ""
+}
+
+pub fn import_bruno(text: str) -> Option<Imported> {
+    let blocks = bruno_blocks(text)
+    let name = ""
+    let r = Request { method: "" }
+    let vars: Vec<Kv> = []
+    for b in blocks {
+        let rows = bruno_rows(b.text)
+        for m in METHODS {
+            if same_name(m, b.name) {
+                r.method = m.clone()
+                r.url = value_of(rows, "url")
+                split_query(mut r)
+                if value_of(rows, "auth") == "none" { r.auth.kind = .None }
+            }
+        }
+        match b.name {
+            "meta" => name = value_of(rows, "name")
+            "vars" => vars = rows
+            _ => {}
+        }
+    }
+    if r.method.is_empty() {
+        if vars.is_empty() { return .None }
+        return .Some(Imported {
+            environments: [("Imported from Bruno", vars)]
+        })
+    }
+    for b in blocks {
+        let rows = bruno_rows(b.text)
+        match b.name {
+            "headers" => r.headers = rows
+            "query" | "params:query" => r.query = rows
+            "params:path" => for kv in rows {
+                r.url = r.url.replace(":${kv.key}", kv.value)
+            }
+            "body" | "body:json" => {
+                r.body.kind = .Json
+                r.body.text = b.text.clone()
+            }
+            "body:text" | "body:xml" | "body:sparql" => {
+                r.body.kind = .Text
+                r.body.text = b.text.clone()
+            }
+            "body:form-urlencoded" => {
+                r.body.kind = .Form
+                r.body.fields = rows
+            }
+            "body:multipart-form" => {
+                r.body.kind = .Multipart
+                r.body.fields = rows
+            }
+            "body:graphql" => {
+                r.body.kind = .Graphql
+                r.body.text = b.text.clone()
+            }
+            "body:graphql:vars" => r.body.variables = b.text.clone()
+            "auth:bearer" => r.auth = Auth {
+                kind: .Bearer, secret: value_of(rows, "token")
+            }
+            "auth:basic" => r.auth = Auth {
+                kind: .Basic, name: value_of(rows, "username")
+                secret: value_of(rows, "password")
+            }
+            "auth:apikey" => r.auth = Auth {
+                kind: .ApiKey, name: value_of(rows, "key")
+                secret: value_of(rows, "value")
+                in_query: value_of(rows, "placement").contains("query")
+            }
+            "auth:awsv4" => r.auth = Auth {
+                kind: .Aws, name: value_of(rows, "accessKeyId")
+                secret: value_of(rows, "secretAccessKey")
+                area: value_of(rows, "region")
+                service: value_of(rows, "service")
+                session: value_of(rows, "sessionToken")
+            }
+            "script:pre-request" => r.pre = b.text.clone()
+            "script:post-response" | "tests" => {
+                if !r.post.is_empty() { r.post.push("\n") }
+                r.post.push(b.text)
+            }
+            _ => {}
+        }
+    }
+    let top = root_folder("Imported from Bruno")
+    if name.is_empty() { name = r.title() }
+    let notes: Vec<str> = []
+    if !r.pre.is_empty() || !r.post.is_empty() {
+        notes.push("$name: Bruno scripts say `bru`, and Venule's say `pm`")
+    }
+    top.items.push(Item { name, request: r })
+    .Some(Imported { folders: [move top], notes })
+}
+
+// `.http` files.
+
+pub fn import_http(text: str) -> Option<Imported> {
+    let top = root_folder("Imported from .http")
+    for part in "\n$text".replace("\r", "").split("\n###") {
+        let r = Request { auth: Auth {} }
+        let title = ""
+        let started = false
+        let in_body = false
+        let body: Vec<str> = []
+        let first = true
+        for line in part.split("\n") {
+            let t = line.trim()
+            // What follows `###` on its line is a name.
+            if first { title = t; first = false; continue }
+            if in_body { body.push(line.clone()); continue }
+            if t.is_empty() { in_body = started; continue }
+            if t.starts_with("#") || t.starts_with("//") {
+                let at = t.find("@name") ?? t.len()
+                if at < t.len() {
+                    title = t[at + 5..t.len()].clone().replace("=", " ").trim()
+                }
+                continue
+            }
+            if !started && t.starts_with("@") {
+                let eq = t.find("=") ?? 0
+                if eq > 0 {
+                    let key = t[1..eq].trim()
+                    let value = t[eq + 1..t.len()].trim()
+                    top.vars.push(Kv.of(key, value))
+                }
+                continue
+            }
+            if started {
+                if t.starts_with("?") || t.starts_with("&") { r.url.push(t) }
+                else { add_line(mut r, t) }
+                continue
+            }
+            let gap = t.find(" ") ?? t.len()
+            let word = t[0..gap].clone()
+            let known = false
+            for m in METHODS { if m == word { known = true } }
+            if known { r.method = word; r.url = t[gap..t.len()].trim() }
+            else if gap == t.len() && (t.contains("://") || t.contains("{{")) {
+                r.url = t
+            } else { return .None }
+            let end = r.url.find(" HTTP/") ?? r.url.len()
+            r.url = r.url[0..end].clone()
+            started = true
+        }
+        if !started { continue }
+        split_query(mut r)
+        let sent = std.text.join(body, "\n").trim()
+        if sent.starts_with("< ") {
+            r.body = Body { kind: .File, path: sent[2..sent.len()].trim() }
+        } else if !sent.is_empty() { set_text(mut r, sent) }
+        lift_bearer(mut r)
+        if title.is_empty() { title = r.title() }
+        top.items.push(Item { name: title, request: r })
+    }
+    if top.items.is_empty() { return .None }
+    .Some(Imported { folders: [move top] })
+}

@@ -1,0 +1,228 @@
+namespace venule
+
+priv const HAR: str = r#"{
+        "log": {
+            "version": "1.2",
+            "creator": {"name": "WebInspector", "version": "537.36"},
+            "pages": [{"title": "Page 1", "comment": "recorded session"}],
+            "entries": [
+                {
+                    "startedDateTime": "2024-01-01T00:00:00.000Z",
+                    "time": 42,
+                    "request": {
+                        "method": "POST",
+                        "url": "https://api.example.com/items?limit=5",
+                        "httpVersion": "HTTP/1.1",
+                        "headers": [
+                            {"name": "Content-Type", "value": "application/json"},
+                            {"name": "Authorization", "value": "Bearer abc123"}
+                        ],
+                        "queryString": [{"name": "limit", "value": "5"}],
+                        "postData": {"mimeType": "application/json", "text": "{\"name\":\"Fido\"}"},
+                        "headersSize": -1,
+                        "bodySize": -1
+                    },
+                    "response": {"status": 200, "statusText": "OK"}
+                },
+                {
+                    "startedDateTime": "2024-01-01T00:00:01.000Z",
+                    "time": 10,
+                    "request": {
+                        "method": "GET",
+                        "url": "https://api.example.com/items",
+                        "httpVersion": "HTTP/1.1",
+                        "headers": [],
+                        "queryString": [],
+                        "headersSize": -1,
+                        "bodySize": -1
+                    },
+                    "response": {"status": 200}
+                },
+                {
+                    "startedDateTime": "2024-01-01T00:00:02.000Z",
+                    "time": 10,
+                    "request": {
+                        "method": "POST",
+                        "url": "https://api.example.com/login",
+                        "headers": [{"name": "Authorization", "value": "Basic YWxpY2U6c2VjcmV0"}],
+                        "queryString": [],
+                        "postData": {"mimeType": "application/x-www-form-urlencoded", "params": [{"name": "user", "value": "alice"}]}
+                    },
+                    "response": {"status": 200}
+                }
+            ]
+        }
+    }"#
+
+priv const INSOMNIA: str = r#"{
+        "resources": [
+            {
+                "_id": "ws_1",
+                "_type": "workspace",
+                "name": "Petstore",
+                "description": "Sample API",
+                "parentId": null,
+                "authentication": {"type": "bearer", "token": "ws-bearer-token"}
+            },
+            {
+                "_id": "grp_1",
+                "_type": "request_group",
+                "name": "Pets",
+                "parentId": "ws_1"
+            },
+            {
+                "_id": "req_1",
+                "_type": "request",
+                "name": "Get pet",
+                "method": "GET",
+                "url": {"raw": "https://petstore.example.com/pets/123?verbose=true", "query": [{"name": "verbose", "value": "true", "disabled": false}]},
+                "headers": [{"name": "Accept", "value": "application/json"}],
+                "authentication": {"type": "basic", "username": "alice", "password": "secret"}
+            },
+            {
+                "_id": "req_2",
+                "_type": "request",
+                "name": "Create pet",
+                "method": "POST",
+                "url": {"raw": "https://petstore.example.com/pets"},
+                "body": {"mimeType": "application/json", "text": "{\"name\":\"Fido\"}"},
+                "parentId": "grp_1"
+            },
+            {
+                "_id": "req_3",
+                "_type": "request",
+                "name": "Login",
+                "method": "POST",
+                "url": {"raw": "https://petstore.example.com/login"},
+                "body": {"mimeType": "application/x-www-form-urlencoded", "params": [{"name": "user", "value": "alice"}]},
+                "authentication": {"type": "oauth2", "grantType": "password", "accessTokenUrl": "https://petstore.example.com/token", "username": "alice", "password": "secret"}
+            }
+        ]
+    }"#
+
+priv const HTTP: str = r#"@host = https://api.example.com
+@token = abc123
+
+# @name List items
+GET {{host}}/items?limit=5
+Accept: application/json
+Authorization: Bearer {{token}}
+
+###
+
+# @name Create item
+POST {{host}}/items
+Content-Type: application/json
+
+{"name": "Fido"}
+
+###
+
+# Bare request, no method
+https://api.example.com/health
+"#
+
+priv const OPENAPI: str = r##"openapi: 3.0.0
+info: {title: Pets}
+servers: [{url: "https://p.test/v1/"}]
+security: [{key: []}]
+paths:
+  /pets/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    put:
+      summary: Change a pet
+      tags: [Pets]
+      parameters: [{$ref: "#/components/parameters/Dry"}]
+      requestBody:
+        content:
+          application/json: {schema: {$ref: "#/components/schemas/Pet"}}
+components:
+  parameters:
+    Dry: {name: dry, in: query, schema: {type: boolean}}
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name: {type: string, example: Rex}
+        tags: {type: array, items: {type: string}}
+        mum: {$ref: "#/components/schemas/Pet"}
+  securitySchemes:
+    key: {type: apiKey, in: header, name: X-Key}
+"##
+
+priv const BRUNO: str = r#"meta {
+  name: Get user
+  type: http
+}
+
+post {
+  url: {{host}}/u?x=1
+  body: json
+  auth: bearer
+}
+
+headers {
+  A: b
+  ~C: d
+}
+
+auth:bearer {
+  token: {{t}}
+}
+
+body:json {
+  {
+    "a": 1
+  }
+}
+
+tests {
+  test("x", () => {});
+}
+"#
+
+test "OpenAPI in YAML becomes requests with examples" {
+    let .Some(got) = import_any(OPENAPI) else { assert false; return }
+    assert got.folders[0].name == "Pets" && got.folders.len() == 2
+    assert got.folders[0].vars == [Kv.of("base_url", "https://p.test/v1")]
+    assert got.folders[0].auth.kind == .ApiKey
+    let item = got.folders[1].items[0].clone()
+    assert item.name == "Change a pet" && item.request.method == "PUT"
+    assert item.request.url == "{{base_url}}/pets/{{id}}"
+    assert item.request.query[0].key == "dry" && !item.request.query[0].on
+    assert item.request.body.text.contains("\"name\": \"Rex\"")
+    assert item.request.body.text.contains("\"mum\": {")
+}
+
+test "HAR, Insomnia, Bruno and .http files are read" {
+    let .Some(h) = import_any(HAR) else { assert false; return }
+    assert h.count() > 0 && h.folders[0].items[0].request.url.contains("://")
+    let .Some(i) = import_any(INSOMNIA) else { assert false; return }
+    assert i.folders[0].name == "Petstore" && i.folders[1].name == "Pets"
+    assert i.folders[0].auth.secret == "ws-bearer-token"
+    assert i.folders[0].items.len() == 2 && i.folders[1].items.len() == 1
+    assert i.folders[1].items[0].request.body.text == "{\"name\":\"Fido\"}"
+    let .Some(b) = import_any(BRUNO) else { assert false; return }
+    let r = b.folders[0].items[0].request.clone()
+    assert r.method == "POST" && r.url == "{{host}}/u" && r.query.len() == 1
+    assert r.body.text == "{\n  \"a\": 1\n}" && !r.headers[1].on
+    assert r.auth.secret == "{{t}}" && r.post.contains("test(")
+    let .Some(w) = import_any(HTTP) else { assert false; return }
+    assert w.folders[0].items.len() == 3 && w.folders[0].vars.len() == 2
+    assert w.folders[0].items[0].name == "List items"
+    assert w.folders[0].items[0].request.auth.secret == "{{token}}"
+    assert w.folders[0].items[1].request.body.kind == .Json
+    assert import_any("just: some\nyaml: file") is .None
+}
+
+test "every export reads back" {
+    let .Some(got) = import_any(SAMPLE) else { assert false; return }
+    for how in EXPORTS {
+        let text = export_as(how, got.folders)
+        if how is .Curl { assert text.contains("curl -X POST"); continue }
+        let .Some(back) = import_any(text) else { assert false; return }
+        assert back.count() == 2
+        assert !text.contains("\"p\"")
+    }
+}

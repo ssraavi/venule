@@ -1,0 +1,34 @@
+/// The few things that need C: the JavaScript engine and the program's path.
+namespace venule
+
+pub extern service Native {
+    priv fn js_run(
+        code: [u8], input: [u8], limit_ms: u64, mut ok: u32,
+    ) -> u64 = "venule_js_run"
+    priv fn js_take(mut out: [u8]) = "venule_js_take"
+    priv fn own_path(mut out: [u8]) -> u64 = "venule_own_path"
+}
+
+priv const PATH_MAX: u64 = 8192
+
+/// Runs JavaScript on its own: no files, no network, and an end to its time
+/// and memory. Gives what it left in `__output`, or its error.
+pub fn js(code: str, input: str, limit_ms: u64) -> Result<str, str>
+    needs { Native }
+{
+    let ok: u32 = 0
+    let source = std.bytes.of_str(code)
+    let given = std.bytes.of_str(input)
+    let size = Native.js_run(source, given, limit_ms, mut ok)
+    let out = Vec.filled<u8>(size, 0)
+    if size > 0 { Native.js_take(mut out) }
+    let text = std.text.from_utf8_lossy(out)
+    if ok == 1 { .Ok(text) } else { .Err(text) }
+}
+
+/// Where this program is, so that it can start itself again.
+pub fn own_path() -> str needs { Native } {
+    let out = Vec.filled<u8>(PATH_MAX, 0)
+    let size = Native.own_path(mut out)
+    std.text.from_utf8_lossy(out.view_of()[0..std.num.min(size, PATH_MAX)])
+}

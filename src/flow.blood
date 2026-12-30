@@ -1,0 +1,385 @@
+/// Everything one request goes through: its first script, its token, the
+/// call and its last script. The window and the command line both use it.
+namespace venule
+
+/// A request with all it needs from around it.
+pub struct Plan {
+    id: i64 = 0
+    name: str = ""
+    request: Request = Request {}
+    /// The sign-in to use, from the request or the folders around it.
+    auth: Auth = Auth {}
+    transport: Transport = Transport {}
+    jar: str = ""
+    /// Variables of the folders around it. They win over the run's base.
+    near: Map<str, str> = Map.new()
+}
+
+pub enum Step {
+    /// Run this job in the helper process, then call `scripted`.
+    Script(str)
+    /// Make this call, then call `replied`.
+    Call(Call)
+    /// Wait for this many milliseconds.
+    Wait(u64)
+    Done
+}
+
+@derive(Copy, Eq)
+pub enum Stage { Pre, Token, Send, Post, Done }
+
+/// How one request went.
+@derive(Eq)
+pub struct Outcome {
+    id: i64 = 0
+    name: str = ""
+    turn: u64 = 0
+    reply: Reply = Reply {}
+    tests: Vec<Check> = []
+    logs: Vec<str> = []
+    error: str = ""
+    skipped: bool = false
+}
+
+pub fn Outcome.failed(o: Outcome) -> bool {
+    if !o.error.is_empty() { return true }
+    for t in o.tests { if !t.ok { return true } }
+    false
+}
+
+/// A list of requests on their way, one at a time, once for each row.
+pub struct Run {
+    plans: Vec<Plan>
+    /// Variables for each turn. There is one empty row without data.
+    rows: Vec<Vec<Kv>> = [[]]
+    delay_ms: u64 = 0
+    stop_early: bool = false
+    /// The variables that everything else wins over.
+    base: Map<str, str> = Map.new()
+    /// Variables, as scripts leave them for the requests after.
+    vars: Map<str, str> = Map.new()
+    /// What scripts set and unset, to keep in the environment.
+    set: Vec<Kv> = []
+    unset: Vec<str> = []
+
+    turn: u64 = 0
+    at: u64 = 0
+    stage: Stage = .Pre
+    waited: bool = true
+    call: Call = Call {}
+    extra: Vec<Kv> = []
+    refresh: str = ""
+    now: Outcome = Outcome {}
+    done: Vec<Outcome> = []
+}
+
+pub fn Run.total(r: Run) -> u64 { r.plans.len() * r.rows.len() }
+
+/// The variables of this turn, with its row of data over them.
+priv fn Run.known(r: Run) -> Map<str, str> {
+    let all = r.base.clone()
+    if r.at < r.plans.len() {
+        r.plans[r.at].near.for_each({
+            k, v => all.insert(k.clone(), v.clone())
+        })
+    }
+    r.vars.for_each({ k, v => all.insert(k.clone(), v.clone()) })
+    if r.turn < r.rows.len() { add_vars(mut all, r.rows[r.turn]) }
+    all
+}
+
+/// Builds the call. Without a token yet, an OAuth sign-in is left out.
+priv fn Run.build(mut r: Run, token: str, now: std.time.Timestamp)
+    fails { Refused }
+{
+    let vars = r.known()
+    let p = r.plans[r.at].clone()
+    let auth = p.auth.filled(vars)
+    if auth.kind is .OAuth && !token.is_empty() {
+        auth = Auth { kind: .Bearer, secret: token.clone() }
+    }
+    let request = p.request.filled(vars)
+    for kv in r.extra { request.headers.push(kv.clone()) }
+    for kv in p.transport.headers {
+        let own = false
+        for h in request.headers {
+            if h.live() && same_name(h.key, kv.key) { own = true }
+        }
+        if kv.live() && !own {
+            request.headers.push(Kv.of(fill(kv.key, vars), fill(kv.value,
+                vars)))
+        }
+    }
+    let c = request.call(auth, now)?
+    c.transport = p.transport.clone()
+    c.jar = p.jar.clone()
+    r.call = c
+}
+
+/// Says what to do next. `tokens` holds the OAuth tokens known so far.
+pub fn Run.next(
+    mut r: Run, mut tokens: Map<str, Token>, now: std.time.Timestamp,
+) -> Step {
+    while true {
+        if r.at >= r.plans.len() || r.turn >= r.rows.len() { return .Done }
+        let p = r.plans[r.at].clone()
+        match r.stage {
+            .Pre => {
+                if !r.waited {
+                    r.waited = true
+                    if r.delay_ms > 0 { return .Wait(r.delay_ms) }
+                }
+                r.now = Outcome { id: p.id, name: p.name, turn: r.turn }
+                r.extra = []
+                r.stage = .Token
+                if p.request.pre.trim().is_empty() { continue }
+                // A script runs before the request is checked, because it
+                // can be what makes it right.
+                let ready: Option<()> = try r.build("", now)
+                if ready is .None { r.call = Call { url: p.request.url } }
+                let row = r.rows[r.turn].clone()
+                let input = script_input(r.call, r.known(), row, .None, r.turn)
+                return .Script(script_job(script_code(p.request.pre), input))
+            }
+            .Token => {
+                r.stage = .Send
+                let auth = p.auth.filled(r.known())
+                if !(auth.kind is .OAuth) { continue }
+                let id = auth.token_id()
+                let old = tokens.lookup(id) ?? Token {}
+                if old.fresh(now.ns / 1_000_000_000) { continue }
+                r.refresh = old.refresh.clone()
+                let made: Result<Call, Refused> =
+                    try auth.token_call(old.refresh)
+                match made {
+                    .Ok(c) => {
+                        r.stage = .Token
+                        c.transport = p.transport.clone()
+                        return .Call(c)
+                    }
+                    .Err(e) => r.finish(e.why)
+                }
+            }
+            .Send => {
+                let id = p.auth.filled(r.known()).token_id()
+                let token = tokens.lookup(id) ?? Token {}
+                let made: Result<(), Refused> = try r.build(token.access, now)
+                if made is .Err(e) { r.finish(e.why); continue }
+                if r.call.too_large() {
+                    r.finish("The body is too large. It can be up to 9 MB.")
+                    continue
+                }
+                return .Call(r.call.clone())
+            }
+            .Post => {
+                r.stage = .Done
+                if p.request.post.trim().is_empty() { continue }
+                let row = r.rows[r.turn].clone()
+                let reply = r.now.reply.clone()
+                let input = script_input(
+                    r.call, r.known(), row, .Some(reply), r.turn,
+                )
+                return .Script(script_job(script_code(p.request.post), input))
+            }
+            .Done => r.finish("")
+        }
+    }
+    .Done
+}
+
+/// Notes how the request went and goes to the next one.
+priv fn Run.finish(mut r: Run, error: str) {
+    if !error.is_empty() { r.now.error = error.clone() }
+    let failed = r.now.failed()
+    r.done.push(std.mem.replace(mut r.now, Outcome {}))
+    r.stage = .Pre
+    r.waited = false
+    r.at += 1
+    if r.at >= r.plans.len() { r.at = 0; r.turn += 1 }
+    if failed && r.stop_early { r.turn = r.rows.len() }
+}
+
+/// Takes in what a script did.
+pub fn Run.scripted(mut r: Run, text: str) {
+    let got = ScriptResult.read(text)
+    for kv in got.set {
+        r.vars.insert(kv.key.clone(), kv.value.clone())
+        let kept: Vec<Kv> = []
+        for old in r.set { if old.key != kv.key { kept.push(old.clone()) } }
+        kept.push(kv.clone())
+        r.set = move kept
+    }
+    for name in got.unset {
+        let _ = r.vars.remove(name)
+        r.unset.push(name.clone())
+    }
+    for kv in got.headers { r.extra.push(kv.clone()) }
+    for t in got.tests { r.now.tests.push(t.clone()) }
+    for line in got.logs { r.now.logs.push(line.clone()) }
+    if !got.error.is_empty() {
+        r.finish("Script: ${got.error}")
+    } else if got.aborted {
+        r.now.skipped = true
+        r.finish("")
+    }
+}
+
+/// Takes in a reply, to a call for a token or to the request itself.
+pub fn Run.replied(
+    mut r: Run, reply: Reply, mut tokens: Map<str, Token>, now: i64,
+) {
+    if r.stage is .Token {
+        let id = r.plans[r.at].auth.filled(r.known()).token_id()
+        let got: Result<Token, Refused> =
+            try Token.read(reply, r.refresh, now)
+        match got {
+            .Ok(t) => { tokens.insert(id, t); r.stage = .Send }
+            .Err(e) => {
+                // A refresh token that ended: ask again from the start.
+                let retry = !r.refresh.is_empty()
+                    && !(r.plans[r.at].auth.grant is .Code)
+                let _ = tokens.remove(id)
+                if retry { r.refresh = "" } else { r.finish(e.why) }
+            }
+        }
+        return
+    }
+    r.now.reply = reply.clone()
+    if reply.status == 0 {
+        r.finish(reply.error)
+    } else {
+        r.stage = .Post
+    }
+}
+
+// Data and reports.
+
+/// Rows for a run from a JSON list of objects or a CSV file with a header.
+pub fn rows_of_data(text: str) -> Vec<Vec<Kv>> {
+    let start = text.trim()
+    if start.starts_with("[") {
+        let read: Option<std.json.Value> =
+            try std.json.decode_value_bytes(std.bytes.of_str(start), 50)
+        let out: Vec<Vec<Kv>> = []
+        let list = read ?? .Null
+        let i: u64 = 0
+        while list.at_view(i) is .Some(row) {
+            let kvs: Vec<Kv> = []
+            for key in keys_of(row) {
+                let value = text_of(row, key)
+                if value.is_empty() && row.get_view(key) is .Some(v) {
+                    if !(v is .Str { .. }) { value = v.encode() }
+                }
+                kvs.push(Kv.of(key, value))
+            }
+            out.push(kvs)
+            i += 1
+        }
+        return out
+    }
+    let lines = csv_rows(text)
+    let out: Vec<Vec<Kv>> = []
+    for i in 1..std.num.max(lines.len(), 1) {
+        let kvs: Vec<Kv> = []
+        for k in 0..std.num.min(lines[0].len(), lines[i].len()) {
+            kvs.push(Kv.of(lines[0][k].trim(), lines[i][k]))
+        }
+        out.push(kvs)
+    }
+    out
+}
+
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() { out.push(keys.get(i).clone()) }
+    }
+    out
+}
+
+priv fn csv_rows(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell = std.bytes.Bytes.new()
+    let quoted = false
+    let i: u64 = 0
+    let end = text.len()
+    while i <= end {
+        let b: u8 = if i < end { text.byte(i) } else { '\n' }
+        if quoted && i < end {
+            if b != '"' { cell.push_byte(b) }
+            else if i + 1 < end && text.byte(i + 1) == '"' {
+                cell.push_byte(b)
+                i += 1
+            } else { quoted = false }
+        } else if b == '"' {
+            quoted = true
+        } else if b == ',' || b == '\n' {
+            row.push(std.text.from_utf8_lossy(cell))
+            cell.clear()
+            if b == '\n' {
+                if row.len() > 1 || !row[0].is_empty() {
+                    out.push(row.clone())
+                }
+                row = []
+            }
+        } else if b != '\r' {
+            cell.push_byte(b)
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn xml_text(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;")
+}
+
+/// A run as JUnit XML, which most build servers read.
+pub fn junit(name: str, done: Vec<Outcome>) -> str {
+    let cases = ""
+    let tests: u64 = 0
+    let bad: u64 = 0
+    for o in done {
+        let class = xml_text("${o.name} #${o.turn + 1}")
+        let all = o.tests.clone()
+        if !o.error.is_empty() || all.is_empty() {
+            let ok = o.error.is_empty()
+            all.push(Check { name: "request", ok, error: o.error.clone() })
+        }
+        for t in all {
+            tests += 1
+            cases.push("  <testcase classname=\"$class\" ")
+            cases.push("name=\"${xml_text(t.name)}\"")
+            if t.ok { cases.push("/>\n"); continue }
+            bad += 1
+            cases.push("><failure message=\"${xml_text(t.error)}\"/>")
+            cases.push("</testcase>\n")
+        }
+    }
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    out.push("<testsuite name=\"${xml_text(name)}\" tests=\"$tests\" ")
+    out.push("failures=\"$bad\">\n$cases</testsuite>\n")
+    out
+}
+
+@derive(std.Json)
+priv struct Line {
+    name: str, iteration: u64, status: i64, ms: i64, error: str
+    skipped: bool, tests: Vec<Check>, logs: Vec<str>
+}
+
+pub fn run_json(done: Vec<Outcome>) -> str {
+    let out: Vec<Line> = []
+    for o in done {
+        out.push(Line {
+            name: o.name.clone(), iteration: o.turn + 1
+            status: o.reply.status, ms: o.reply.micros / 1000
+            error: o.error.clone(), skipped: o.skipped
+            tests: o.tests.clone(), logs: o.logs.clone()
+        })
+    }
+    let text = std.json.encode(out)
+    std.json.format_pretty(text) ?? text
+}

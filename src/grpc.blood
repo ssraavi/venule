@@ -1,0 +1,778 @@
+/// gRPC: schemas, turning JSON into messages and back, and reflection.
+/// Curl carries the messages over HTTP/2.
+namespace venule
+
+/// Definitions that `.proto` files often import and rarely come with.
+priv const KNOWN_PROTOS: [(str, str); 5] = [
+    ("google/protobuf/timestamp.proto", """
+        syntax = "proto3";
+        package google.protobuf;
+        message Timestamp { int64 seconds = 1; int32 nanos = 2; }
+        """)
+    ("google/protobuf/duration.proto", """
+        syntax = "proto3";
+        package google.protobuf;
+        message Duration { int64 seconds = 1; int32 nanos = 2; }
+        """)
+    ("google/protobuf/empty.proto", """
+        syntax = "proto3";
+        package google.protobuf;
+        message Empty {}
+        """)
+    ("google/protobuf/any.proto", """
+        syntax = "proto3";
+        package google.protobuf;
+        message Any { string type_url = 1; bytes value = 2; }
+        """)
+    ("google/protobuf/wrappers.proto", """
+        syntax = "proto3";
+        package google.protobuf;
+        message DoubleValue { double value = 1; }
+        message FloatValue { float value = 1; }
+        message Int64Value { int64 value = 1; }
+        message UInt64Value { uint64 value = 1; }
+        message Int32Value { int32 value = 1; }
+        message UInt32Value { uint32 value = 1; }
+        message BoolValue { bool value = 1; }
+        message StringValue { string value = 1; }
+        message BytesValue { bytes value = 1; }
+        """),
+]
+
+/// One method, as `package.Service/Method`.
+@derive(Eq)
+pub struct Method {
+    path: str, input: str, output: str
+    /// It takes, or gives, any number of messages.
+    many_in: bool, many_out: bool
+}
+
+pub fn methods_of(schema: proto.gen.Schema) -> Vec<Method> {
+    let out: Vec<Method> = []
+    for f in schema.files {
+        for s in f.services {
+            for m in s.methods {
+                out.push(Method {
+                    path: "${bare(s.full_name)}/${m.name}"
+                    input: bare(m.input), output: bare(m.output)
+                    many_in: m.client_streaming, many_out: m.server_streaming
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Full names can start with a dot.
+priv fn bare(name: str) -> str {
+    if name.starts_with(".") { name[1..name.len()].clone() }
+    else { name.clone() }
+}
+
+/// Reads a `.proto` file and what it imports, from its folder and the ones
+/// above it.
+pub fn load_proto(path: str) -> proto.gen.Schema
+    needs { std.sys.Fs } fails { Refused }
+{
+    let folder = std.path.parent(path) ?? "."
+    let first = std.path.relative(folder, path)
+    let left: Vec<str> = [first]
+    let seen = Set.new<str>()
+    let files: Vec<proto.gen.SourceFile> = []
+    while (try left.pop()).ok() is .Some(name) {
+        if !seen.insert(name.clone()) { continue }
+        let source = find_proto(folder, name)?
+        for line in source.lines() {
+            let t = line.trim()
+            if !t.starts_with("import ") { continue }
+            let open = t.find("\"") ?? 0
+            let close = t.find_from("\"", open + 1) ?? 0
+            if close > open { left.push(t[open + 1..close].clone()) }
+        }
+        files.push(proto.gen.SourceFile { path: name, source })
+    }
+    read_schema(proto.gen.build_schema(move files))?
+}
+
+priv fn find_proto(folder: str, name: str) -> str
+    needs { std.sys.Fs } fails { Refused }
+{
+    let at = folder.clone()
+    for _ in 0..12u64 {
+        let text: Option<str> =
+            try std.sys.Fs.read_text(std.path.join(at, name))
+        if text is .Some(text) { return text }
+        let up = std.path.parent(at) ?? ""
+        if up == at || up.is_empty() { break }
+        at = up
+    }
+    for (known, text) in KNOWN_PROTOS {
+        if known == name { return text.clone() }
+    }
+    fail Refused { why: "Could not find $name" }
+}
+
+priv fn read_schema(move r: proto.gen.SchemaResult) -> proto.gen.Schema
+    fails { Refused }
+{
+    if r.schema is .Some(s) { return s.clone() }
+    fail Refused { why: proto.gen.render_diagnostics(r.diagnostics) }
+}
+
+priv fn find_message(s: proto.gen.Schema, name: str)
+    -> Option<proto.gen.Message>
+{
+    for f in s.files {
+        for m in f.messages {
+            if bare(m.full_name) == bare(name) { return .Some(m.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn find_enum(s: proto.gen.Schema, name: str) -> Option<proto.gen.Enum> {
+    for f in s.files {
+        for e in f.enums {
+            if bare(e.full_name) == bare(name) { return .Some(e.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn fields_of(m: proto.gen.Message) -> Vec<proto.gen.Field> {
+    let out: Vec<proto.gen.Field> = []
+    for each in m.members {
+        match each {
+            .Field { field } => out.push(field.clone())
+            .Oneof { oneof } => {
+                for f in oneof.fields { out.push(f.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// `user_name` as `userName`, which is how JSON spells it.
+priv fn camel(name: str) -> str {
+    let out = ""
+    let up = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '_' { up = true; continue }
+        if up && b >= 'a' && b <= 'z' {
+            out.push(std.text.from_scalar((b - 32).to_u32()))
+        } else { out.push(name[i..i + 1]) }
+        up = false
+    }
+    out
+}
+
+/// A message with every field in it, to start from.
+pub fn sample_message(s: proto.gen.Schema, name: str, depth: u64) -> str {
+    let .Some(m) = find_message(s, name) else { return "{}" }
+    if depth > 1 { return "{}" }
+    let out: Vec<str> = []
+    for f in fields_of(m) {
+        let value = match f.typ {
+            .Map { .. } => "{}"
+            .Plain { typ } => {
+                let one = match typ {
+                    .Message { name } => sample_message(s, name, depth + 1)
+                    .Enum { name } => {
+                        let e = find_enum(s, name)
+                        if e is .Some(e) && !e.values.is_empty() {
+                            json_text(e.values[0].name)
+                        } else { "0" }
+                    }
+                    .Scalar { scalar } => match scalar {
+                        .String | .Bytes => "\"\""
+                        .Bool => "false"
+                        .Int64 | .Uint64 | .Sint64 | .Fixed64
+                            | .Sfixed64 => "\"0\""
+                        _ => "0"
+                    }
+                }
+                if f.label is .Repeated { "[$one]" } else { one }
+            }
+        }
+        out.push("${json_text(camel(f.name))}:$value")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+// JSON to a message.
+
+priv fn put_key(mut out: std.bytes.Bytes, number: u32, wire: u64) {
+    put_varint(mut out, (number.to_u64() << 3) | wire)
+}
+
+priv fn put_varint(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    while v >= 128 {
+        out.push_byte(((v & 127) | 128).to_u8())
+        v = v >> 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+priv fn put_span(mut out: std.bytes.Bytes, number: u32, bytes: [u8]) {
+    put_key(mut out, number, 2)
+    put_varint(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+/// A number or the text of one. Large numbers are written as text in JSON.
+priv fn plain_text(v: std.json.Value) -> str {
+    if v.as_str() is .Some(text) { text } else { v.encode() }
+}
+
+priv fn put_scalar(
+    mut out: std.bytes.Bytes, number: u32, kind: proto.gen.Scalar,
+    v: std.json.Value, name: str,
+) fails { Refused } {
+    let text = plain_text(v)
+    let wrong = Refused {
+        why: "$name: \"$text\" isn't a ${kind.proto_name()}"
+    }
+    match kind {
+        .String => put_span(mut out, number, std.bytes.of_str(text))
+        .Bytes => {
+            let bytes: Option<Vec<u8>> = 
+                try std.enc.base64_decode_vec(text, .Standard)
+            let .Some(bytes) = bytes else { fail wrong }
+            put_span(mut out, number, bytes)
+        }
+        .Bool => {
+            let .Some(on) = v.as_bool() else { fail wrong }
+            put_key(mut out, number, 0)
+            put_varint(mut out, if on { 1 } else { 0 })
+        }
+        .Double | .Float => {
+            let n: Option<f64> = try std.num.parse_f64(text)
+            let .Some(n) = n else { fail wrong }
+            if kind is .Double {
+                put_key(mut out, number, 1)
+                out.push_u64_le(std.f64.to_bits(n))
+            } else {
+                put_key(mut out, number, 5)
+                out.push_u32_le(std.f32.to_bits(n.to_f32()))
+            }
+        }
+        .Uint32 | .Uint64 | .Fixed32 | .Fixed64 => {
+            let n: Option<u64> = try std.num.parse_u64(text)
+            let .Some(n) = n else { fail wrong }
+            put_whole(mut out, number, kind, n)
+        }
+        _ => {
+            let n: Option<i64> = try std.num.parse_i64(text)
+            let .Some(n) = n else { fail wrong }
+            let raw = match kind {
+                .Sint32 | .Sint64 => {
+                    ((n << 1) ^ (n >> 63)).to_u64()
+                }
+                _ => n.to_u64()
+            }
+            put_whole(mut out, number, kind, raw)
+        }
+    }
+}
+
+priv fn put_whole(
+    mut out: std.bytes.Bytes, number: u32, kind: proto.gen.Scalar, n: u64,
+) {
+    match kind {
+        .Fixed32 | .Sfixed32 => {
+            put_key(mut out, number, 5)
+            out.push_u32_le(n.to_u32())
+        }
+        .Fixed64 | .Sfixed64 => {
+            put_key(mut out, number, 1)
+            out.push_u64_le(n)
+        }
+        _ => {
+            put_key(mut out, number, 0)
+            put_varint(mut out, n)
+        }
+    }
+}
+
+priv fn put_value(
+    mut out: std.bytes.Bytes, s: proto.gen.Schema, number: u32,
+    typ: proto.gen.TypeRef, v: std.json.Value, name: str,
+) fails { Refused } {
+    match typ {
+        .Scalar { scalar } => put_scalar(mut out, number, scalar, v, name)?
+        .Message { name } => {
+            put_span(mut out, number, encode_message(s, name, v)?)
+        }
+        .Enum { name: kind } => {
+            let text = plain_text(v)
+            let n: Option<i64> = try std.num.parse_i64(text)
+            if n is .None && find_enum(s, kind) is .Some(e) {
+                for each in e.values {
+                    if each.name == text { n = .Some(each.number.to_i64()) }
+                }
+            }
+            let .Some(n) = n else {
+                fail Refused { why: "$name: \"$text\" isn't one of its names" }
+            }
+            put_key(mut out, number, 0)
+            put_varint(mut out, n.to_u64())
+        }
+    }
+}
+
+pub fn encode_message(s: proto.gen.Schema, name: str, v: std.json.Value)
+    -> Vec<u8> fails { Refused }
+{
+    let .Some(m) = find_message(s, name) else {
+        fail Refused { why: "The schema has no ${bare(name)}" }
+    }
+    let out = std.bytes.Bytes.new()
+    let fields = fields_of(m)
+    for key in keys_of(v) {
+        let at: Option<u64> = .None
+        for i in 0..fields.len() {
+            let f = fields[i].name.clone()
+            let own = fields[i].json_name ?? ""
+            if f == key || camel(f) == key || own == key { at = .Some(i) }
+        }
+        let .Some(at) = at else {
+            fail Refused { why: "${bare(name)} has no field \"$key\"" }
+        }
+        let f = fields[at].clone()
+        let value = member(v, key)
+        if value.is_null() { continue }
+        match f.typ {
+            .Map { key: k, value: t } => {
+                for entry in keys_of(value) {
+                    let inner = std.bytes.Bytes.new()
+                    let raw = if k is .Bool { entry.clone() }
+                        else { json_text(entry) }
+                    let kind = proto.gen.scalar_from_name(k.proto_name())
+                    let read: Option<std.json.Value> =
+                        try std.json.decode_value_bytes(raw, 2)
+                    put_scalar(
+                        mut inner, 1, kind ?? .String, read ?? .Null, key,
+                    )?
+                    put_value(mut inner, s, 2, t, member(value, entry), key)?
+                    put_span(mut out, f.number, inner)
+                }
+            }
+            .Plain { typ } => {
+                if f.label is .Repeated {
+                    let i: u64 = 0
+                    if !value.is_array() {
+                        fail Refused { why: "$key is a list" }
+                    }
+                    while value.at_view(i) is .Some(x) {
+                        put_value(mut out, s, f.number, typ, x, key)?
+                        i += 1
+                    }
+                } else {
+                    put_value(mut out, s, f.number, typ, value, key)?
+                }
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// A message to JSON.
+
+priv fn u64_at(b: [u8]) -> u64 {
+    let n: u64 = 0
+    let shift: u64 = 0
+    for each in b {
+        n = n | (each.to_u64() << shift)
+        shift += 8
+    }
+    n
+}
+
+priv fn varint_at(b: [u8], mut at: u64) -> u64 fails { Refused } {
+    let n: u64 = 0
+    let shift: u64 = 0
+    while at < b.len() && shift < 64 {
+        let each = b[at]
+        at += 1
+        n = n | ((each & 127).to_u64() << shift)
+        if each < 128 { return n }
+        shift += 7
+    }
+    fail Refused { why: "The message is cut short" }
+}
+
+priv fn show_scalar(kind: proto.gen.Scalar, raw: u64, bytes: [u8]) -> str {
+    match kind {
+        .String => json_text(std.text.from_utf8_lossy(bytes))
+        .Bytes => json_text(std.enc.base64_str(bytes, .Standard))
+        .Bool => if raw == 0 { "false" } else { "true" }
+        .Double => json_float(std.f64.from_bits(raw))
+        .Float => json_float(std.f32.from_bits(raw.to_u32()).to_f64())
+        .Int32 | .Sfixed32 => "${raw.to_u32().to_i32()}"
+        .Int64 | .Sfixed64 => "\"${raw.to_i64()}\""
+        .Uint32 | .Fixed32 => "${raw.to_u32()}"
+        .Uint64 | .Fixed64 => "\"$raw\""
+        .Sint32 => "${(raw >> 1).to_i64() ^ (0 - (raw & 1).to_i64())}"
+        .Sint64 => "\"${(raw >> 1).to_i64() ^ (0 - (raw & 1).to_i64())}\""
+    }
+}
+
+priv fn json_float(n: f64) -> str {
+    let text = "$n"
+    if n.is_nan() || text.contains("inf") { json_text(text) } else { text }
+}
+
+priv fn show_value(
+    s: proto.gen.Schema, typ: proto.gen.TypeRef, raw: u64, bytes: [u8],
+    depth: u64,
+) -> str fails { Refused } {
+    match typ {
+        .Scalar { scalar } => show_scalar(scalar, raw, bytes)
+        .Message { name } => decode_message(s, name, bytes, depth + 1)?
+        .Enum { name } => {
+            let n = raw.to_i64()
+            if find_enum(s, name) is .Some(e) {
+                for v in e.values {
+                    if v.number.to_i64() == n { return json_text(v.name) }
+                }
+            }
+            "$n"
+        }
+    }
+}
+
+/// One field as it is on the wire: its number, wire type and value.
+priv struct Wired { number: u32, wire: u64, raw: u64, from_: u64, to: u64 }
+
+priv fn next_wired(b: [u8], mut at: u64) -> Wired fails { Refused } {
+    let key = varint_at(b, mut at)?
+    let wire = key & 7
+    let w = Wired {
+        number: (key >> 3).to_u32(), wire, raw: 0, from_: at, to: at
+    }
+    match wire {
+        0 => w.raw = varint_at(b, mut at)?
+        1 | 5 => {
+            let n: u64 = if wire == 1 { 8 } else { 4 }
+            if at + n > b.len() {
+                fail Refused { why: "The message is cut short" }
+            }
+            w.raw = u64_at(b[at..at + n])
+            at += n
+        }
+        2 => {
+            let n = varint_at(b, mut at)?
+            if n > b.len() - at {
+                fail Refused { why: "The message is cut short" }
+            }
+            w.from_ = at
+            at += n
+        }
+        _ => fail Refused { why: "The message has an unknown part" }
+    }
+    w.to = at
+    w
+}
+
+pub fn decode_message(s: proto.gen.Schema, name: str, b: [u8], depth: u64)
+    -> str fails { Refused }
+{
+    if depth > 60 { fail Refused { why: "The message is too deep" } }
+    let .Some(m) = find_message(s, name) else {
+        fail Refused { why: "The schema has no ${bare(name)}" }
+    }
+    let fields = fields_of(m)
+    let shown = std.OrderedMap.new<str, Vec<str>>()
+    let at: u64 = 0
+    while at < b.len() {
+        let w = next_wired(b, mut at)?
+        for f in fields {
+            if f.number != w.number { continue }
+            let key = camel(f.name)
+            let list = shown.get_cloned(key) ?? []
+            let part = b[w.from_..w.to]
+            match f.typ {
+                .Map { key: k, value: t } => {
+                    list.push(show_entry(s, k, t, part, depth)?)
+                }
+                .Plain { typ } => {
+                    let packs = typ is .Enum { .. }
+                        || (typ is .Scalar { scalar } && scalar.is_packable())
+                    if f.label is .Repeated && packs && w.wire == 2 {
+                        push_packed(s, typ, part, mut list)?
+                    } else {
+                        if !(f.label is .Repeated) { list = [] }
+                        list.push(show_value(s, typ, w.raw, part, depth)?)
+                    }
+                }
+            }
+            shown.insert(key, list)
+        }
+    }
+    let out: Vec<str> = []
+    for f in fields {
+        let key = camel(f.name)
+        let list = shown.get_cloned(key) ?? []
+        if list.is_empty() { continue }
+        let all = std.text.join(list, ",")
+        let value = if f.typ is .Map { .. } { "{$all}" }
+            else if f.label is .Repeated { "[$all]" }
+            else { all }
+        out.push("${json_text(key)}:$value")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn show_entry(
+    s: proto.gen.Schema, k: proto.gen.MapKey, t: proto.gen.TypeRef,
+    b: [u8], depth: u64,
+) -> str fails { Refused } {
+    let kind = proto.gen.scalar_from_name(k.proto_name()) ?? .String
+    let key = show_scalar(kind, 0, b"")
+    let value = show_value(s, t, 0, b"", depth)?
+    let at: u64 = 0
+    while at < b.len() {
+        let w = next_wired(b, mut at)?
+        let part = b[w.from_..w.to]
+        if w.number == 1 { key = show_scalar(kind, w.raw, part) }
+        if w.number == 2 { value = show_value(s, t, w.raw, part, depth)? }
+    }
+    let name = if key.starts_with("\"") { key } else { "\"$key\"" }
+    "$name:$value"
+}
+
+priv fn push_packed(
+    s: proto.gen.Schema, typ: proto.gen.TypeRef, b: [u8], mut out: Vec<str>,
+) fails { Refused } {
+    let size: u64 = match typ {
+        .Scalar { scalar } => match scalar {
+            .Double | .Fixed64 | .Sfixed64 => 8
+            .Float | .Fixed32 | .Sfixed32 => 4
+            _ => 0
+        }
+        _ => 0
+    }
+    let at: u64 = 0
+    while at < b.len() {
+        let raw = if size == 0 { varint_at(b, mut at)? } else {
+            if at + size > b.len() {
+                fail Refused { why: "The message is cut short" }
+            }
+            at += size
+            u64_at(b[at - size..at])
+        }
+        out.push(show_value(s, typ, raw, b"", 0)?)
+    }
+}
+
+// Calls.
+
+/// Messages as gRPC sends them: a zero, four bytes of size, the message.
+pub fn grpc_frames(messages: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for m in messages {
+        out.push_byte(0)
+        out.push_u32_be(m.len().to_u32())
+        out.push_bytes(m)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Splits a reply into its messages. Servers don't compress them, because
+/// the call doesn't say that they may.
+pub fn grpc_messages(body: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at + 5 <= body.len() {
+        let size: u64 = 0
+        for i in 1..5u64 { size = (size << 8) | body[at + i].to_u64() }
+        let end = at + 5 + size
+        if end > body.len() { break }
+        let one: Vec<u8> = []
+        one.push_bytes(body[at + 5..end])
+        out.push(one)
+        at = end
+    }
+    out
+}
+
+/// The call for a method. Its body is in the file at `path`, because it
+/// holds bytes that curl's settings can't.
+pub fn grpc_call(r: Request, auth: Auth, method: str, path: str)
+    -> Call fails { Refused }
+{
+    let plain = Request {
+        method: "POST", url: r.url.clone(), headers: r.headers.clone()
+        body: Body { kind: .File, path: path.clone() }, options: r.options
+    }
+    let base = full_address(plain.url)
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    plain.url = "$base/$method"
+    plain.headers.push(Kv.of("Content-Type", "application/grpc"))
+    plain.headers.push(Kv.of("TE", "trailers"))
+    let c = plain.call(auth, std.time.Timestamp { ns: 0 })?
+    c.http2 = true
+    c
+}
+
+/// Reads the messages typed for a call: one object, or a list of them.
+pub fn grpc_body(s: proto.gen.Schema, m: Method, text: str)
+    -> Vec<u8> fails { Refused }
+{
+    let source = if text.trim().is_empty() { "{}" } else { text.clone() }
+    let read: Option<std.json.Value> =
+        try std.json.decode_value_bytes(std.bytes.of_str(source), 60)
+    let .Some(v) = read else { fail Refused { why: "The message isn't JSON" } }
+    let out: Vec<Vec<u8>> = []
+    if v.is_array() {
+        let i: u64 = 0
+        while v.at_view(i) is .Some(one) {
+            out.push(encode_message(s, m.input, one)?)
+            i += 1
+        }
+    } else { out.push(encode_message(s, m.input, v)?) }
+    if out.len() != 1 && !m.many_in {
+        fail Refused { why: "This method takes one message" }
+    }
+    grpc_frames(out)
+}
+
+/// Turns a reply into JSON to read, and gRPC's own status into an error.
+pub fn grpc_reply(s: proto.gen.Schema, m: Method, r: Reply) -> Reply {
+    let out = r.clone()
+    if r.status == 0 { return out }
+    let code = r.header("grpc-status")
+    if !code.is_empty() && code != "0" {
+        let text = ""
+        let said = r.header("grpc-message")
+        let ok: Option<()> = try std.url.decode_component(said, mut text)
+        out.error = "gRPC status $code (${grpc_name(code)}): "
+        out.error.push(if ok is .None { said } else { text })
+    }
+    let shown: Vec<str> = []
+    for one in grpc_messages(r.body) {
+        let json: Result<str, Refused> =
+            try decode_message(s, m.output, one, 0)
+        shown.push(match json {
+            .Ok(t) => t.clone(), .Err(e) => json_text(e.why)
+        })
+    }
+    let text = if m.many_out { "[${std.text.join(shown, ",")}]" }
+        else if shown.is_empty() { "" }
+        else { shown[0].clone() }
+    out.body = std.bytes.of_str(text)
+    out
+}
+
+priv fn grpc_name(code: str) -> str {
+    match code {
+        "1" => "cancelled"
+        "2" => "unknown"
+        "3" => "invalid argument"
+        "4" => "deadline exceeded"
+        "5" => "not found"
+        "6" => "already exists"
+        "7" => "permission denied"
+        "8" => "resource exhausted"
+        "9" => "failed precondition"
+        "10" => "aborted"
+        "11" => "out of range"
+        "12" => "unimplemented"
+        "13" => "internal"
+        "14" => "unavailable"
+        "15" => "data loss"
+        "16" => "unauthenticated"
+        _ => "code $code"
+    }
+}
+
+// Reflection: asking a server for its schema.
+
+pub const REFLECT: [str; 2] = [
+    "grpc.reflection.v1.ServerReflection/ServerReflectionInfo"
+    "grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+]
+
+/// Asks for the names of the services.
+pub fn reflect_list() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_span(mut out, 7, b"*")
+    grpc_frames([std.bytes.Bytes.into_vec(move out)])
+}
+
+/// Asks for the files that hold these services, or these files.
+pub fn reflect_files(names: Vec<str>, by_name: bool) -> Vec<u8> {
+    let all: Vec<Vec<u8>> = []
+    for name in names {
+        let out = std.bytes.Bytes.new()
+        put_span(mut out, if by_name { 3 } else { 4 }, std.bytes.of_str(name))
+        all.push(std.bytes.Bytes.into_vec(move out))
+    }
+    grpc_frames(all)
+}
+
+priv fn parts_of(b: [u8], number: u32) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let w: Option<Wired> = try next_wired(b, mut at)
+        let .Some(w) = w else { break }
+        if w.number == number && w.wire == 2 {
+            let one: Vec<u8> = []
+            one.push_bytes(b[w.from_..w.to])
+            out.push(one)
+        }
+    }
+    out
+}
+
+pub fn reflected_services(r: Reply) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in grpc_messages(r.body) {
+        for list in parts_of(m, 6) {
+            for service in parts_of(list, 1) {
+                for name in parts_of(service, 1) {
+                    let text = std.text.from_utf8_lossy(name)
+                    if !text.starts_with("grpc.reflection.") { out.push(text) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What reflection has given so far.
+pub struct Reflected { files: Vec<Vec<u8>> = [], names: Set<str> = Set.new() }
+
+/// Takes in the files of a reply. Gives the ones that are still missing.
+pub fn Reflected.take(mut g: Reflected, r: Reply) -> Vec<str> {
+    for m in grpc_messages(r.body) {
+        for list in parts_of(m, 4) {
+            for file in parts_of(list, 1) {
+                let name = parts_of(file, 1)
+                if name.is_empty() { continue }
+                if g.names.insert(std.text.from_utf8_lossy(name[0])) {
+                    g.files.push(file.clone())
+                }
+            }
+        }
+    }
+    let missing: Vec<str> = []
+    for file in g.files {
+        for name in parts_of(file, 3) {
+            let text = std.text.from_utf8_lossy(name)
+            if !g.names.contains(text) && !missing.contains(text) {
+                missing.push(text)
+            }
+        }
+    }
+    missing
+}
+
+pub fn Reflected.schema(g: Reflected) -> proto.gen.Schema fails { Refused } {
+    let set = std.bytes.Bytes.new()
+    for file in g.files { put_span(mut set, 1, file) }
+    read_schema(proto.gen.build_schema_from_descriptor(set))?
+}

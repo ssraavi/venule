@@ -1,0 +1,70 @@
+namespace venule
+
+test "what is saved comes back, with its secrets kept elsewhere" {
+    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.db")
+        let vars: Vec<Kv> = [
+            Kv { secret: true, ..Kv.of("key", "s3cr3t") }, Kv.of("a", "1")
+        ]
+        let r = Request {
+            url: "a.test", auth: Auth { kind: .Bearer, secret: "s3cr3t" }
+        }
+        let ws: i64 = 0
+        let env: i64 = 0
+        let folder: i64 = 0
+        let id: i64 = 0
+        {
+            let s = Store.open(path)?
+            defer Store.close(move s)
+            ws = s.workspaces()?[0].id
+            env = s.add_environment(ws, "Dev", vars)?
+            s.use_environment(ws, .Some(env))?
+            folder = s.add_folder(ws, .None, "Shop")?
+            id = s.add_request(folder, "One", r)?
+            s.add_visit(ws, r, Reply { status: 200, body: [1, 2] }, 5)?
+        }
+
+        // Nothing that was written holds the secret.
+        let raw = std.sys.Fs.read(path)?
+        assert !std.text.from_utf8_lossy(raw).contains("s3cr3t")
+
+        let s = Store.open(path)?
+        defer Store.close(move s)
+        assert s.request(id)? == r
+        assert s.environments(ws)?[0].vars == vars
+        let (none, on) = s.workspace_vars(ws)?
+        assert none.is_empty() && on == .Some(env)
+        let visits = s.visits(ws)?
+        assert visits.len() == 1 && visits[0].status == 200
+        let (sent, reply) = s.visit(visits[0].id)?
+        assert sent.auth.secret == "" && reply.body == [1, 2]
+
+        assert ui.desktop.MemoryCredentialCtrl.count() == 2
+        s.remove_folder(folder, [folder])?
+        assert s.requests(ws)?.is_empty() && s.folders(ws)?.is_empty()
+        s.remove_environment(env)?
+        assert ui.desktop.MemoryCredentialCtrl.count() == 0
+        assert s.workspace_vars(ws)?.1 is .None
+    }
+}
+
+test "an import lands as a tree, and history has an end" {
+    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let s = Store.open(std.path.join(dir.path(), "a.db"))?
+        defer Store.close(move s)
+        let ws = s.workspaces()?[0].id
+        let got = import_any(SAMPLE) ?? Imported {}
+        s.import(ws, got)?
+        let folders = s.folders(ws)?
+        assert folders.len() == 2 && s.requests(ws)?.len() == 2
+        assert folders[1].parent == .Some(folders[0].id)
+        for i in 0..503i64 { s.add_visit(ws, Request {}, Reply {}, i)? }
+        assert s.visits(ws)?.len() == 500 && s.visits(ws)?[0].at == 502
+        s.remove_workspace(ws)?
+        assert s.requests(ws)?.is_empty() && s.visits(ws)?.is_empty()
+    }
+}

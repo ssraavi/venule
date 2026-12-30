@@ -1,0 +1,155 @@
+/// The smaller things a workspace keeps: how it reaches the network, OAuth
+/// tokens, open tabs, mock servers and plugins.
+namespace venule
+
+pub fn Store.transport(mut s: Store, workspace: i64) -> Transport
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let text = s.setting("transport/$workspace")?
+    if text.is_empty() { return Transport {} }
+    let read: Option<Transport> = try std.json.decode<Transport>(text)
+    let t = read ?? Transport {}
+    if t.pass == KEPT {
+        t.pass = ""
+        for kv in s.take("transport/$workspace") { t.pass = kv.value.clone() }
+    }
+    t
+}
+
+/// Stands in the database for a password that is in the keychain.
+priv const KEPT: str = "(in the keychain)"
+
+pub fn Store.save_transport(mut s: Store, workspace: i64, t: Transport)
+    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+{
+    let plain = t.clone()
+    let bag: Vec<Kv> = []
+    if !t.pass.is_empty() {
+        bag.push(Kv.of("pass", t.pass))
+        plain.pass = KEPT
+    }
+    let _ = s.put("transport/$workspace", bag, true)
+    s.set_setting("transport/$workspace", std.json.encode(plain))?
+}
+
+pub fn Store.token(mut s: Store, id: str) -> Token needs { Vault } {
+    let text = s.held.lookup(id) ?? Vault.get(id) ?? ""
+    let read: Option<Token> = try std.json.decode<Token>(text)
+    read ?? Token {}
+}
+
+pub fn Store.save_token(mut s: Store, id: str, t: Token) needs { Vault } {
+    let text = std.json.encode(t)
+    if s.held.lookup(id) == .Some(text.clone()) { return }
+    let _ = Vault.set(id, text)
+    s.held.insert(id.clone(), text.clone())
+}
+
+pub fn Store.drop_token(mut s: Store, id: str) needs { Vault } {
+    s.drop_secrets(id)
+}
+
+/// A mock server or a plugin.
+@derive(Eq)
+pub struct Extra { id: i64, name: str, data: str }
+
+pub fn Store.extras(mut s: Store, workspace: i64, kind: str) -> Vec<Extra>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let sql = "SELECT id, name, data FROM extras "
+    sql.push("WHERE workspace_id = ? AND kind = ? ORDER BY id")
+    let rows = s.db.query_params(sql, [num(workspace), txt(kind)])?
+    let out: Vec<Extra> = []
+    for i in 0..rows.len() {
+        out.push(Extra {
+            id: int_at(rows, i, 0), name: text_at(rows, i, 1)
+            data: text_at(rows, i, 2)
+        })
+    }
+    out
+}
+
+pub fn Store.add_extra(
+    mut s: Store, workspace: i64, kind: str, name: str, data: str,
+) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = "INSERT INTO extras(workspace_id, kind, name, data) "
+    sql.push("VALUES (?, ?, ?, ?)")
+    s.insert(sql, [num(workspace), txt(kind), txt(name), txt(data)])?
+}
+
+pub fn Store.save_extra(mut s: Store, e: Extra)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let sql = "UPDATE extras SET name = ?, data = ? WHERE id = ?"
+    s.run(sql, [txt(e.name), txt(e.data), num(e.id)])?
+}
+
+pub fn Store.remove_extra(mut s: Store, id: i64)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    s.run("DELETE FROM extras WHERE id = ?", [num(id)])?
+}
+
+@derive(std.Json, Eq)
+pub struct Mock {
+    port: str = "4010"
+    rules: Vec<MockRule> = []
+}
+
+pub fn Mock.read(data: str) -> Mock {
+    let read: Option<Mock> = try std.json.decode<Mock>(data)
+    read ?? Mock {}
+}
+
+/// What a plugin adds.
+@derive(Copy, Eq, std.Json)
+pub enum PluginKind { Code, Import, Export }
+
+pub const PLUGIN_KINDS: [PluginKind; 3] = [.Code, .Import, .Export]
+pub const PLUGIN_LABELS: [str; 3] = [
+    "Code: generate(request)", "Import: parse(text)"
+    "Export: exportCollection(collection)",
+]
+
+@derive(std.Json, Eq)
+pub struct Plugin {
+    kind: PluginKind = .Code
+    on: bool = true
+    source: str = ""
+}
+
+pub fn Plugin.read(data: str) -> Plugin {
+    let read: Option<Plugin> = try std.json.decode<Plugin>(data)
+    read ?? Plugin {}
+}
+
+priv const PLUGIN_MS: u64 = 3000
+
+/// Calls the function a plugin has for its kind. `input` is JSON.
+pub fn Plugin.call(p: Plugin, input: str) -> Result<str, str>
+    needs { Native }
+{
+    let name = match p.kind {
+        .Code => "generate"
+        .Import => "parse"
+        .Export => "exportCollection"
+    }
+    let code = "${p.source}\n;var __got = $name(JSON.parse(__input));\n"
+    code.push("globalThis.__output = typeof __got === 'string' ? __got ")
+    code.push(": JSON.stringify(__got, null, 2);")
+    js(code, input, PLUGIN_MS)
+}
+
+/// A call as plugins get it.
+pub fn Call.plugin_json(c: Call) -> str {
+    let rows: Vec<str> = []
+    for (k, v) in c.headers {
+        let pair = "\"name\":${json_text(k)},\"value\":${json_text(v)}"
+        rows.push("{$pair,\"enabled\":true}")
+    }
+    let text = if c.payload is .Text { text } { text } else { "" }
+    let out = "{\"method\":${json_text(c.method)},\"url\":${json_text(c.url)}"
+    out.push(",\"headers\":[${std.text.join(rows, ",")}],\"query\":[]")
+    out.push(",\"body\":${json_text(text)}}")
+    out
+}

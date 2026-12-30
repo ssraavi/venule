@@ -1,0 +1,133 @@
+/// Colours, fonts and the small pieces the views are made of.
+namespace venule.app
+
+const SIDE_W: f32 = 288.0
+const BAR_H: f32 = 48.0
+const TABS_H: f32 = 38.0
+
+const INK: u32 = 0xe6e8ee
+const SOFT: u32 = 0xb4b9c6
+const QUIET: u32 = 0x868c9c
+const FAINT: u32 = 0x545a69
+const BACK: u32 = 0x0f1117
+const PANEL: u32 = 0x161922
+const RAISED: u32 = 0x232734
+const EDGE: u32 = 0x282d3a
+const ACCENT: u32 = 0xe0475b
+const GOOD: u32 = 0x62c98d
+const WARN: u32 = 0xe9b44c
+const BAD: u32 = 0xf0717b
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn method_ink(m: str) -> u32 {
+    match m {
+        "GET" => GOOD
+        "POST" => WARN
+        "PUT" => 0x6ba4f8
+        "PATCH" => 0xbd95f0
+        "DELETE" => BAD
+        _ => 0x9aa0af
+    }
+}
+
+fn status_ink(status: i64) -> u32 {
+    if status == 0 || status >= 500 { BAD }
+    else if status >= 400 { WARN }
+    else if status >= 300 { 0x6ba4f8 }
+    else { GOOD }
+}
+
+fn word(mut v: ui.View<Msg>, size: f32, face: u8, ink: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(rgb(ink)), font: ui.Font.sized(size, face)
+    })
+}
+
+fn say(mut v: ui.View<Msg>, key: str, text: str, ink: u32) {
+    let st = word(mut v, 12.0, ui.FACE_REGULAR, ink)
+    v.text(key, text, st)
+}
+
+fn field_style(mut v: ui.View<Msg>, empty: bool, face: u8) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, face), bg: .Some(rgb(PANEL))
+        color: .Some(rgb(if empty { FAINT } else { INK }))
+        caret_ink: .Some(rgb(INK)), border: .Some(rgb(EDGE))
+        border_w: 1.0, radius: 5.0
+    })
+}
+
+fn line_box(mut v: ui.View<Msg>, h: f32, bg: u32) -> ui.Box {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(bg)), pad: ui.Insets.xy(12.0, 0.0)
+    })
+    ui.Box { h: .Fixed(h), gap: 6.0, align: .Center, style: st }
+}
+
+fn rule(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(EDGE)) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
+}
+
+fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        color: .Some(rgb(if on { INK } else { QUIET }))
+        bg: .Some(if on { rgb(RAISED) } else { ui.Color.clear() })
+        hover_bg: .Some(rgb(RAISED)), radius: 5.0
+        pad: ui.Insets.xy(9.0, 5.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn small(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let look = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    ui.kit.button(mut v, key, label, look, .Dark, move msg)
+}
+
+/// A menu in a box of its own width.
+fn choice(
+    mut v: ui.View<Msg>, key: str, w: f32, labels: [str], at: Option<u64>,
+    s: App, menu: Menu,
+) {
+    // A fixed height keeps the button still when its menu opens.
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(34.0) }) { mut v =>
+        let open = s.menu == menu
+        ui.kit.select(
+            mut v, "menu", "None", labels, at, open, .Dark, .Menu(menu),
+            { i => Msg.Pick(i) },
+        )
+    }
+}
+
+fn meaning(status: i64) -> str {
+    match status {
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        204 => "No Content"
+        206 => "Partial Content"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        307 => "Temporary Redirect"
+        308 => "Permanent Redirect"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        410 => "Gone"
+        415 => "Unsupported Media Type"
+        418 => "I'm a teapot"
+        422 => "Unprocessable Content"
+        429 => "Too Many Requests"
+        500 => "Internal Server Error"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        _ => ""
+    }
+}

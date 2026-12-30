@@ -1,0 +1,412 @@
+/// Turns a call into code to paste somewhere else.
+namespace venule
+
+@derive(Copy, Eq)
+pub enum Lang { Curl, Js, Python, Go, Rust, Php, Java, CSharp, Ruby }
+
+pub const LANGS: [Lang; 9] = [
+    .Curl, .Js, .Python, .Go, .Rust, .Php, .Java, .CSharp, .Ruby,
+]
+pub const LANG_LABELS: [str; 9] = [
+    "cURL", "JavaScript", "Python", "Go", "Rust", "PHP", "Java", "C#", "Ruby",
+]
+
+/// Text in double quotes, for the languages that share C's escapes.
+priv fn dq(text: str) -> str {
+    let out = "\""
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            _ => out.push(std.text.from_scalar(ch))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// Text in single quotes, for PHP and Ruby, where double quotes fill in names.
+priv fn sq(text: str) -> str {
+    "'${text.replace("\\", "\\\\").replace("'", "\\'")}'"
+}
+
+priv fn shell(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+pub fn Call.code(c: Call, lang: Lang) -> str {
+    let out = match lang {
+        .Curl => c.as_curl()
+        .Js => c.as_js()
+        .Python => c.as_python()
+        .Go => c.as_go()
+        .Rust => c.as_rust()
+        .Php => c.as_php()
+        .Java => c.as_java()
+        .CSharp => c.as_csharp()
+        .Ruby => c.as_ruby()
+    }
+    out.push("\n")
+    out
+}
+
+priv fn Call.as_curl(c: Call) -> str {
+    let out = "curl"
+    if c.method == "HEAD" { out.push(" --head") }
+    else { out.push(" -X ${c.method}") }
+    out.push(" ${shell(c.url)}")
+    if c.options.follow { out.push(" \\\n  --location") }
+    if !c.options.verify { out.push(" \\\n  --insecure") }
+    for (key, value) in c.headers {
+        out.push(" \\\n  -H ${shell("$key: $value")}")
+    }
+    match c.payload {
+        .None => {}
+        .Text { text } => out.push(" \\\n  --data-raw ${shell(text)}")
+        .File { path } => {
+            out.push(" \\\n  --data-binary ${shell("@$path")}")
+        }
+        .Multipart { fields } => {
+            for kv in fields {
+                let mark = if kv.file { "@" } else { "" }
+                let flag = if kv.file { "-F" } else { "--form-string" }
+                let pair = "${kv.key}=$mark${kv.value}"
+                out.push(" \\\n  $flag ${shell(pair)}")
+            }
+        }
+    }
+    out
+}
+
+priv fn Call.as_js(c: Call) -> str {
+    let out = ""
+    if c.payload is .File { path } {
+        out.push("import { readFile } from \"node:fs/promises\";\n\n")
+        out.push("const body = await readFile(${dq(path)});\n\n")
+    }
+    if c.payload is .Multipart { fields } {
+        if has_file(fields) {
+            out.push("import { openAsBlob } from \"node:fs\";\n\n")
+        }
+        out.push("const body = new FormData();\n")
+        for kv in fields {
+            let value = if kv.file { "await openAsBlob(${dq(kv.value)})" }
+                else { dq(kv.value) }
+            out.push("body.append(${dq(kv.key)}, $value);\n")
+        }
+        out.push("\n")
+    }
+    out.push("const response = await fetch(${dq(c.url)}, {\n")
+    out.push("  method: ${dq(c.method)},\n")
+    if !c.headers.is_empty() {
+        out.push("  headers: {\n")
+        for (key, value) in c.headers {
+            out.push("    ${dq(key)}: ${dq(value)},\n")
+        }
+        out.push("  },\n")
+    }
+    match c.payload {
+        .None => {}
+        .Text { text } => out.push("  body: ${dq(text)},\n")
+        _ => out.push("  body,\n")
+    }
+    out.push("});\nconsole.log(response.status, await response.text());")
+    out
+}
+
+priv fn has_file(fields: Vec<Kv>) -> bool {
+    for kv in fields { if kv.file { return true } }
+    false
+}
+
+priv fn Call.as_python(c: Call) -> str {
+    let out = "import requests\n\nresponse = requests.request(\n"
+    out.push("    ${dq(c.method)},\n    ${dq(c.url)},\n")
+    if !c.headers.is_empty() {
+        out.push("    headers={\n")
+        for (key, value) in c.headers {
+            out.push("        ${dq(key)}: ${dq(value)},\n")
+        }
+        out.push("    },\n")
+    }
+    match c.payload {
+        .None => {}
+        .Text { text } => out.push("    data=${dq(text)}.encode(),\n")
+        .File { path } => out.push("    data=open(${dq(path)}, \"rb\"),\n")
+        .Multipart { fields } => {
+            out.push("    files=[\n")
+            for kv in fields {
+                // A field without a file name is sent as plain text.
+                let value = if kv.file { "open(${dq(kv.value)}, \"rb\")" }
+                    else { "(None, ${dq(kv.value)})" }
+                out.push("        (${dq(kv.key)}, $value),\n")
+            }
+            out.push("    ],\n")
+        }
+    }
+    if !c.options.verify { out.push("    verify=False,\n") }
+    if !c.options.follow { out.push("    allow_redirects=False,\n") }
+    if c.options.timeout_s > 0 {
+        out.push("    timeout=${c.options.timeout_s},\n")
+    }
+    out.push(")\nprint(response.status_code, response.text)")
+    out
+}
+
+priv fn Call.as_go(c: Call) -> str {
+    let extra: Vec<str> = ["fmt", "io", "net/http"]
+    let make = "\tbody := http.NoBody\n"
+    match c.payload {
+        .None => {}
+        .Text { text } => {
+            extra.push("strings")
+            make = "\tbody := strings.NewReader(${dq(text)})\n"
+        }
+        .File { path } => {
+            extra.push("os")
+            make = "\tbody, err := os.Open(${dq(path)})\n"
+            make.push("\tif err != nil {\n\t\tpanic(err)\n\t}\n")
+        }
+        .Multipart { fields } => {
+            extra.push("bytes")
+            extra.push("mime/multipart")
+            if has_file(fields) { extra.push("os") }
+            make = "\tbody := &bytes.Buffer{}\n"
+            make.push("\tform := multipart.NewWriter(body)\n")
+            for kv in fields {
+                let key = dq(kv.key)
+                let value = dq(kv.value)
+                if !kv.file {
+                    make.push("\tform.WriteField($key, $value)\n")
+                    continue
+                }
+                make.push("\tif data, err := os.ReadFile($value); ")
+                make.push("err == nil {\n\t\tpart, _ := ")
+                make.push("form.CreateFormFile($key, $value)\n")
+                make.push("\t\tpart.Write(data)\n\t}\n")
+            }
+            make.push("\tform.Close()\n")
+        }
+    }
+    extra.sort()
+    let out = "package main\n\nimport (\n"
+    for name in extra { out.push("\t${dq(name)}\n") }
+    out.push(")\n\nfunc main() {\n$make")
+    out.push("\treq, err := http.NewRequest(${dq(c.method)}, ")
+    out.push("${dq(c.url)}, body)\n")
+    out.push("\tif err != nil {\n\t\tpanic(err)\n\t}\n")
+    if c.payload is .Multipart { .. } {
+        out.push("\treq.Header.Set(\"Content-Type\", ")
+        out.push("form.FormDataContentType())\n")
+    }
+    for (key, value) in c.headers {
+        out.push("\treq.Header.Set(${dq(key)}, ${dq(value)})\n")
+    }
+    out.push("\tres, err := http.DefaultClient.Do(req)\n")
+    out.push("\tif err != nil {\n\t\tpanic(err)\n\t}\n")
+    out.push("\tdefer res.Body.Close()\n")
+    out.push("\ttext, _ := io.ReadAll(res.Body)\n")
+    out.push("\tfmt.Println(res.StatusCode, string(text))\n}")
+    out
+}
+
+priv fn Call.as_rust(c: Call) -> str {
+    let out = "// Cargo: reqwest with \"blocking\" and \"multipart\"\n"
+    out.push("use reqwest::blocking::{multipart, Client};\n\n")
+    if !(c.payload is .Multipart { .. }) {
+        out = "// Cargo: reqwest with the \"blocking\" feature\n"
+        out.push("use reqwest::blocking::Client;\n\n")
+    }
+    out.push("fn main() -> Result<(), Box<dyn std::error::Error>> {\n")
+    if c.payload is .Multipart { fields } {
+        out.push("    let form = multipart::Form::new()")
+        for kv in fields {
+            let how = if kv.file { "file" } else { "text" }
+            let mark = if kv.file { "?" } else { "" }
+            out.push("\n        .$how(${dq(kv.key)}, ${dq(kv.value)})$mark")
+        }
+        out.push(";\n")
+    }
+    out.push("    let response = Client::new()\n")
+    let method = "reqwest::Method::from_bytes(b${dq(c.method)})?"
+    out.push("        .request($method, ${dq(c.url)})\n")
+    for (key, value) in c.headers {
+        out.push("        .header(${dq(key)}, ${dq(value)})\n")
+    }
+    match c.payload {
+        .None => {}
+        .Text { text } => out.push("        .body(${dq(text)})\n")
+        .File { path } => {
+            out.push("        .body(std::fs::File::open(${dq(path)})?)\n")
+        }
+        .Multipart { .. } => out.push("        .multipart(form)\n")
+    }
+    out.push("        .send()?;\n")
+    out.push("    println!(\"{} {}\", response.status(), ")
+    out.push("response.text()?);\n    Ok(())\n}")
+    out
+}
+
+priv fn Call.as_php(c: Call) -> str {
+    let out = "<?php\n\n$$curl = curl_init(${sq(c.url)});\n"
+    out.push("curl_setopt_array($$curl, [\n")
+    out.push("    CURLOPT_RETURNTRANSFER => true,\n")
+    if c.method == "HEAD" { out.push("    CURLOPT_NOBODY => true,\n") }
+    else { out.push("    CURLOPT_CUSTOMREQUEST => ${sq(c.method)},\n") }
+    if c.options.follow { out.push("    CURLOPT_FOLLOWLOCATION => true,\n") }
+    if !c.options.verify {
+        out.push("    CURLOPT_SSL_VERIFYPEER => false,\n")
+        out.push("    CURLOPT_SSL_VERIFYHOST => 0,\n")
+    }
+    if !c.headers.is_empty() {
+        out.push("    CURLOPT_HTTPHEADER => [\n")
+        for (key, value) in c.headers {
+            out.push("        ${sq("$key: $value")},\n")
+        }
+        out.push("    ],\n")
+    }
+    match c.payload {
+        .None => {}
+        .Text { text } => out.push("    CURLOPT_POSTFIELDS => ${sq(text)},\n")
+        .File { path } => {
+            let read = "file_get_contents(${sq(path)})"
+            out.push("    CURLOPT_POSTFIELDS => $read,\n")
+        }
+        .Multipart { fields } => {
+            out.push("    CURLOPT_POSTFIELDS => [\n")
+            for kv in fields {
+                let value = if kv.file { "new CURLFile(${sq(kv.value)})" }
+                    else { sq(kv.value) }
+                out.push("        ${sq(kv.key)} => $value,\n")
+            }
+            out.push("    ],\n")
+        }
+    }
+    out.push("]);\n$$body = curl_exec($$curl);\n")
+    out.push("echo curl_getinfo($$curl, CURLINFO_RESPONSE_CODE), ' ', ")
+    out.push("$$body;")
+    out
+}
+
+priv fn Call.as_java(c: Call) -> str {
+    let note = ""
+    let body = match c.payload {
+        .None => "HttpRequest.BodyPublishers.noBody()"
+        .Text { text } => {
+            "HttpRequest.BodyPublishers.ofString(${dq(text)})"
+        }
+        .File { path } => {
+            let at = "java.nio.file.Path.of(${dq(path)})"
+            "HttpRequest.BodyPublishers.ofFile($at)"
+        }
+        .Multipart { fields } => {
+            note = multipart_note(fields)
+            "HttpRequest.BodyPublishers.noBody()"
+        }
+    }
+    let out = "import java.net.URI;\nimport java.net.http.*;\n\n"
+    out.push("public class Main {\n")
+    out.push("    public static void main(String[] args) throws Exception {\n")
+    if !note.is_empty() { out.push("        // $note\n") }
+    out.push("        var request = HttpRequest.newBuilder()\n")
+    out.push("            .uri(URI.create(${dq(c.url)}))\n")
+    for (key, value) in c.headers {
+        out.push("            .header(${dq(key)}, ${dq(value)})\n")
+    }
+    out.push("            .method(${dq(c.method)}, $body)\n")
+    out.push("            .build();\n")
+    out.push("        var response = HttpClient.newHttpClient()\n")
+    out.push("            .send(request, ")
+    out.push("HttpResponse.BodyHandlers.ofString());\n")
+    out.push("        System.out.println(response.statusCode() + \" \" + ")
+    out.push("response.body());\n    }\n}")
+    out
+}
+
+/// Java's own client has no multipart bodies.
+priv fn multipart_note(fields: Vec<Kv>) -> str {
+    let names: Vec<str> = []
+    for kv in fields { names.push(kv.key.replace("\n", " ")) }
+    let list = std.text.join(names, ", ")
+    "Java has no built-in multipart body. Add these fields: $list"
+}
+
+priv fn Call.as_csharp(c: Call) -> str {
+    let out = "using System.Net.Http;\n\nusing var client = "
+    out.push("new HttpClient();\nusing var request = new ")
+    out.push("HttpRequestMessage(new HttpMethod(${dq(c.method)}), ")
+    out.push("${dq(c.url)});\n")
+    match c.payload {
+        .None => {}
+        .Text { text } => {
+            out.push("request.Content = new StringContent(${dq(text)});\n")
+        }
+        .File { path } => {
+            let read = "File.ReadAllBytes(${dq(path)})"
+            out.push("request.Content = new ByteArrayContent($read);\n")
+        }
+        .Multipart { fields } => {
+            out.push("var form = new MultipartFormDataContent();\n")
+            for kv in fields {
+                let key = dq(kv.key)
+                let value = dq(kv.value)
+                if kv.file {
+                    let read = "File.ReadAllBytes($value)"
+                    out.push("form.Add(new ByteArrayContent($read), ")
+                    out.push("$key, Path.GetFileName($value));\n")
+                } else {
+                    out.push("form.Add(new StringContent($value), $key);\n")
+                }
+            }
+            out.push("request.Content = form;\n")
+        }
+    }
+    for (key, value) in c.headers {
+        // .NET keeps the headers of a body with the body.
+        if same_name(key, "content-type") {
+            if c.payload is .None { continue }
+            out.push("request.Content.Headers.Remove(\"Content-Type\");\n")
+            out.push("request.Content.Headers.TryAddWithoutValidation(")
+        } else {
+            out.push("request.Headers.TryAddWithoutValidation(")
+        }
+        out.push("${dq(key)}, ${dq(value)});\n")
+    }
+    out.push("var response = await client.SendAsync(request);\n")
+    out.push("Console.WriteLine($$\"{(int)response.StatusCode} ")
+    out.push("{await response.Content.ReadAsStringAsync()}\");")
+    out
+}
+
+priv fn Call.as_ruby(c: Call) -> str {
+    let out = "require 'net/http'\n\nuri = URI(${sq(c.url)})\n"
+    let m = lowercase(c.method)
+    let class = if m.is_empty() { "Get" }
+        else { "${c.method[0..1]}${m[1..m.len()]}" }
+    out.push("request = Net::HTTP::$class.new(uri)\n")
+    for (key, value) in c.headers {
+        out.push("request[${sq(key)}] = ${sq(value)}\n")
+    }
+    match c.payload {
+        .None => {}
+        .Text { text } => out.push("request.body = ${sq(text)}\n")
+        .File { path } => {
+            out.push("request.body = File.binread(${sq(path)})\n")
+        }
+        .Multipart { fields } => {
+            out.push("request.set_form([\n")
+            for kv in fields {
+                let value = if kv.file { "File.open(${sq(kv.value)})" }
+                    else { sq(kv.value) }
+                out.push("  [${sq(kv.key)}, $value],\n")
+            }
+            out.push("], 'multipart/form-data')\n")
+        }
+    }
+    out.push("response = Net::HTTP.start(uri.host, uri.port, ")
+    out.push("use_ssl: uri.scheme == 'https') do |http|\n")
+    out.push("  http.request(request)\nend\n")
+    out.push("puts response.code, response.body")
+    out
+}

@@ -1,0 +1,363 @@
+/// Sending a call with the system's `curl`, and reading what came back.
+/// Blood's own TLS is early and unaudited, so it isn't used.
+namespace venule
+
+pub const WINDOWS: bool = std.os.target() == .Windows
+pub const MAC: bool = std.os.target() == .MacOs
+priv const MAX_REPLY: u64 = 268_435_456
+/// Curl reads settings of up to 10 MB.
+priv const MAX_BODY: u64 = 9_000_000
+
+/// What came back. `status` is 0 when `error` says why nothing did.
+@derive(Eq)
+pub struct Reply {
+    status: i64 = 0
+    micros: i64 = 0
+    error: str = ""
+    head: str = ""
+    body: Vec<u8> = []
+}
+
+/// The full path keeps another program with that name out.
+priv fn curl_path() -> str {
+    match std.os.target() {
+        .Windows => "C:\\Windows\\System32\\curl.exe"
+        .MacOs => "/usr/bin/curl"
+        _ => "curl"
+    }
+}
+
+/// A call that is on its way.
+pub linear struct Wire {
+    child: std.sys.IoChild
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    script: bool = false
+    live: bool = false
+}
+
+/// Starts a call and goes on. The settings go through a pipe, because other
+/// programs can see the words a program is started with.
+pub fn Wire.start(c: Call) -> Wire
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let cmd = std.sys.command(curl_path())
+    // `-q` has to be first, or curl also reads the user's own settings.
+    for word in ["-q", "--config", "-"] { std.sys.arg(mut cmd, word) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture
+        own_group: true, reset_sigpipe: true
+    })?
+    let w = Wire {
+        child: move child
+        out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new()
+        live: c.live()
+    }
+    // If curl has already given up, its message says why.
+    let text = std.bytes.of_str(c.curl_config())
+    let _: Option<()> = try w.child.write_all(text)
+    w.child.close_stdin()
+    w
+}
+
+/// Runs a script in a process of its own. Its result is the reply's body.
+pub fn Wire.script(own_path: str, job: str) -> Wire
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let cmd = std.sys.command(own_path)
+    std.sys.arg(mut cmd, SCRIPT_WORD)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture
+        own_group: true, reset_sigpipe: true
+    })?
+    let w = Wire {
+        child: move child
+        out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new()
+        script: true
+    }
+    let _: Option<()> = try w.child.write_all(std.bytes.of_str(job))
+    w.child.close_stdin()
+    w
+}
+
+priv const EVENTS: str = "text/event-stream"
+
+/// Tells this program to run a script from its input, not to open a window.
+pub const SCRIPT_WORD: str = "--script"
+
+/// Whether to show the reply while it still comes in.
+pub fn Wire.is_live(w: Wire) -> bool {
+    w.live || lowercase(w.head_so_far()).contains(EVENTS)
+}
+pub fn Wire.size(w: Wire) -> u64 { w.out.len() }
+pub fn Wire.body_so_far(w: Wire) -> [u8] { w.out.view_of() }
+pub fn Wire.head_so_far(w: Wire) -> str {
+    std.text.from_utf8_lossy(w.err).replace("\r", "").trim()
+}
+
+/// Whether the reply is a stream of events with no set end.
+pub fn Call.live(c: Call) -> bool {
+    (c.header("accept") ?? "").contains("text/event-stream")
+}
+
+/// Whether a call is more than curl takes.
+pub fn Call.too_large(c: Call) -> bool {
+    c.payload is .Text { text } && text.len() > MAX_BODY
+}
+
+/// Takes in what has come so far, without waiting. Says if that was all.
+pub fn Wire.pump(mut w: Wire) -> bool {
+    let ended = w.pump_notes()
+    while true {
+        let n: Option<u64> = try w.child.read_stdout_within(mut w.out, 0)
+        let .Some(n) = n else { return false }
+        if n == 0 { return ended || w.pump_notes() }
+        if w.out.len() > MAX_REPLY { return true }
+    }
+    true
+}
+
+/// Takes in the headers and notes that have come. Says if that was all.
+priv fn Wire.pump_notes(mut w: Wire) -> bool {
+    while true {
+        let n: Option<u64> = try w.child.read_stderr_within(mut w.err, 0)
+        let .Some(n) = n else { return false }
+        if n == 0 { return true }
+    }
+    true
+}
+
+pub fn Wire.drop(move w: Wire) needs { std.sys.Process } {
+    let Wire { child, .. } = move w
+    std.sys.IoChild.abort(move child)
+}
+
+/// The reply, once `pump` has said that it is complete.
+pub fn Wire.finish(move w: Wire) -> Reply needs { std.sys.Process } {
+    let Wire { child, out, err, script, .. } = move w
+    if out.len() > MAX_REPLY {
+        std.sys.IoChild.abort(move child)
+        return Reply { error: "The reply is larger than 256 MB" }
+    }
+    let ended: Option<std.sys.Exit> =
+        try std.sys.IoChild.close_exit(move child)
+    let ok = ended is .Some(.Code { code: 0 })
+    if script {
+        // A script has nothing to say beside its result.
+        return Reply { body: std.bytes.Bytes.into_vec(move out) }
+    }
+    let notes = std.text.from_utf8_lossy(err)
+    let body = std.bytes.Bytes.into_vec(move out)
+    if WINDOWS { notes = take_headers(notes, mut body) }
+    Reply.of(ok, notes, move body)
+}
+
+/// What curl is told to do, in the form of its settings file.
+pub fn Call.curl_config(c: Call) -> str {
+    let nowhere = if WINDOWS { "NUL" } else { "/dev/null" }
+    let out = "silent\nshow-error\ncompressed\ngloboff\nno-buffer\n"
+    out.push("connect-timeout = 30\nmax-redirs = 10\n")
+    out.push("proto = \"=http,https\"\nproto-redir = \"=http,https\"\n")
+    if c.options.timeout_s > 0 && !c.live() {
+        out.push("max-time = ${c.options.timeout_s}\n")
+    }
+    if !c.options.verify { out.push("insecure\n") }
+    // Windows has no name for the second stream, so the headers go in
+    // front of the body there.
+    let head = if WINDOWS { "-" } else { "/dev/stderr" }
+    setting(mut out, "dump-header", head)
+    out.push("write-out = \"%{stderr}\\n%{http_code} ")
+    out.push("%{time_total} %{size_header}\"\n")
+    setting(mut out, "url", c.url)
+    if c.header("user-agent") is .None {
+        setting(mut out, "user-agent", "Venule/0.2")
+    }
+    for (key, value) in c.headers {
+        // Curl removes a header without a value unless it ends like this.
+        let line = if value.is_empty() { "$key;" } else { "$key: $value" }
+        // Curl would read a file for a line that starts with `@`.
+        if !line.starts_with("@") { setting(mut out, "header", line) }
+    }
+    setting(mut out, "header", "Expect:")
+    let has_body = !(c.payload is .None)
+    if c.method == "HEAD" {
+        // Curl writes the headers of a HEAD reply as its body too.
+        out.push("head\n")
+        setting(mut out, "output", nowhere)
+    } else {
+        c.push_payload(mut out)
+    }
+    c.push_transport(mut out)
+    let usual = if has_body { "POST" } else { "GET" }
+    if c.method != "HEAD" && c.method != usual {
+        setting(mut out, "request", c.method)
+    }
+    // Curl would repeat another method after a 303, where it should become
+    // a GET. Show that reply instead.
+    let safe = c.method == "HEAD" || c.method == usual
+    if c.options.follow && safe { out.push("location\n") }
+    out
+}
+
+priv fn Call.push_transport(c: Call, mut out: str) {
+    if c.http2 {
+        // Without TLS there is nothing to agree on HTTP/2 with.
+        out.push(if c.url.starts_with("http://") { "http2-prior-knowledge\n" }
+            else { "http2\n" })
+    }
+    let t = c.transport.clone()
+    for (name, value) in [
+        ("proxy", t.proxy), ("noproxy", t.no_proxy), ("cert", t.cert)
+        ("key", t.key), ("pass", t.pass)
+    ] {
+        if !value.trim().is_empty() { setting(mut out, name, value.trim()) }
+    }
+    if !c.jar.is_empty() {
+        setting(mut out, "cookie", c.jar)
+        setting(mut out, "cookie-jar", c.jar)
+    }
+}
+
+priv fn Call.push_payload(c: Call, mut out: str) {
+    match c.payload {
+        .None => {}
+        // `data-raw`, because `data` would read a file for text that
+        // starts with `@`.
+        .Text { text } => setting(mut out, "data-raw", text)
+        .File { path } => setting(mut out, "data-binary", "@$path")
+        .Multipart { fields } => {
+            for kv in fields {
+                let name = form_quoted(kv.key)
+                if kv.file {
+                    let path = form_quoted(kv.value)
+                    setting(mut out, "form", "$name=@$path")
+                } else {
+                    let value = form_quoted(kv.value)
+                    setting(mut out, "form", "$name=$value")
+                }
+            }
+        }
+    }
+}
+
+/// Curl's form fields keep any text between quotes as it is.
+priv fn form_quoted(text: str) -> str {
+    let safe = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$safe\""
+}
+
+priv fn setting(mut out: str, name: str, value: str) {
+    out.push("$name = \"")
+    let start: u64 = 0
+    for i in 0..value.len() {
+        let code = match value.byte(i) {
+            34 => "\\\""
+            92 => "\\\\"
+            10 => "\\n"
+            13 => "\\r"
+            9 => "\\t"
+            11 => "\\v"
+            _ => continue
+        }
+        out.push(value[start..i])
+        out.push(code)
+        start = i + 1
+    }
+    out.push(value[start..value.len()])
+    out.push("\"\n")
+}
+
+/// On Windows, moves the headers from in front of the body to where the
+/// other systems have them.
+priv fn take_headers(notes: str, mut body: Vec<u8>) -> str {
+    let end = notes.len()
+    while end > 0 && notes.byte(end - 1) != 32 { end -= 1 }
+    let size: Option<u64> = try std.num.parse_u64(notes[end..notes.len()])
+    let n = std.num.min(size ?? 0, body.len())
+    let head = std.text.from_utf8_lossy(body.view_of()[0..n])
+    body = body.slice(n, body.len())
+    "$head$notes"
+}
+
+/// Reads what curl wrote beside the body: the headers, a message if it
+/// failed, and a last line with the status, seconds and size of the headers.
+pub fn Reply.of(ok: bool, notes: str, move body: Vec<u8>) -> Reply {
+    let lines = notes.split("\n")
+    let last = lines[lines.len() - 1].split(" ")
+    let r = Reply {}
+    if last.len() == 3 {
+        let status: Option<i64> = try std.num.parse_i64(last[0])
+        let took: Option<f64> = try std.num.parse_f64(last[1])
+        r.status = status ?? 0
+        r.micros = ((took ?? 0.0) * 1_000_000.0).to_i64()
+    }
+    if !ok || r.status == 0 {
+        r.status = 0
+        r.error = "curl could not send the request"
+        for line in lines {
+            if !line.starts_with("curl: (") { continue }
+            let from_ = (line.find(") ") ?? 0) + 2
+            r.error = line[from_..line.len()].clone()
+            break
+        }
+        return r
+    }
+    // Every redirect has its own headers. Keep the last set.
+    for i in 0..lines.len() - 1 {
+        if lines[i].starts_with("HTTP/") { r.head = "" }
+        r.head.push(lines[i].replace("\r", ""))
+        r.head.push("\n")
+    }
+    r.head = r.head.trim()
+    r.body = move body
+    r
+}
+
+/// The value of the reply's header `name`.
+pub fn Reply.header(r: Reply, name: str) -> str {
+    for line in r.head.lines() {
+        let colon = line.find(":") ?? 0
+        if colon > 0 && same_name(line[0..colon], name) {
+            return line[colon + 1..line.len()].trim()
+        }
+    }
+    ""
+}
+
+/// The body as text to read, with JSON laid out, and the language to colour
+/// it as. `.None` if it isn't text.
+pub fn Reply.readable(r: Reply) -> Option<(str, str)> {
+    for i in 0..std.num.min(r.body.len(), 4096) {
+        if r.body[i] == 0 { return .None }
+    }
+    let text = std.text.from_utf8_lossy(r.body)
+    let kind = r.header("content-type")
+    let start = text.trim()
+    let json = kind.contains("json") || start.starts_with("{")
+        || start.starts_with("[")
+    if json && (try std.json.format_pretty(text)) is .Ok(pretty) {
+        return .Some((pretty, "json"))
+    }
+    let lang = if kind.contains("javascript") { "js" }
+        else if kind.contains("json") { "json" }
+        else { "" }
+    .Some((text, lang))
+}
+
+/// `micros` for people, such as `132 ms` or `1.24 s`.
+pub fn time_text(micros: i64) -> str {
+    let n = std.num.max(micros, 0).to_u64()
+    if n < 1_000_000 { "${(n + 500) / 1000} ms" }
+    else { "${hundredths(n / 10_000)} s" }
+}
+
+pub fn size_text(bytes: u64) -> str {
+    if bytes < 1000 { "$bytes B" }
+    else if bytes < 1_000_000 { "${hundredths(bytes / 10)} KB" }
+    else { "${hundredths(bytes / 10_000)} MB" }
+}
+
+/// 124 as `1.24`.
+priv fn hundredths(n: u64) -> str {
+    "${n / 100}.${n / 10 % 10}${n % 10}"
+}
