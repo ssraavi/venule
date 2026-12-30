@@ -2,7 +2,7 @@
 /// and putting it in place is up to the person.
 namespace venule
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 priv const NEWS_URL: str =
     "https://api.github.com/repos/ssraavi/venule/releases/latest"
 priv const NEWS_PLACE: str = "https://github.com/ssraavi/venule/releases/"

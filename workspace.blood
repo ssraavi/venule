@@ -1,7 +1,7 @@
 /// Venule, and the parts of Blood Browser that draw a web page.
 Workspace {
     members: [".", "third_party/page/*"]
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }

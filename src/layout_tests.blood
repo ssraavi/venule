@@ -291,17 +291,57 @@ test "every tab can be reached when not all of them fit" {
         assert r.s.tab == 3 && r.s.menu is .None && r.s.tabs_from is .None
 
         // Ctrl-Tab and Ctrl-PageUp, and round from the last to the first.
-        let ctrl = ui.Mods { cmd: true }
+        // Ctrl is Control on a Mac, and comes as Command elsewhere.
+        let ctrl = if venule.MAC { ui.Mods { ctrl: true } }
+            else { ui.Mods { cmd: true } }
+        let back = if venule.MAC { ui.Mods { ctrl: true, shift: true } }
+            else { ui.Mods { cmd: true, shift: true } }
         r.does(.Key { key: .Tab, mods: ctrl }, mut db)
         assert r.s.tab == 4
         r.does(.Key { key: .PageUp, mods: ctrl }, mut db)
-        r.does(.Key { key: .Tab, mods: ui.Mods { cmd: true, shift: true } }
-            mut db)
+        r.does(.Key { key: .Tab, mods: back }, mut db)
         assert r.s.tab == 2
         r.tell(.Tab(11), mut db)
         r.tell(.TabStep(1), mut db)
         assert r.s.tab == 0
         r.tell(.TabStep(-1), mut db)
         assert r.s.tab == 11
+    }
+}
+
+test "a new row takes all that is typed, letter by letter" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+        // The empty row of an environment, then of the query of a request.
+        r.tell(.NewEnvironment, mut db)
+        r.click(420.0, 163.0, mut db)
+        for text in ["t", "o", "k", "e", "n"] {
+            r.does(.Commit { text: text.clone() }, mut db)
+        }
+        dbg(r.s.rows(.Vars).len())
+        assert r.s.rows(.Vars)[0].key == "token"
+        // The second one gets a handle to drag it by as well.
+        r.click(420.0, 198.0, mut db)
+        for text in ["h", "o", "s", "t"] {
+            r.does(.Commit { text: text.clone() }, mut db)
+        }
+        assert r.s.rows(.Vars)[1].key == "host"
+        // The empty row has no menu.
+        r.tell(.KvMenu { list: .Vars, at: 2 }, mut db)
+        assert r.s.menu is .None
+        r.tell(.NewRequest, mut db)
+        r.click(420.0, 238.0, mut db)
+        for text in ["p", "a", "g", "e"] {
+            r.does(.Commit { text: text.clone() }, mut db)
+        }
+        dbg(r.s.rows(.Query).len())
+        assert r.s.rows(.Query)[0].key == "page"
     }
 }

@@ -285,7 +285,9 @@ fn row_list(s: App, mut v: ui.View<Msg>, list: Rows) {
             one_row(s, mut v, list, i, kv, real, grips)
             if real && s.menu == .KvRow(list, i) { kv_menu(s, mut v, list, i) }
         }
-        if real { v.on_right_click(.KvMenu { list, at: i }) }
+        // Also on the empty row, where it does nothing: a row that got this
+        // with its first letter would lose the keyboard.
+        v.on_right_click(.KvMenu { list, at: i })
     }
 }
 
