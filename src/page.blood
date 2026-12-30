@@ -1,0 +1,342 @@
+/// Draws the web page in a reply, as Blood Browser would, with what Venule
+/// keeps of it in third_party/page. Scripts don't run and nothing is asked of
+/// the network: what the page links to stays out. Pictures in it come from
+/// `data:` addresses.
+namespace venule
+
+/// Tells this program to draw a page, not to open a window.
+pub const PAGE_WORD: str = "--page"
+
+/// A page is laid out this tall, as a browser window would be.
+priv const VIEW_H: f32 = 720.0
+/// The most of a page that is drawn, in points. It is what Preview keeps.
+pub const PAGE_TALL: f32 = 4096.0
+/// How often fonts that a page needs are read and the page laid out again.
+priv const FONT_ROUNDS: u64 = 5
+priv const SIZE_PASSES: u64 = 6
+/// Font files larger than this aren't read whole to learn what they hold.
+priv const FONT_HEAD: u64 = 1_048_576
+priv const FONT_TAIL: u64 = 524_288
+
+/// A font file of the system, with what says whether it changed.
+struct FontFile { path: str, size: u64, mtime: i64 }
+
+/// The folders each system keeps fonts in.
+priv fn font_dirs() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    match std.os.target() {
+        .MacOs => [
+            "/System/Library/Fonts", "/Library/Fonts", "/Network/Library/Fonts"
+            std.path.join(home, "Library/Fonts")
+        ]
+        .Windows => {
+            let system = std.sys.Env.var("SystemRoot") ?? "C:/Windows"
+            let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+            let out: Vec<str> = [std.path.join(system, "Fonts")]
+            if !local.is_empty() {
+                out.push(std.path.join(local, "Microsoft/Windows/Fonts"))
+            }
+            out
+        }
+        _ => {
+            let data = std.sys.Env.var("XDG_DATA_HOME")
+                ?? std.path.join(home, ".local/share")
+            [
+                "/usr/share/fonts", "/usr/local/share/fonts"
+                std.path.join(home, ".fonts"), std.path.join(data, "fonts")
+            ]
+        }
+    }
+}
+
+priv fn is_font(name: str) -> bool {
+    let n = lowercase(name)
+    n.ends_with(".ttf") || n.ends_with(".otf") || n.ends_with(".ttc")
+        || n.ends_with(".otc") || n.ends_with(".dfont")
+}
+
+/// Every font file in the system's folders, in the order of their paths, as
+/// Blood Browser lists them, so that both choose the same faces.
+priv fn font_files() -> Vec<FontFile> needs { std.sys.Env, std.sys.Fs } {
+    let dirs = font_dirs()
+    let files: Vec<FontFile> = []
+    let seen: u64 = 0
+    while (try dirs.pop()).ok() is .Some(dir) && seen < 16384 {
+        seen += 1
+        let .Some(items) = (try std.sys.Fs.list(dir)).ok() else { continue }
+        for item in items {
+            if item.name.starts_with(".") { continue }
+            if item.kind is .File && !is_font(item.name) { continue }
+            let path = std.path.join(dir, item.name)
+            let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { continue }
+            if s.kind is .Dir { dirs.push(move path); continue }
+            if s.kind is .File && is_font(item.name) {
+                files.push(FontFile { path, size: s.len, mtime: s.modified.ns })
+            }
+        }
+    }
+    files.sort_by({ a, b => a.path.cmp(b.path) })
+    files
+}
+
+/// Reads the start and the end of a large font, which say what it holds.
+priv fn font_sample(f: FontFile) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let all: Option<Vec<u8>> = try std.sys.Fs.read(f.path)
+    let .Some(bytes) = all else { return .None }
+    if f.size <= FONT_HEAD + FONT_TAIL { return .Some(move bytes) }
+    let out: Vec<u8> = bytes.slice(0, FONT_HEAD)
+    for b in bytes.slice(bytes.len() - FONT_TAIL, bytes.len()) { out.push(b) }
+    .Some(out)
+}
+
+/// The fonts of the system. What each file holds is kept in `index`, so
+/// that only new and changed files are read again.
+pub fn system_fonts(index: str) -> fonts.FontDb
+    needs { std.sys.Env, std.sys.Fs }
+{
+    let db = fonts.FontDb.new()
+    let files = font_files()
+    let now: Map<str, (u64, i64)> = Map.new()
+    for f in files { now.insert(f.path.clone(), (f.size, f.mtime)) }
+    let saved: Vec<u8> = (try std.sys.Fs.read(index)).ok() ?? []
+    let known = db.load_index(saved, now)
+    if known == files.len() && !fonts.old_index(saved) { return db }
+    for f in files {
+        if db.has_file(f.path) { continue }
+        let .Some(bytes) = font_sample(f) else { continue }
+        let sampled = f.size > FONT_HEAD + FONT_TAIL
+        let head = if sampled { FONT_HEAD } else { 0 }
+        db.index_file(f.path, f.size, f.mtime, bytes, head)
+        if !db.has_file(f.path) && sampled {
+            if (try std.sys.Fs.read(f.path)).ok() is .Some(whole) {
+                db.index_file(f.path, f.size, f.mtime, whole)
+            }
+        }
+    }
+    // Without it, the next page only takes longer.
+    if (try std.sys.Fs.write(index, db.save_index())) is .Err(_) {}
+    db
+}
+
+/// Reads the fonts that the last layout chose but that aren't here yet.
+/// Says whether there were any.
+priv fn load_missing(mut db: fonts.FontDb) -> bool needs { std.sys.Fs } {
+    let more = false
+    for path in db.missing() {
+        let bytes: Vec<u8> = (try std.sys.Fs.read(path)).ok() ?? []
+        db.add_file(path, move bytes)
+        more = true
+    }
+    more
+}
+
+/// The style sheets in the page itself, in their order, for its media.
+priv fn page_sheets(doc: dom.Document, media: css.Media) -> Vec<css.Sheet> {
+    let out: Vec<css.Sheet> = []
+    for i in 0..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if !(node.kind is .Element) || node.name != base.atom.STYLE { continue }
+        if !(node.ns is .Html | .Svg) { continue }
+        let n = base.NodeId { ix: i.to_u32() }
+        let wanted = doc.attr(n, base.atom.MEDIA) ?? ""
+        if !wanted.is_empty() && !css.media_matches(media, wanted) { continue }
+        let text = ""
+        let at = node.first
+        while at.is_some() {
+            if doc.nodes[at.ix].kind is .Text { text.push(doc.nodes[at.ix].text) }
+            at = doc.nodes[at.ix].next
+        }
+        let sheet = css.parse_sheet(text, "")
+        sheet.owner = n
+        out.push(move sheet)
+    }
+    out
+}
+
+/// The pictures that the page holds in `data:` addresses, by element.
+priv fn page_pictures(doc: dom.Document, mut images: paint.Images)
+    -> Map<u32, layout.Replaced>
+{
+    let sizes: Map<u32, layout.Replaced> = Map.new()
+    for i in 0..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if !(node.kind is .Element) || node.name != base.atom.IMG { continue }
+        let n = base.NodeId { ix: i.to_u32() }
+        let src = doc.attr(n, base.atom.SRC) ?? ""
+        let .Some(bytes) = data_bytes(src) else { continue }
+        let p = paint.probe(move bytes)
+        if p is .Broken { continue }
+        sizes.insert(n.ix, p.natural())
+        images.add_node(n, move p)
+    }
+    sizes
+}
+
+/// What a `data:` address holds.
+pub fn data_bytes(address: str) -> Option<Vec<u8>> {
+    let a = address.trim().clone()
+    if !lowercase(a[0..std.num.min(a.len(), 5)]).starts_with("data:") {
+        return .None
+    }
+    let comma = a.find(",") ?? return .None
+    let head = lowercase(a[5..comma])
+    let body = a[comma + 1..a.len()].clone()
+    if head.ends_with(";base64") {
+        let text = body.replace(" ", "").replace("\n", "").replace("\r", "")
+        let bytes: Option<Vec<u8>> =
+            (try std.enc.base64_decode_vec(text, .Standard)).ok()
+        return move bytes
+    }
+    .Some(std.bytes.of_str(percent_decoded(body)))
+}
+
+priv fn percent_decoded(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' && i + 2 < text.len() {
+            let n: Option<u64> = try std.num.parse_u64_radix(text[i + 1..i + 3], 16)
+            if n is .Some(v) { out.push_byte(v.to_u8()); i += 3; continue }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What `draw_html` made: the top of the page, or the drawing in it.
+pub struct Drawn { bitmap: Bitmap, trouble: str = "" }
+
+/// Lays out and draws a page `width` points wide at `scale` dots a point, as
+/// Blood Browser does with its scripts off. Only the top `PAGE_TALL` points
+/// are drawn. With `drawing`, only the first SVG drawing in it is.
+pub fn draw_html(
+    bytes: [u8], charset: str, drawing: bool, width: f32, scale: f32,
+    mut db: fonts.FontDb,
+) -> Drawn needs { std.sys.Fs } {
+    let doc = markup.parse(bytes, markup.Options { charset: charset.clone() })
+    let view = base.Size { w: width, h: VIEW_H }
+    let media = css.Media {
+        width: view.w, height: view.h, resolution: scale, scripting: false
+    }
+    let engine = css.Engine.new(media)
+    engine.set_sheets(page_sheets(doc, media))
+    let styles = engine.style_all(mut doc)
+    let images = paint.Images.new()
+    let sizes = page_pictures(doc, mut images)
+    let opts = layout.Options { viewport: view, scale }
+    let tree = layout.run(doc, styles, mut db, sizes, opts)
+    for _round in 0..FONT_ROUNDS {
+        for pass in 0..SIZE_PASSES {
+            if pass + 1 < SIZE_PASSES && !styles.size_parents.is_empty() {
+                let metrics = layout.measure_size_parents(styles, mut db)
+                if engine.font_feedback(styles, metrics) {
+                    styles = engine.style_all(mut doc)
+                    continue
+                }
+            }
+            layout.resolve_font_lengths(mut styles, mut db)
+            tree = layout.run(doc, styles, mut db, sizes, opts)
+            if pass + 1 == SIZE_PASSES || styles.containers.is_empty() { break }
+            if !engine.feedback(container_sizes(tree, styles)) { break }
+            engine.restyle_sized(mut doc, mut styles)
+        }
+        // Paint gives every box a style, the page's own too.
+        if !tree.boxes.is_empty() && tree.boxes[0].style == layout.NONE
+            && !styles.pool.is_empty() {
+            tree.boxes[0].style = 0
+        }
+        if !load_missing(mut db) { break }
+    }
+    let clip = base.Rect {
+        x: 0.0, y: 0.0, w: std.num.max(view.w, tree.page.w)
+        h: std.num.max(view.h, tree.page.h)
+    }
+    if drawing {
+        let .Some(r) = drawing_rect(doc, tree) else {
+            return Drawn { bitmap: Bitmap { w: 0, h: 0, pixels: [] }
+                trouble: "There is no drawing in this reply" }
+        }
+        clip = r
+    }
+    let cut = clip.h > PAGE_TALL
+    if cut { clip.h = PAGE_TALL }
+    let o = paint.Options { clip, scale }
+    let cache = paint.Cache.new()
+    let b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
+    // Painting can be the first to need a font, for text in a picture.
+    if load_missing(mut db) {
+        cache = paint.Cache.new()
+        b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
+    }
+    paint.unpremultiply(mut b.px)
+    Drawn {
+        bitmap: Bitmap {
+            w: b.w.to_u64(), h: b.h.to_u64(), pixels: move b.px, cut
+        }
+    }
+}
+
+/// How large each container is, for its queries.
+priv fn container_sizes(tree: layout.Tree, styles: css.Styles)
+    -> Map<u32, base.Size>
+{
+    let out: Map<u32, base.Size> = Map.new()
+    for node in styles.containers {
+        let at = tree.of_node[node.ix]
+        if at == layout.NONE { continue }
+        let b = tree.boxes[at]
+        let w = b.client_width() - b.padding.l - b.padding.r
+        let h = b.h - b.border.t - b.border.b - b.padding.t - b.padding.b
+        let style = styles.pool[styles.of_node[node.ix]]
+        let vertical =
+            !(styles.texts[style.text].writing_mode is .HorizontalTb)
+        let both = style.container_type == 2
+        out.insert(node.ix, base.Size {
+            w: if both || !vertical { std.num.max(w, 0.0) } else { 0.0 }
+            h: if both || vertical { std.num.max(h, 0.0) } else { 0.0 }
+        })
+    }
+    out
+}
+
+/// Where the first SVG drawing is on the page.
+priv fn drawing_rect(doc: dom.Document, tree: layout.Tree)
+    -> Option<base.Rect>
+{
+    for i in 0..doc.nodes.len() {
+        let node = doc.nodes[i]
+        if !(node.kind is .Element) || !(node.ns is .Svg) { continue }
+        if i >= tree.of_node.len() || tree.of_node[i] == layout.NONE { continue }
+        let r = tree.page_rect(tree.of_node[i])
+        if r.w > 0.0 && r.h > 0.0 { return .Some(r) }
+    }
+    .None
+}
+
+/// Draws the page in the file at `words[0]` in a process of its own, and
+/// writes its dots to the file at `words[1]`. The first line out says how
+/// large it is: `w h cut`. Fonts are known from the file at `words[2]`.
+pub fn page_main(words: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    if words.len() < 5 { return 2 }
+    let page: Vec<u8> = (try std.sys.Fs.read(words[0])).ok() ?? return 3
+    let drawing = words[3] == "svg"
+    let charset = words[4].clone()
+    let db = system_fonts(words[2])
+    let d = draw_html(page, charset, drawing, PAGE_W.to_f32()
+        PAGE_SCALE.to_f32(), mut db)
+    if !d.trouble.is_empty() {
+        std.sys.Stdio.eprintln(d.trouble)
+        return 4
+    }
+    let b = d.bitmap
+    let done: Option<()> = try std.sys.Fs.write(words[1], b.pixels)
+    if done is .None { return 5 }
+    let cut = if b.cut { "1" } else { "0" }
+    let size = "${b.w} ${b.h} $cut\n"
+    let said: Option<()> = try std.sys.Stdio.write_out(std.bytes.of_str(size))
+    if said is .None { 6 } else { 0 }
+}

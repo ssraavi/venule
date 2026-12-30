@@ -206,27 +206,24 @@ test "Preview follows the reply" {
         r.tell(.Answer(.Shown), mut db)
         assert r.s.shown.table is .Some(t) && t.rows.len() == 2
 
-        // Without Blood Browser a page only says so. With it, it is drawn.
+        // A page is drawn by a process of our own.
         let page = venule.Reply {
             status: 200, head: "HTTP/1.1 200 OK\nContent-Type: text/html"
             body: std.bytes.of_str("<p>Hello")
         }
-        r.s.show_reply(page)
-        r.frame()
-        assert r.s.answer is .Shown && !r.s.shown.busy
-        r.s.browser = "/a/blood-browser"
         r.s.show_reply(page)
         assert r.s.shown.busy && r.s.shown.wanted
         r.s.page_drawn(venule.Reply {})
         r.frame()
         assert !r.s.shown.busy && !r.s.shown.trouble.is_empty()
 
-        // A page too long for one picture is drawn again, as far as is shown.
+        // Its dots come in a file, and the reply says their size.
         r.s.show_reply(page)
-        assert r.s.page_part() is .Whole
-        r.s.shown.wanted = false
-        r.s.page_drawn(venule.Reply { body: venule.sized_png(1800, 40_000) })
-        assert r.s.shown.busy && r.s.shown.wanted && r.s.page_part() is .Top
+        let px: Vec<u8> = Vec.filled<u8>(4 * 4 * 2, 255)
+        std.sys.Fs.write(r.s.drawn_path(), px)?
+        r.s.page_drawn(venule.Reply { body: std.bytes.of_str("4 2 0\n") })
+        assert !r.s.shown.busy && r.s.shown.trouble.is_empty()
+        assert r.s.shown.w == 2.0 && r.s.shown.h == 1.0 && !r.s.shown.cut
 
         // Plain text has nothing to preview, so its text shows.
         let text = venule.Reply {

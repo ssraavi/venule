@@ -11,9 +11,6 @@ priv const MAX_WIDE: u32 = 2400
 /// A page is drawn this wide, with two dots for each point.
 pub const PAGE_W: u64 = 900
 pub const PAGE_SCALE: u64 = 2
-/// What hasn't come by then, such as a picture from a server that doesn't
-/// answer, is left out of the page.
-priv const PAGE_MS: u64 = 5_000
 
 /// The most of a table that is shown.
 pub const TABLE_ROWS: u64 = 200
@@ -63,6 +60,13 @@ pub fn read_picture(bytes: [u8], page: bool) -> Bitmap fails { Refused } {
     let .Some(p) = move (move read).ok() else {
         fail Refused { why: "This picture can't be read" }
     }
+    fit_picture(move p, page)?
+}
+
+/// A picture made smaller to fit, or a page cut to its top.
+pub fn fit_picture(move p: image.Image, page: bool) -> Bitmap
+    fails { Refused }
+{
     if page && p.h > MAX_TALL {
         let size = p.w.to_u64() * MAX_TALL.to_u64() * 4
         return Bitmap {
@@ -337,78 +341,19 @@ priv fn tag_end(text: str, at: u64) -> u64 {
     text.len()
 }
 
-/// The address of a file, for a browser.
-pub fn file_address(path: str) -> str {
-    let out = std.bytes.Bytes.new()
-    out.push_str(if path.starts_with("/") { "file://" } else { "file:///" })
-    for b in std.bytes.of_str(path.replace("\\", "/")) {
-        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
-            || b >= '0' && b <= '9' || b == '/' || b == '.' || b == '-'
-            || b == '_' || b == '~' || b == ':'
-        if plain { out.push_byte(b); continue }
-        let digits = std.bytes.of_str("0123456789ABCDEF")
-        out.push_byte('%')
-        out.push_byte(digits[(b / 16).to_u64()])
-        out.push_byte(digits[(b % 16).to_u64()])
-    }
-    out.to_str() ?? ""
-}
+/// The files a page is drawn with: the page, where its dots go, and what
+/// each font holds, kept so that the next page is quicker to draw.
+pub struct PageFiles { page: str, out: str, fonts: str }
 
-/// Where Blood Browser is, which draws web pages without a window. An app
-/// that wasn't started from a terminal doesn't get the whole PATH, so this
-/// also looks where its installer and Homebrew put things.
-pub fn page_browser() -> str needs { std.sys.Env, std.sys.Fs } {
-    let name = if std.os.target() is .Windows { "blood-browser.exe" }
-        else { "blood-browser" }
-    let places: Vec<str> = []
-    let mark = if std.os.target() is .Windows { ";" } else { ":" }
-    for p in (std.sys.Env.var("PATH") ?? "").split(mark) {
-        // A folder without its whole path could be anywhere.
-        if p.starts_with("/") || p.contains(":\\") { places.push(p.clone()) }
-    }
-    let home = std.sys.home_dir() ?? ""
-    if !home.is_empty() { places.push(std.path.join(home, ".local/bin")) }
-    if !(std.os.target() is .Windows) {
-        places.push("/opt/homebrew/bin")
-        places.push("/usr/local/bin")
-    }
-    for p in places {
-        let path = std.path.join(p, name)
-        if std.sys.Fs.exists(path) ?? false { return path }
-    }
-    ""
-}
-
-/// How much of a page to draw: all of it, only its top, or the drawing in it.
-@derive(Copy, Eq)
-pub enum Draw { Whole, Top, Svg }
-
-/// Whether a picture has more dots than can be read, as a long page has.
-pub fn too_large(bytes: [u8]) -> bool {
-    let all = image.Caps { max_pixels: std.u64.MAX }
-    image.probe(bytes, image.Caps.default()) is .None
-        && image.probe(bytes, all) is .Some(_)
-}
-
-/// Starts to draw the page in the file at `path`. Its scripts don't run.
-/// The picture is the reply's body.
-pub fn Wire.draw_page(browser: str, path: str, how: Draw) -> Wire
+/// Starts to draw a page in a process of our own. The reply's body says the
+/// size of its dots.
+pub fn Wire.draw_page(own_path: str, files: PageFiles, drawing: bool) -> Wire
     needs { std.sys.Process } fails { std.sys.IoError }
 {
     let words: Vec<str> = [
-        browser.clone(), "screenshot", file_address(path), "--no-js"
-        "--width", "$PAGE_W", "--scale", "$PAGE_SCALE"
-        "--timeout-ms", "$PAGE_MS", "-o", "-"
+        own_path.clone(), PAGE_WORD, files.page.clone(), files.out.clone()
+        files.fonts.clone(), if drawing { "svg" } else { "page" }, ""
     ]
-    match how {
-        .Whole => words.push("--full-page")
-        // One point more than is kept, so that the page shows as cut.
-        .Top => {
-            words.push("--height")
-            words.push("${MAX_TALL.to_u64() / PAGE_SCALE + 1}")
-        }
-        .Svg => { words.push("--selector"); words.push("svg") }
-    }
     let child = std.sys.spawn_io(std.sys.argv_command(words),
         std.sys.SpawnOptions {
             stdin: .Null, stdout: .Capture, stderr: .Capture
@@ -419,4 +364,23 @@ pub fn Wire.draw_page(browser: str, path: str, how: Draw) -> Wire
         out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new()
         script: true
     }
+}
+
+/// The picture of a page that `draw_page` made: its size from the reply,
+/// and its dots from the file at `path`.
+pub fn read_drawn(r: Reply, path: str) -> Bitmap
+    needs { std.sys.Fs } fails { Refused }
+{
+    let words = std.text.from_utf8_lossy(r.body).trim().split(" ")
+    let no = Refused { why: "This page could not be drawn" }
+    if words.len() != 3 { fail no }
+    let w: Option<u64> = try std.num.parse_u64(words[0])
+    let h: Option<u64> = try std.num.parse_u64(words[1])
+    let (.Some(w), .Some(h)) = (w, h) else { fail no }
+    let px: Vec<u8> = (try std.sys.Fs.read(path)).ok() ?? []
+    if w == 0 || h == 0 || px.len() != w * h * 4 { fail no }
+    let p = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move px }
+    let b = fit_picture(move p, true)?
+    b.cut = b.cut || words[2] == "1"
+    b
 }

@@ -370,7 +370,11 @@ priv fn Engine.pages(mut e: Engine, mut s: App) -> bool
     }
     if !wanted { return false }
     if s.write_page() is .Some(path) {
-        match try venule.Wire.draw_page(s.browser, path, s.page_part()) {
+        let drawing = s.shown.sight is .Drawing
+        let files = venule.PageFiles {
+            page: path, out: s.drawn_path(), fonts: s.fonts_path()
+        }
+        match try venule.Wire.draw_page(e.own_path, files, drawing) {
             .Ok(w) => e.set_drawing(.Some(move w))
             .Err(_) => s.page_drawn(venule.Reply {})
         }

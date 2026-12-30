@@ -412,8 +412,6 @@ pub struct App {
     var_filter: str = ""
     hex: bool = false
     shown: Shown = Shown {}
-    /// Where Blood Browser is, or nothing.
-    browser: str = ""
 
     /// The conversation with an MCP server, its tools and its address.
     talking: venule.Talking = venule.Talking {}
