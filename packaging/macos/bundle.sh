@@ -10,7 +10,8 @@ blood build venule.app.main --opt z -o build/venule
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp build/venule "$app/Contents/MacOS/venule"
-cp packaging/macos/Venule.icns "$app/Contents/Resources/"
+cp packaging/macos/Venule.icns LICENSE THIRD_PARTY_LICENSES \
+    "$app/Contents/Resources/"
 sed "s/VERSION/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 echo "Made $app"
