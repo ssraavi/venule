@@ -1,0 +1,130 @@
+/// What went to the server: the headers that curl reports for each request
+/// it sends, a redirect and some sign-ins making more than one, and the body.
+namespace venule
+
+/// Stands for a secret in what is shown or given out.
+pub const HIDDEN: str = "(secret)"
+
+/// More of a body than this is cut off in the Sent tab.
+priv const SENT_BODY_MAX: u64 = 64_000
+
+/// Whether a header or field by this name tends to hold a secret.
+pub fn sounds_secret(name: str) -> bool {
+    let n = lowercase(name)
+    for word in ["auth", "cookie", "token", "secret", "key", "password"] {
+        if n.contains(word) { return true }
+    }
+    false
+}
+
+/// The text with each of these secrets in place of `HIDDEN`. Shorter ones
+/// would hide half of the text, so they stay.
+pub fn hide_known(text: str, secrets: Vec<str>) -> str {
+    let out = text.clone()
+    for one in secrets {
+        if one.len() >= 6 { out = out.replace(one, HIDDEN) }
+    }
+    out
+}
+
+/// Whether curl's `verbose` wrote this line, and not `dump-header` or
+/// `write-out`: `>` for what it sends, `<`, `*`, `{` and `}` for the rest.
+priv fn remark(line: str) -> bool {
+    for mark in ["> ", "< ", "* ", "{ ", "} "] {
+        if line.starts_with(mark) { return true }
+    }
+    line == ">" || line == "<"
+}
+
+/// Splits what curl wrote beside a reply into the headers of the requests it
+/// sent, an empty line after each, and the rest as it would be without
+/// `verbose`.
+pub fn split_sent(notes: str) -> (str, str) {
+    let sent = ""
+    let rest: Vec<str> = []
+    for line in notes.split("\n") {
+        if line.starts_with(">") {
+            let text = line.replace("\r", "")
+            if text.len() > 2 { sent.push(text[2..text.len()].trim_end()) }
+            sent.push("\n")
+        } else if !remark(line) {
+            rest.push(line.clone())
+        }
+    }
+    (sent, std.text.join(rest, "\n"))
+}
+
+/// The body that a call sends, as text to read.
+pub fn Call.body_note(c: Call) -> str {
+    let text = match c.payload {
+        .None => ""
+        .Text { text } => text.clone()
+        .File { path } => "The file $path"
+        .Multipart { fields } => {
+            let lines: Vec<str> = []
+            for kv in fields {
+                lines.push(if kv.file { "${kv.key}: the file ${kv.value}" }
+                    else { "${kv.key}: ${kv.value}" })
+            }
+            std.text.join(lines, "\n")
+        }
+    }
+    if text.len() <= SENT_BODY_MAX { return text }
+    let cut = text.floor_char_boundary(SENT_BODY_MAX)
+    "${text[0..cut]}\n(cut off, ${size_text(text.len())} in all)"
+}
+
+/// The requests as they went, for the Sent tab and the history: each with
+/// its headers, and the body after the one that carried it. The values of
+/// sign-ins, cookies and other secret-sounding headers are hidden, but the
+/// kind of sign-in and the names of cookies stay, and so does every known
+/// secret anywhere.
+pub fn sent_text(heads: str, body: str, secrets: Vec<str>) -> str {
+    let out = ""
+    let body_left = !body.is_empty()
+    for head in heads.split("\n\n") {
+        if head.trim().is_empty() { continue }
+        if !out.is_empty() { out.push("\n\n") }
+        let carries = false
+        let first = true
+        for line in head.trim().lines() {
+            if first { out.push(line); first = false; continue }
+            let colon = line.find(":") ?? line.len()
+            let name = line[0..colon].trim()
+            let value = if colon < line.len() { line[colon + 1..line.len()] }
+                else { "" }
+            let value = value.trim()
+            let low = lowercase(name)
+            if low == "content-length" { carries = value != "0" }
+            if low == "transfer-encoding" { carries = true }
+            out.push("\n$name: ${hidden_value(name, value)}")
+        }
+        if carries && body_left {
+            out.push("\n\n$body")
+            body_left = false
+        }
+    }
+    hide_known(out, secrets)
+}
+
+/// A header's value, with what signs in hidden.
+priv fn hidden_value(name: str, value: str) -> str {
+    if !sounds_secret(name) || value.is_empty() || value.starts_with("{{") {
+        return value.clone()
+    }
+    let low = lowercase(name)
+    if low == "cookie" {
+        let out: Vec<str> = []
+        for one in value.split(";") {
+            let eq = one.find("=") ?? one.len()
+            out.push(if eq < one.len() { "${one[0..eq].trim()}=$HIDDEN" }
+                else { HIDDEN.clone() })
+        }
+        return std.text.join(out, "; ")
+    }
+    if low == "authorization" || low == "proxy-authorization" {
+        let gap = value.find(" ") ?? value.len()
+        if gap < value.len() { return "${value[0..gap]} $HIDDEN" }
+    }
+    HIDDEN.clone()
+}

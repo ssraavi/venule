@@ -6,7 +6,6 @@ namespace venule.app
 /// More of a reply than this is left out.
 priv const REPLY_MAX: u64 = 60_000
 priv const LISTED_MAX: u64 = 500
-priv const HIDDEN: str = "(secret)"
 /// Where requests go that are for no collection in particular.
 priv const OWN_COLLECTION: str = "From AI"
 /// Stands for a secret while looking for one.
@@ -323,16 +322,7 @@ priv fn App.ai_requests(s: App, find: str) -> str {
 
 /// A value that names a variable is no secret itself.
 priv fn hush(mut text: str) {
-    if !text.is_empty() && !text.trim().starts_with("{{") { text = HIDDEN }
-}
-
-/// Whether a header by this name tends to hold a secret.
-priv fn sounds_secret(name: str) -> bool {
-    let n = venule.lowercase(name)
-    for word in ["auth", "cookie", "token", "secret", "key", "password"] {
-        if n.contains(word) { return true }
-    }
-    false
+    if !text.is_empty() && !text.trim().starts_with("{{") { text = venule.HIDDEN }
 }
 
 /// A request without its secrets.
@@ -343,15 +333,16 @@ priv fn hushed(r: venule.Request) -> venule.Request {
     hush(mut r.auth.password)
     hush(mut r.auth.refresh)
     for kv in mut r.headers {
-        if kv.secret || sounds_secret(kv.key) && !kv.value.contains("{{") {
+        let named = venule.sounds_secret(kv.key)
+        if kv.secret || named && !kv.value.contains("{{") {
             hush(mut kv.value)
         }
     }
     for kv in mut r.query {
-        if kv.secret || sounds_secret(kv.key) { hush(mut kv.value) }
+        if kv.secret || venule.sounds_secret(kv.key) { hush(mut kv.value) }
     }
     for kv in mut r.body.fields {
-        if kv.secret || sounds_secret(kv.key) { hush(mut kv.value) }
+        if kv.secret || venule.sounds_secret(kv.key) { hush(mut kv.value) }
     }
     r
 }
@@ -370,7 +361,7 @@ priv fn ai_vars(vars: Vec<venule.Kv>) -> Vec<AiVar> {
     let out: Vec<AiVar> = []
     for kv in vars {
         if !kv.live() { continue }
-        let value = if kv.secret { HIDDEN } else { kv.value.clone() }
+        let value = if kv.secret { venule.HIDDEN } else { kv.value.clone() }
         out.push(AiVar { name: kv.key.clone(), value })
     }
     out
@@ -424,16 +415,6 @@ fn App.secrets(s: App) -> Vec<str> {
     }
     for list in lists {
         for kv in list { if kv.secret { out.push(kv.value.clone()) } }
-    }
-    out
-}
-
-/// Text without the secrets in it. A server may send back what it got.
-priv fn without(text: str, secrets: Vec<str>) -> str {
-    let out = text.clone()
-    for one in secrets {
-        // Anything shorter would hide half of the text.
-        if one.len() >= 6 { out = out.replace(one, HIDDEN) }
     }
     out
 }
@@ -507,7 +488,7 @@ priv fn App.ai_send(
     note_outside(mut db)?
     let o = s.run.done[0].clone()
     let secrets = s.secrets()
-    let body = without(o.reply.text(), secrets)
+    let body = venule.hide_known(o.reply.text(), secrets)
     if o.reply.readable() is .None && !o.reply.body.is_empty() {
         let size = venule.size_text(o.reply.body.len())
         body = "(This isn't text. It has $size.)"
@@ -516,7 +497,7 @@ priv fn App.ai_send(
     if cut { body = body[0..body.floor_char_boundary(REPLY_MAX)].clone() }
     let tests: Vec<AiTest> = []
     for t in o.tests {
-        let error = without(t.error, secrets)
+        let error = venule.hide_known(t.error, secrets)
         tests.push(AiTest { name: t.name.clone(), ok: t.ok, error })
     }
     let error = if o.error.is_empty() { o.reply.error.clone() }
@@ -525,7 +506,8 @@ priv fn App.ai_send(
     std.json.encode(AiReply {
         name: o.name.clone(), sent_to: venule.host_of(s.run.call.url)
         status: o.reply.status, ms: o.reply.micros / 1000
-        error: without(error, secrets), headers: without(o.reply.head, secrets)
+        error: venule.hide_known(error, secrets)
+        headers: venule.hide_known(o.reply.head, secrets)
         body, cut, tests
     })
 }
@@ -572,7 +554,7 @@ priv fn App.ai_run(
     note_outside(mut db)?
     s.results = s.run.done.clone()
     let text = "${s.run_text()}\n${venule.run_json(s.results)}"
-    without(text, s.secrets())
+    venule.hide_known(text, s.secrets())
 }
 
 /// Whether text would have a secret in it, with any of the environments.

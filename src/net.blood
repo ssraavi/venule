@@ -21,6 +21,11 @@ pub struct Reply {
     head: str = ""
     body: Vec<u8> = []
     times: Times = Times {}
+    /// The headers of each request that curl sent, and the body that the
+    /// call had. In the window and the history, `sent` holds them both, with
+    /// the secrets hidden (`sent_text`), and `sent_body` is empty.
+    sent: str = ""
+    sent_body: str = ""
 }
 
 /// When each part of a call was over, in microseconds from its start. All
@@ -67,6 +72,8 @@ pub linear struct Wire {
     err: std.bytes.Bytes
     script: bool = false
     live: bool = false
+    /// The body of the call, for the Sent tab.
+    body_note: str = ""
 }
 
 /// Starts a call and goes on. The settings go through a pipe, because other
@@ -84,7 +91,7 @@ pub fn Wire.start(c: Call) -> Wire
     let w = Wire {
         child: move child
         out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new()
-        live: c.live()
+        live: c.live(), body_note: c.body_note()
     }
     // If curl has already given up, its message says why.
     let text = std.bytes.of_str(c.curl_config())
@@ -125,7 +132,8 @@ pub fn Wire.is_live(w: Wire) -> bool {
 pub fn Wire.size(w: Wire) -> u64 { w.out.len() }
 pub fn Wire.body_so_far(w: Wire) -> [u8] { w.out.view_of() }
 pub fn Wire.head_so_far(w: Wire) -> str {
-    std.text.from_utf8_lossy(w.err).replace("\r", "").trim()
+    let (_, rest) = split_sent(std.text.from_utf8_lossy(w.err))
+    rest.replace("\r", "").trim()
 }
 
 /// Whether the reply is a stream of events with no set end.
@@ -177,7 +185,7 @@ pub fn Wire.drop(move w: Wire) needs { std.sys.Process } {
 
 /// The reply, once `pump` has said that it is complete.
 pub fn Wire.finish(move w: Wire) -> Reply needs { std.sys.Process } {
-    let Wire { child, out, err, script, .. } = move w
+    let Wire { child, out, err, script, body_note, .. } = move w
     if out.len() > MAX_REPLY {
         std.sys.IoChild.abort(move child)
         return Reply { error: "The reply is larger than 256 MB" }
@@ -192,7 +200,9 @@ pub fn Wire.finish(move w: Wire) -> Reply needs { std.sys.Process } {
     let notes = std.text.from_utf8_lossy(err)
     let body = std.bytes.Bytes.into_vec(move out)
     if WINDOWS { notes = take_headers(notes, mut body) }
-    Reply.of(ok, notes, move body)
+    let r = Reply.of(ok, notes, move body)
+    r.sent_body = body_note
+    r
 }
 
 /// What curl is told to do, in the form of its settings file.
@@ -205,6 +215,8 @@ pub fn Call.curl_config(c: Call) -> str {
         out.push("max-time = ${c.options.timeout_s}\n")
     }
     if !c.options.verify { out.push("insecure\n") }
+    // For the Sent tab: curl reports the headers of each request it sends.
+    out.push("verbose\n")
     // Windows has no name for the second stream, so the headers go in
     // front of the body there.
     let head = if WINDOWS { "-" } else { "/dev/stderr" }
@@ -336,9 +348,10 @@ priv fn micros_of(seconds: str) -> i64 {
 /// Reads what curl wrote beside the body: the headers, a message if it
 /// failed, and a last line with the status, seconds and size of the headers.
 pub fn Reply.of(ok: bool, notes: str, move body: Vec<u8>) -> Reply {
-    let lines = notes.split("\n")
+    let (sent, rest) = split_sent(notes)
+    let lines = rest.split("\n")
     let last = lines[lines.len() - 1].split(" ")
-    let r = Reply {}
+    let r = Reply { sent }
     if last.len() >= 3 {
         let status: Option<i64> = try std.num.parse_i64(last[0])
         r.status = status ?? 0

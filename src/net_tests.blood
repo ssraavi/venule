@@ -124,3 +124,34 @@ test "a reply is read in the charset that the server names" {
     assert charset_of("text/plain; Charset=UTF-8; x=1") == "utf-8"
     assert charset_of("text/plain").is_empty()
 }
+
+test "what curl sent is kept apart from the reply" {
+    let notes = "* Connected\n> GET /moved HTTP/1.1\r\n> Host: a.test\r\n"
+    notes.push("> Authorization: Bearer abc123\r\n>\r\n< HTTP/1.1 302\r\n")
+    notes.push("HTTP/1.1 302 Found\r\nLocation: /after\r\n\r\n")
+    notes.push("> GET /after HTTP/1.1\r\n> Host: a.test\r\n>\r\n")
+    notes.push("{ [5 bytes data]\nHTTP/1.1 200 OK\r\nA: 1\r\n\r\n\n200 0.25 90")
+    let r = Reply.of(true, notes, [])
+    assert r.status == 200 && r.head.starts_with("HTTP/1.1 200 OK\nA: 1")
+    assert !r.head.contains("Host") && !r.head.contains("* ")
+    let shown = sent_text(r.sent, "", [])
+    assert shown.starts_with("GET /moved HTTP/1.1\nHost: a.test\n")
+    assert shown.contains("Authorization: Bearer (secret)")
+    assert shown.contains("\n\nGET /after HTTP/1.1") && !shown.contains("abc")
+}
+
+test "the Sent tab hides secrets and shows the body once" {
+    let heads = "POST /x?key=sk-123456 HTTP/1.1\nCookie: a=1; b=2\n"
+    heads.push("X-Api-Key: k\nContent-Length: 9\nAccept: */*\n\n")
+    let shown = sent_text(heads, "pw=sk-123456", ["sk-123456"])
+    assert shown.starts_with("POST /x?key=(secret) HTTP/1.1")
+    assert shown.contains("Cookie: a=(secret); b=(secret)")
+    assert shown.contains("X-Api-Key: (secret)\n")
+    assert shown.contains("Accept: */*") && shown.ends_with("\n\npw=(secret)")
+    let parts: Payload = .Multipart {
+        fields: [Kv.of("a", "1"), Kv { file: true, ..Kv.of("f", "/t/x") }]
+    }
+    let c = Call { payload: move parts }
+    assert c.body_note() == "a: 1\nf: the file /t/x"
+    assert Call {}.body_note().is_empty()
+}

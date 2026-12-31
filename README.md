@@ -69,7 +69,9 @@ tar xzf venule-0.3.0-linux-x64.tar.gz
 - **Replies:** readable JSON, filters, hex, how long each part of the call
   took, and web pages in your browser with their scripts turned off. Text is
   read in the charset that the server names, such as `windows-1251`,
-  `Shift_JIS`, `GBK` or UTF-16, and Save keeps the bytes as they came.
+  `Shift_JIS`, `GBK` or UTF-16, and Save keeps the bytes as they came. Sent
+  shows each request as it went, after a redirect too, with its variables,
+  sign-in and cookies filled in and its secrets hidden.
 - **Mock servers** on your computer, from a folder or from scratch
 - **Workspace settings:** a proxy, a client certificate, headers for every
   request and cookies

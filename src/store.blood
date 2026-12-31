@@ -3,7 +3,7 @@
 namespace venule
 
 /// Each entry moves the schema up by one version. Only ever add to the end.
-priv const MIGRATIONS: [str; 5] = [
+priv const MIGRATIONS: [str; 6] = [
     """
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE workspaces (
@@ -70,6 +70,9 @@ priv const MIGRATIONS: [str; 5] = [
     """
     ALTER TABLE requests ADD COLUMN key TEXT NOT NULL DEFAULT '';
     CREATE INDEX requests_key ON requests(key) WHERE key <> '';
+    """
+    """
+    ALTER TABLE history ADD COLUMN sent TEXT NOT NULL DEFAULT '';
     """,
 ]
 
@@ -734,13 +737,13 @@ pub fn Store.add_visit(
     let body: bsqlite.OwnedVal = if reply.body.len() > HISTORY_BODY { .Null }
         else { bsqlite.OwnedVal.blob(reply.body) }
     let sql = "INSERT INTO history(workspace_id, method, url, status, "
-    sql.push("micros, at, request, error, head, body, times) ")
-    sql.push("VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    sql.push("micros, at, request, error, head, body, times, sent) ")
+    sql.push("VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     let id = s.insert(sql, [
         num(workspace), txt(r.method), txt(r.url), num(reply.status)
         num(reply.micros), num(at), txt(std.json.encode(plain))
         txt(reply.error), txt(reply.head), move body
-        txt(std.json.encode(reply.times))
+        txt(std.json.encode(reply.times)), txt(reply.sent)
     ])?
     let old = "DELETE FROM history WHERE workspace_id = ? AND id <= "
     old.push("(SELECT id FROM history WHERE workspace_id = ? ")
@@ -770,14 +773,15 @@ pub fn Store.visits(mut s: Store, workspace: i64) -> Vec<Visit>
 pub fn Store.visit(mut s: Store, id: i64) -> (Request, Reply)
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let sql = "SELECT request, status, micros, error, head, body, times "
-    sql.push("FROM history WHERE id = ?")
+    let sql = "SELECT request, status, micros, error, head, body, times, "
+    sql.push("sent FROM history WHERE id = ?")
     let rows = s.db.query_params(sql, [num(id)])?
     let read: Option<Request> =
         try std.json.decode<Request>(text_at(rows, 0, 0))
     let reply = Reply {
         status: int_at(rows, 0, 1), micros: int_at(rows, 0, 2)
         error: text_at(rows, 0, 3), head: text_at(rows, 0, 4)
+        sent: text_at(rows, 0, 7)
     }
     let times: Option<Times> = try std.json.decode<Times>(text_at(rows, 0, 6))
     reply.times = times ?? Times {}

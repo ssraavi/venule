@@ -51,6 +51,7 @@ fn request_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
             ("r", "Response", a is .Reply || a is .Shown && plain
                 .Answer(.Reply))
             ("h", "Headers", a is .Head, .Answer(.Head))
+            ("o", "Sent", a is .Sent, .Answer(.Sent))
             ("t", tests, a is .Checks, .Answer(.Checks))
             ("c", "Code", a is .Snippet, .Answer(.Snippet))
         ]
@@ -801,6 +802,10 @@ priv fn answer(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         return
     }
     if s.answer is .Checks { checks(s, mut v, w, h); return }
+    if s.answer is .Sent && s.outgoing.text.is_empty() {
+        note(mut v, "What was sent shows after the next send.")
+        return
+    }
     if s.answer is .Shown && !(s.shown.sight is .None) {
         preview(s, mut v, w, h)
         return
