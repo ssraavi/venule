@@ -1,6 +1,7 @@
 /// A text editor in a fixed-width font. It holds the headers, the body and the
 /// reply.
-/// Offsets are bytes. A row is a line, and a column is one character's width.
+/// Offsets are bytes. A row is a line, or a part of a long line when lines
+/// wrap, and a column is one character's width.
 namespace venule
 
 pub const LINE_H: f32 = 18.0
@@ -10,6 +11,8 @@ priv const UNDO_BYTES: u64 = 4_194_304
 /// A line longer than this isn't coloured, so that one huge line can't slow
 /// the window.
 priv const COLOR_MAX: u64 = 20_000
+/// Longer text doesn't wrap, as every change would lay all of it out again.
+priv const WRAP_MAX: u64 = 4_000_000
 
 @derive(Copy, Eq)
 pub enum Typing { None, Typed, Erased }
@@ -20,8 +23,14 @@ pub struct Code {
     text: str = ""
     lang: str = ""
     editable: bool = true
-    /// Where each line starts.
+    /// Where each row starts.
     starts: Vec<u64> = [0]
+    /// The columns that rows wrap at, or 0 when they don't.
+    wrap_at: u64 = 0
+    /// When rows wrap, the line that each row is part of, counted from 0,
+    /// and where that line starts.
+    lines: Vec<u64> = []
+    heads: Vec<u64> = []
     /// The width of the widest line.
     cols: u64 = 0
     ascii: bool = true
@@ -51,9 +60,18 @@ pub enum Act {
     Focus { on: bool }
 }
 
-/// The size of a pane and of one character in it, in points.
+/// The size of a pane and of one character in it, in points, and whether
+/// its long lines wrap.
 @derive(Copy, Eq)
-pub struct Pane { w: f32 = 400.0, h: f32 = 300.0, cw: f32 = 7.5 }
+pub struct Pane {
+    w: f32 = 400.0, h: f32 = 300.0, cw: f32 = 7.5, wrap: bool = false
+}
+
+/// The columns that a pane's rows wrap at for this text, or 0.
+pub fn Pane.wrap_for(p: Pane, c: Code) -> u64 {
+    if !p.wrap || c.text.len() > WRAP_MAX { return 0 }
+    std.num.max(std.num.max((p.w - GUTTER - PAD) / p.cw, 0.0).to_u64(), 8)
+}
 
 pub fn Code.of(text: str, lang: str, editable: bool) -> Code {
     let c = Code { text: text.clone(), lang: lang.clone(), editable }
@@ -83,28 +101,102 @@ fn text_cols(s: view str) -> u64 {
 
 priv fn Code.index(mut c: Code) {
     c.revision += 1
-    c.starts.clear()
-    c.starts.push(0)
+    c.lay_out()
+}
+
+/// Wraps the rows at the pane's width, if it asks for that, and lays them out
+/// again when that width changed.
+pub fn Code.fit(mut c: Code, p: Pane) {
+    let at = p.wrap_for(c)
+    if at == c.wrap_at { return }
+    c.wrap_at = at
+    c.left = 0.0
+    c.lay_out()
+}
+
+/// Finds where each row starts: at each line, and where a long line wraps.
+priv fn Code.lay_out(mut c: Code) {
+    let starts: Vec<u64> = [0]
     c.ascii = true
     for i in 0..c.text.len() {
         let b = c.text.byte(i)
-        if b == 10 { c.starts.push(i + 1) }
+        if b == 10 { starts.push(i + 1) }
         if b >= 128 || b == 9 { c.ascii = false }
     }
+    c.lines.clear()
+    c.heads.clear()
     c.cols = 0
-    for row in 0..c.starts.len() {
-        let (a, b) = c.line(row)
-        c.cols = std.num.max(c.cols, if c.ascii { b - a }
-            else { text_cols(c.text[a..b]) })
+    if c.wrap_at == 0 {
+        c.starts = move starts
+        for row in 0..c.starts.len() {
+            let (a, b) = c.line(row)
+            c.cols = std.num.max(c.cols, c.cols_in(a, b))
+        }
+        return
+    }
+    c.starts.clear()
+    for n in 0..starts.len() {
+        let a = starts[n]
+        let b = if n + 1 < starts.len() { starts[n + 1] - 1 }
+            else { c.text.len() }
+        let at = a
+        while true {
+            c.starts.push(at)
+            c.lines.push(n)
+            c.heads.push(a)
+            let end = c.wrap_end(at, b)
+            c.cols = std.num.max(c.cols, c.cols_in(at, end))
+            if end >= b { break }
+            at = end
+        }
     }
 }
 
-/// The start and end of a line, without its line break.
+priv fn Code.cols_in(c: Code, a: u64, b: u64) -> u64 {
+    if c.ascii { b - a } else { text_cols(c.text[a..b]) }
+}
+
+/// Where the row that starts at `at` ends, in a line that ends at `b`: after
+/// the last space that fits, or where the columns run out.
+priv fn Code.wrap_end(c: Code, at: u64, b: u64) -> u64 {
+    let room = c.wrap_at
+    let seen: u64 = 0
+    let space: u64 = 0
+    let i = at
+    while i < b {
+        let next = if c.ascii { i + 1 } else { c.text.next_grapheme(i) }
+        let wide = if c.ascii { 1 } else { text_cols(c.text[i..next]) }
+        if seen + wide > room && i > at {
+            return if space > at + room / 2 { space } else { i }
+        }
+        seen += wide
+        if c.text.byte(i) == 32 { space = next }
+        i = next
+    }
+    b
+}
+
+/// The line that a row is part of, counted from 0, and whether the row is
+/// its first.
+pub fn Code.line_of(c: Code, row: u64) -> (u64, bool) {
+    if c.lines.is_empty() { return (row, true) }
+    (c.lines[row], c.heads[row] == c.starts[row])
+}
+
+/// The start and end of the whole line that a row is part of.
+priv fn Code.whole(c: Code, row: u64) -> (u64, u64) {
+    let a = if c.heads.is_empty() { c.starts[row] } else { c.heads[row] }
+    let n = c.text[a..c.text.len()].find("\n") ?? (c.text.len() - a)
+    (a, a + n)
+}
+
+/// The start and end of a row, without its line break.
 pub fn Code.line(c: Code, row: u64) -> (u64, u64) {
     let a = c.starts[row]
-    let b = if row + 1 < c.starts.len() { c.starts[row + 1] - 1 }
-        else { c.text.len() }
-    (a, b)
+    if row + 1 >= c.starts.len() { return (a, c.text.len()) }
+    let next = c.starts[row + 1]
+    let broke = next > a && c.text.byte(next - 1) == 10
+    (a, if broke { next - 1 } else { next })
 }
 
 pub fn Code.row_of(c: Code, at: u64) -> u64 {
@@ -266,6 +358,7 @@ priv fn Code.reveal(mut c: Code, p: Pane) {
 
 /// Does what was asked. Copying and pasting are up to the app.
 pub fn Code.act(mut c: Code, a: Act, p: Pane) {
+    c.fit(p)
     match a {
         .Wheel { dx, dy } => {
             c.top += dy
@@ -294,7 +387,7 @@ pub fn Code.act(mut c: Code, a: Act, p: Pane) {
                     && word_byte(c.text.byte(at - 1)) {
                     c.anchor = c.word_left(at) }
             } else if clicks >= 3 {
-                let (from_, to) = c.line(c.row_of(at))
+                let (from_, to) = c.whole(c.row_of(at))
                 c.anchor = from_
                 c.caret = to
             }
@@ -370,11 +463,26 @@ priv fn Code.press(mut c: Code, key: ui.KeyIn, mods: ui.Mods, p: Pane) {
     }
 }
 
-/// Splits a line into coloured parts, from the line's start.
+/// Splits a row into coloured parts, from the row's start. A row that wraps
+/// is coloured as part of its whole line.
 pub fn Code.color(c: Code, row: u64, mut out: Vec<syntax.Span>) {
     out.clear()
     let (a, b) = c.line(row)
     if a == b { return }
+    let (head, end) = c.whole(row)
+    if head == a && end == b { c.color_part(a, b, mut out); return }
+    let all: Vec<syntax.Span> = []
+    c.color_part(head, end, mut all)
+    for sp in all {
+        let l = std.num.max(sp.start + head, a)
+        let r = std.num.min(sp.end + head, b)
+        if l < r {
+            out.push(syntax.Span { start: l - a, end: r - a, tone: sp.tone })
+        }
+    }
+}
+
+priv fn Code.color_part(c: Code, a: u64, b: u64, mut out: Vec<syntax.Span>) {
     let n = b - a
     if n > COLOR_MAX || c.lang.is_empty() {
         out.push(syntax.Span { start: 0, end: n, tone: .Plain })

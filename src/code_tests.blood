@@ -70,3 +70,35 @@ test "scrolling stops at the edges and follows the caret" {
     c.act(.Key { key: .End, mods: CMD }, p)
     assert c.top == 101.0 * LINE_H + 12.0 - 180.0
 }
+
+test "long lines wrap at the pane's width and keep their numbers" {
+    let c = Code.of("aaaa bbbb cccc\nshort\n0123456789012", "", true)
+    let p = Pane { w: GUTTER + PAD + 75.0, cw: 7.5, wrap: true }
+    c.fit(p)
+    assert c.wrap_at == 10 && c.starts.len() == 5
+    // After the last space that fits, or where the columns run out.
+    assert c.line(0) == (0, 10) && c.line(1) == (10, 14)
+    assert c.line(3) == (21, 31) && c.line(4) == (31, 34)
+    assert c.line_of(1) == (0, false) && c.line_of(2) == (1, true)
+    assert c.line_of(4) == (2, false)
+    c.act(.Press { row: 1.0, col: 2.0, clicks: 1, extend: false }, p)
+    assert c.caret == 12
+    // Three clicks take the whole line, not only its row.
+    c.act(.Press { row: 1.0, col: 0.0, clicks: 3, extend: false }, p)
+    assert c.selection() == (0, 14)
+    // Laid out again, a line is one row.
+    c.fit(Pane { wrap: false })
+    assert c.starts.len() == 3 && c.line(0) == (0, 14)
+}
+
+test "JSON is indented by spaces or by tabs, as chosen" {
+    let text = "{\"a\":[1,{\"b\":\"x  y\"}]}"
+    assert pretty_json(text, 4)?.contains("\n    \"a\"")
+    let tabbed = pretty_json(text, 0)?
+    assert tabbed.contains("\n\t\"a\"") && tabbed.contains("\n\t\t\t\"b\"")
+    assert tabbed.contains("\"x  y\"")
+    let r = Reply {
+        head: "Content-Type: application/json", body: std.bytes.of_str(text)
+    }
+    assert r.readable_in(0) is .Some((shown, "json")) && shown == tabbed
+}

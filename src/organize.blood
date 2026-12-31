@@ -623,6 +623,13 @@ pub const UNDO_LABELS: [str; 3] = [
     "Until next page", "10 seconds", "30 seconds"
 ]
 
+/// How far JSON is indented, in spaces, where 0 is a tab, and in words.
+pub const INDENTS: [u64; 3] = [2, 4, 0]
+pub const INDENT_LABELS: [str; 3] = ["2 spaces", "4 spaces", "A tab"]
+
+/// Where the indent is in `INDENTS`.
+fn App.indent_at(s: App) -> u64 { venule.index_in(INDENTS, s.indent) }
+
 /// Where the time Undo stays is in `UNDO_SECONDS`.
 fn App.undo_at(s: App) -> u64 {
     for i in 0..UNDO_SECONDS.len() {

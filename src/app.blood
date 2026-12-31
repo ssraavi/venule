@@ -55,6 +55,8 @@ pub enum Menu {
     KvRow(Rows, u64)
     /// How long Undo stays.
     UndoFor
+    /// How far JSON is indented.
+    Indent
 }
 
 /// Where the menu of a pane was asked for, in the pane.
@@ -141,6 +143,8 @@ pub enum Flag {
     InQuery, Follow, Verify, Cookies, SyncLive, Bail, Hex, Split, News
     /// Whether AI tools may save requests that use the workspace's secrets.
     AiSecrets
+    /// Whether long lines wrap in the text panes.
+    Wrap
 }
 
 pub enum Msg {
@@ -374,6 +378,10 @@ pub struct App {
     move_folders: Vec<venule.FolderRow> = []
     /// How big text is, and how much of the page the request takes.
     text_size: f32 = 1.0
+    /// Whether long lines wrap in the text panes, and the spaces that JSON
+    /// is indented by, where 0 is a tab.
+    wrap: bool = false
+    indent: u64 = 2
     /// What the window's look is set to, whether it is light, and the
     /// setting that was last looked at, if any.
     theme: Theme = .Dark

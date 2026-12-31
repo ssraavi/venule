@@ -361,7 +361,9 @@ fn App.keep_look(s: App, mut db: venule.Store)
     let rail = if s.narrow { "1" } else { "0" }
     let theme = s.theme_at()
     let undo = s.undo_at()
-    db.set_setting("look", "$part $size $rail $theme $undo")?
+    let wrap = if s.wrap { "1" } else { "0" }
+    let indent = s.indent_at()
+    db.set_setting("look", "$part $size $rail $theme $undo $wrap $indent")?
 }
 
 pub fn App.size_label(s: App) -> str {
@@ -387,6 +389,10 @@ fn App.read_look(mut s: App, saved: str) {
     if undo is .Some(i) && i < UNDO_SECONDS.len() {
         s.undo_for = UNDO_SECONDS[i]
     }
+    if parts.len() < 7 { return }
+    s.wrap = parts[5] == "1"
+    let indent: Option<u64> = try std.num.parse_u64(parts[6])
+    if indent is .Some(i) && i < INDENTS.len() { s.indent = INDENTS[i] }
 }
 
 /// Where the theme is in `THEMES`.

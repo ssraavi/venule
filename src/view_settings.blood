@@ -44,6 +44,18 @@ fn app_page(s: App, mut v: ui.View<Msg>) {
             let at = s.undo_at()
             choice(mut v, "undo", 170.0, UNDO_LABELS, .Some(at), s, .UndoFor)
         }
+        v.row("indent", setting_line()) { mut v =>
+            setting_name(mut v, "JSON indent")
+            let at = s.indent_at()
+            let labels = INDENT_LABELS
+            choice(mut v, "indent", 170.0, labels, .Some(at), s, .Indent)
+            say(mut v, "how", "in replies that Venule lays out", QUIET)
+        }
+        v.row("wrap", setting_line()) { mut v =>
+            setting_name(mut v, "Long lines")
+            check_line(s, mut v, "wrap", "Wrap them in text panes", s.wrap,
+                .Flag(.Wrap))
+        }
         v.row("history", setting_line()) { mut v =>
             setting_name(mut v, "History keeps")
             let at = venule.index_in(venule.KEEP, s.kept)
