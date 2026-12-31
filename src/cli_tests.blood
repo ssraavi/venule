@@ -18,7 +18,7 @@ test "the command line reads its words, and asks for help" {
 }
 
 test "a database that can't be opened says where and why" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, venule.Sqlite } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         // A file where its folder should be can't be written into.
@@ -37,7 +37,7 @@ test "a database that can't be opened says where and why" {
 test "a dry run sends nothing, and keeps to a folder and methods" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let db = venule.Store.open_memory()?
         defer venule.Store.close(move db)

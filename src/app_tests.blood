@@ -26,8 +26,8 @@ fn Rig.frame(mut r: Rig) {
 
 fn Rig.tell(mut r: Rig, move msg: Msg, mut db: venule.Store)
     needs {
-        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
-        std.sys.Random
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+        venule.Sqlite
     }
 {
     let cmds = ui.Cmds.new<Msg>()
@@ -37,8 +37,8 @@ fn Rig.tell(mut r: Rig, move msg: Msg, mut db: venule.Store)
 
 fn Rig.does(mut r: Rig, ev: ui.Input, mut db: venule.Store)
     needs {
-        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
-        std.sys.Random
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+        venule.Sqlite
     }
 {
     let said = Said { app: std.mem.replace(mut r.s, App {}) }
@@ -54,8 +54,8 @@ fn Rig.does(mut r: Rig, ev: ui.Input, mut db: venule.Store)
 
 fn Rig.click(mut r: Rig, x: f32, y: f32, mut db: venule.Store)
     needs {
-        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
-        std.sys.Random
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+        venule.Sqlite
     }
 {
     r.does(.Move { x, y }, mut db)
@@ -66,7 +66,7 @@ fn Rig.click(mut r: Rig, x: f32, y: f32, mut db: venule.Store)
 test "requests are edited, saved, found and deleted" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -110,7 +110,7 @@ test "requests are edited, saved, found and deleted" {
 test "variables and sign-ins come from the nearest place" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -183,7 +183,7 @@ test "variables and sign-ins come from the nearest place" {
 test "a workspace keeps to itself, and the last one stays" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -211,7 +211,7 @@ test "a workspace keeps to itself, and the last one stays" {
 test "tabs keep what is in them, also after a restart" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -257,7 +257,7 @@ test "tabs keep what is in them, also after a restart" {
 test "the other pages work" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -353,7 +353,7 @@ test "the other pages work" {
 test "a row's menu opens on it, and acts on that row" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -412,7 +412,7 @@ test "a row's menu opens on it, and acts on that row" {
 test "folders fold all at once, or everything below one" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -450,7 +450,7 @@ test "folders fold all at once, or everything below one" {
 test "tabs and panes have menus that do what their keys and buttons do" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -522,7 +522,7 @@ test "tabs and panes have menus that do what their keys and buttons do" {
 test "requests, folders and collections move, also to another workspace" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -598,7 +598,7 @@ test "requests, folders and collections move, also to another workspace" {
 test "variables move, copy and filter, and environments copy" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -681,7 +681,7 @@ priv fn var_names(s: App) -> Vec<str> {
 test "what is deleted can come back" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -750,7 +750,7 @@ test "what is deleted can come back" {
 test "search results say which folder they are in, and show it" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -798,7 +798,7 @@ priv fn same(a: ui.Color, b: ui.Color) -> bool {
 test "the theme is kept, and a light window has the light palette" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -872,7 +872,7 @@ priv fn drag_msgs(at: u64, dy: f32) -> Vec<Msg> {
 test "rows move by their handle" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -905,7 +905,7 @@ test "rows move by their handle" {
 test "a pasted curl command names no file" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)

@@ -30,7 +30,7 @@ fn App.follow(mut s: App, page: Page) {
 
 /// Goes to a part of the rail. A page of another part makes way.
 fn App.use_panel(mut s: App, p: Panel, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.palette = .None
     let home = s.page.home()
@@ -338,7 +338,7 @@ fn App.deed_at(s: App, menu: Menu, line: u64) -> Option<Msg> {
 fn App.drag_split(
     mut s: App, kind: ui.DragKind, dy: f32, upper: f32, whole: f32,
     mut db: venule.Store,
-) needs { std.sys.Fs } fails { bsqlite.Error } {
+) needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error } {
     match kind {
         .Start => s.split_from = .Some(upper)
         .Move => if s.split_from is .Some(from_) && whole > 0.0 {
@@ -354,7 +354,7 @@ fn held(split: f32) -> f32 { std.num.clamp(split, 0.15, 0.85) }
 
 /// Notes how the window looks, for the next start.
 fn App.keep_look(s: App, mut db: venule.Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error }
 {
     let part = std.f32.round(s.split * 100.0).to_u64()
     let size = venule.index_in(TEXT_LABELS, s.size_label())

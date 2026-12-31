@@ -25,7 +25,7 @@ pub fn main() -> u8 fails { std.sys.IoError, bsqlite.Error } {
     let status: u8 = 0
     provide {
         std.sys.Host, ui.WindowHost, ui.desktop.KeychainSys, venule.Native
-        ui.desktop.CredentialHost.Live, venule.Vault.System
+        ui.desktop.CredentialHost.Live, venule.Vault.System, venule.Sqlite
     } {
         let words = std.os.args()
         let first = if words.is_empty() { "" } else { words[0].clone() }
@@ -73,6 +73,7 @@ priv fn run(mut s: App, mut db: venule.Store, own: str)
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Dns
         std.sys.Random, venule.Vault, venule.Native, ui.WindowHost
+        venule.Sqlite
     }
 {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()

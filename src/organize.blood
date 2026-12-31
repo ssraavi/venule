@@ -33,7 +33,7 @@ pub fn App.can_drag(s: App) -> bool {
 fn App.drag_row(
     mut s: App, row: u64, kind: ui.DragKind, y: f32, dy: f32,
     mut db: venule.Store,
-) needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error } {
+) needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error } {
     match kind {
         .Start => if row < s.nodes.len() {
             s.drag = .Some(Drag { node: s.nodes[row], row, top: s.side_top })
@@ -111,7 +111,7 @@ priv fn put_beside(
 }
 
 priv fn App.move_to(mut s: App, n: Node, to: Drop, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     // What was typed goes with it.
     s.store(mut db)?
@@ -157,7 +157,7 @@ priv fn App.move_to(mut s: App, n: Node, to: Drop, mut db: venule.Store)
 // Copies.
 
 fn App.duplicate(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.store(mut db)?
     match s.page {
@@ -246,7 +246,7 @@ fn fits(r: venule.RequestRow, words: str) -> bool {
 
 /// Looks inside the requests too, once there is enough to look for.
 fn App.look_inside(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error }
 {
     let words = s.search.trim().clone()
     s.inside = if words.len() < 2 || words.starts_with("#") { Set.new() }
@@ -331,7 +331,7 @@ pub fn App.collections(s: App) -> Vec<(i64, str)> {
 }
 
 fn App.use_for(mut s: App, i: u64, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let .Environment(id) = s.page else { return }
     let .Some(at) = s.environment_at(id) else { return }
@@ -380,7 +380,7 @@ pub fn App.move_places(s: App) -> Vec<(i64, str)> {
 
 /// Moves what the move page is for into `to`, or to the top.
 fn App.move_here(mut s: App, to: Option<i64>, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let m = s.moving
     let away = s.move_space != s.workspace
@@ -439,7 +439,7 @@ fn App.move_here(mut s: App, to: Option<i64>, mut db: venule.Store)
 
 /// Goes back to what was being moved, as it is now.
 fn App.move_cancel(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let m = s.moving
     if m.folder { s.go(.Folder(m.id), mut db)? }
@@ -459,7 +459,7 @@ fn App.close_tabs_of(mut s: App, ids: Vec<i64>) {
 
 /// Copies the open environment, with its secrets, to another workspace.
 fn App.copy_environment(mut s: App, ws: i64, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let .Environment(id) = s.page else { return }
     let .Some(at) = s.environment_at(id) else { return }
@@ -497,7 +497,7 @@ fn App.add_vars_from(mut s: App, from: i64, mut cmds: ui.Cmds<Msg>) {
 fn App.var_to(
     mut s: App, at: u64, to: i64, keep: bool, mut cmds: ui.Cmds<Msg>,
     mut db: venule.Store,
-) needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error } {
+) needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error } {
     let .Environment(id) = s.page else { return }
     let .Some(here) = s.environment_at(id) else { return }
     let .Some(there) = s.environment_at(to) else { return }
@@ -529,7 +529,7 @@ fn App.var_to(
 
 /// Brings back what was deleted last, as a copy with numbers of its own.
 fn App.bring_back(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let .Some(gone) = std.mem.replace(mut s.undo, .None) else { return }
     s.said = ""
@@ -589,7 +589,7 @@ fn App.fold(mut s: App, id: i64, shut: bool) {
 
 /// Reads which folders of the workspace are folded, once for each one.
 fn App.read_folds(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error }
 {
     if s.folds_for == s.workspace { return }
     s.folds_for = s.workspace
@@ -602,7 +602,7 @@ fn App.read_folds(mut s: App, mut db: venule.Store)
 
 /// Saves which folders of the workspace are folded.
 fn App.keep_folds(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error }
 {
     s.folds_changed = false
     let ids: Vec<i64> = []

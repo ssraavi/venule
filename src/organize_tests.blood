@@ -16,8 +16,8 @@ priv fn listed(s: App) -> str {
 /// Drags row `from_` down by `rows` rows.
 priv fn Rig.drag(mut r: Rig, from_: u64, rows: f32, mut db: venule.Store)
     needs {
-        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
-        std.sys.Random
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+        venule.Sqlite
     }
 {
     let y = BAR_H + 1.0 + TABS_H + 40.0 + (from_.to_f32() + 0.5) * ROW_H
@@ -29,7 +29,7 @@ priv fn Rig.drag(mut r: Rig, from_: u64, rows: f32, mut db: venule.Store)
 }
 
 priv fn add(mut r: Rig, folder: i64, name: str, mut db: venule.Store) -> i64
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let id = db.add_request(folder, name, venule.Request {
         url: "$name.test"
@@ -41,7 +41,7 @@ priv fn add(mut r: Rig, folder: i64, name: str, mut db: venule.Store) -> i64
 test "rows are dragged to another place, and stay there" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -94,7 +94,7 @@ test "rows are dragged to another place, and stay there" {
 test "copies come right after, with what is inside" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -135,7 +135,7 @@ test "copies come right after, with what is inside" {
 test "searching looks inside requests and at tags" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -170,7 +170,7 @@ test "searching looks inside requests and at tags" {
 test "environments can be for one collection, and globals for all" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -247,7 +247,7 @@ test "environments can be for one collection, and globals for all" {
 test "the history is searched, and keeps as much as it is told" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -289,7 +289,7 @@ test "the history is searched, and keeps as much as it is told" {
 test "a method can be typed" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -318,7 +318,7 @@ test "a method can be typed" {
 test "folded folders stay folded, in each workspace and after a restart" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -374,7 +374,7 @@ test "folded folders stay folded, in each workspace and after a restart" {
 test "Undo can go after a set time" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)

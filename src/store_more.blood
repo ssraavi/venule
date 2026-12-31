@@ -3,7 +3,7 @@
 namespace venule
 
 pub fn Store.transport(mut s: Store, workspace: i64) -> Transport
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let text = s.setting("transport/$workspace")?
     if text.is_empty() { return Transport {} }
@@ -20,7 +20,7 @@ pub fn Store.transport(mut s: Store, workspace: i64) -> Transport
 priv const KEPT: str = "(in the keychain)"
 
 pub fn Store.save_transport(mut s: Store, workspace: i64, t: Transport)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let plain = t.clone()
     let bag: Vec<Kv> = []
@@ -54,7 +54,7 @@ pub fn Store.drop_token(mut s: Store, id: str) needs { Vault } {
 pub struct Extra { id: i64, name: str, data: str }
 
 pub fn Store.extras(mut s: Store, workspace: i64, kind: str) -> Vec<Extra>
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     let sql = "SELECT id, name, data FROM extras "
     sql.push("WHERE workspace_id = ? AND kind = ? ORDER BY id")
@@ -71,21 +71,21 @@ pub fn Store.extras(mut s: Store, workspace: i64, kind: str) -> Vec<Extra>
 
 pub fn Store.add_extra(
     mut s: Store, workspace: i64, kind: str, name: str, data: str,
-) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+) -> i64 needs { std.sys.Fs, Sqlite } fails { bsqlite.Error } {
     let sql = "INSERT INTO extras(workspace_id, kind, name, data) "
     sql.push("VALUES (?, ?, ?, ?)")
     s.insert(sql, [num(workspace), txt(kind), txt(name), txt(data)])?
 }
 
 pub fn Store.save_extra(mut s: Store, e: Extra)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     let sql = "UPDATE extras SET name = ?, data = ? WHERE id = ?"
     s.run(sql, [txt(e.name), txt(e.data), num(e.id)])?
 }
 
 pub fn Store.remove_extra(mut s: Store, id: i64)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     s.run("DELETE FROM extras WHERE id = ?", [num(id)])?
 }

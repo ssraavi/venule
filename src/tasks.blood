@@ -40,7 +40,8 @@ fn App.load_tokens(mut s: App, plans: Vec<venule.Plan>, mut db: venule.Store)
 }
 
 fn App.send(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
+    fails { bsqlite.Error }
 {
     if s.page is .Runner(_) { s.run_all(mut db)?; return }
     if !(s.page is .Request) { return }
@@ -70,7 +71,7 @@ fn App.send(mut s: App, mut db: venule.Store)
 
 /// What a saved request needs from around it, to be sent in a run.
 fn App.plan_for(mut s: App, at: u64, mut db: venule.Store) -> venule.Plan
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let row = s.requests[at].clone()
     let own = s.folder
@@ -92,7 +93,7 @@ fn App.plan_for(mut s: App, at: u64, mut db: venule.Store) -> venule.Plan
 /// Lets the scripts of the run send the saved requests of the collection
 /// that its requests are in, and keeps secrets to the hosts it uses.
 fn App.lend(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     if s.run.plans.is_empty() { return }
     let id = s.run.plans[0].id
@@ -157,7 +158,7 @@ priv fn App.grpc_ready(s: App, method: str, body: Vec<u8>) -> venule.Call
 }
 
 fn App.get_schema(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     s.clear_reply()
     if s.request.method == "MCP" { s.use_mcp(false, mut db); return }
@@ -300,7 +301,7 @@ priv fn App.send_grpc(mut s: App) needs { std.sys.Fs } {
 
 /// Saves a method that was chosen because it is the first one.
 priv fn App.keep_method(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite }
 {
     if !s.dirty || !(s.task is .Idle) { return }
     if (try s.store(mut db)) is .Err(e) { s.trouble = trouble_of(e) }
@@ -315,7 +316,7 @@ pub fn App.knows_tools(s: App) -> bool {
 
 /// Calls the tool that is chosen, or asks which tools there are.
 priv fn App.use_mcp(mut s: App, call: bool, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     let t = venule.Talking {}
     if call {
@@ -342,7 +343,7 @@ priv fn App.use_mcp(mut s: App, call: bool, mut db: venule.Store)
 
 /// Makes the next call of a conversation, or ends it.
 priv fn App.talk_on(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     if s.talking.stage is .Done {
         s.stop()
@@ -400,7 +401,7 @@ priv fn App.talk_on(mut s: App, mut db: venule.Store)
 // Running a folder.
 
 fn App.run_all(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let .Runner(id) = s.page else { return }
     let plans: Vec<venule.Plan> = []
@@ -522,7 +523,7 @@ pub fn App.token_text(s: App) -> str {
 
 /// What to do next, or nothing.
 pub fn App.next_step(mut s: App, mut db: venule.Store) -> venule.Step
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     match s.task {
         .Idle => .Done
@@ -543,7 +544,7 @@ pub fn App.next_step(mut s: App, mut db: venule.Store) -> venule.Step
 
 /// Puts what runs that went side by side did together, and ends them.
 pub fn App.lanes_ended(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     s.gather_lanes()
     s.run_ended(mut db)
@@ -562,7 +563,7 @@ fn App.gather_lanes(mut s: App) {
 
 /// Sets one variable where scripts would.
 fn App.set_variable(mut s: App, name: str, value: str, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.used = if s.environment_on() is .Some(at) {
         .Some(s.environments[at].id)
@@ -572,7 +573,7 @@ fn App.set_variable(mut s: App, name: str, value: str, mut db: venule.Store)
 }
 
 priv fn App.run_ended(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     let runner = s.task is .Runner
     s.stop()
@@ -615,7 +616,7 @@ priv fn with_changes(
 /// Keeps the variables that scripts set: in the environment in use, or in
 /// the workspace without one.
 priv fn App.keep_changes(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     if !s.run.gset.is_empty() || !s.run.gunset.is_empty() {
         s.globals = with_changes(s.globals, s.run.gset, s.run.gunset)
@@ -638,7 +639,7 @@ priv fn App.keep_changes(mut s: App, mut db: venule.Store)
 
 /// Takes in a reply for whatever is going on.
 pub fn App.replied(mut s: App, r: venule.Reply, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock, venule.Vault }
+    needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Sqlite }
 {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     match s.task {

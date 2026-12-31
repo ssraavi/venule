@@ -33,8 +33,8 @@ test "text can be told from what it is on" {
 
 priv fn press(mut r: Rig, key: ui.KeyIn, mut db: venule.Store)
     needs {
-        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native
-        std.sys.Random
+        std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+        venule.Sqlite
     }
 {
     r.does(.Key { key, mods: ui.Mods {} }, mut db)
@@ -43,7 +43,7 @@ priv fn press(mut r: Rig, key: ui.KeyIn, mut db: venule.Store)
 test "the rail, the list and the page stay together" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -85,7 +85,7 @@ test "the rail, the list and the page stay together" {
 test "menus and lists work with the keyboard" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -147,7 +147,7 @@ test "menus and lists work with the keyboard" {
 test "the page is divided as it was left, and text has a size" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -191,7 +191,7 @@ test "the page is divided as it was left, and text has a size" {
 test "Preview follows the reply" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -253,7 +253,7 @@ test "Preview follows the reply" {
 test "every tab can be reached when not all of them fit" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -312,7 +312,7 @@ test "every tab can be reached when not all of them fit" {
 test "a new row takes all that is typed, letter by letter" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)

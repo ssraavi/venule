@@ -6,7 +6,7 @@ priv const PASTED_LEN: u64 = 8
 
 /// Reads everything about the current workspace.
 pub fn App.reload(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.transport = venule.Transport {}
     s.workspaces = db.workspaces()?
@@ -32,7 +32,7 @@ pub fn App.reload(mut s: App, mut db: venule.Store)
 }
 
 fn App.relist(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.folders = db.folders(s.workspace)?
     s.requests = db.requests(s.workspace)?
@@ -56,7 +56,7 @@ fn App.relist(mut s: App, mut db: venule.Store)
 }
 
 pub fn App.start(mut db: venule.Store, home: str) -> App
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let s = App { home: home.clone() }
     let last: Option<i64> = try std.num.parse_i64(db.setting("workspace")?)
@@ -81,8 +81,10 @@ fn trouble_of(e: bsqlite.Error) -> str {
 
 pub fn App.update(
     mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: venule.Store,
-) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
-    std.sys.Random } {
+) needs {
+    std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+    venule.Sqlite
+} {
     let quit = msg is .Quit
     let (tab, tabs) = (s.tab, s.tabs.len())
     let done: Result<(), bsqlite.Error> =
@@ -116,7 +118,7 @@ fn App.touched(mut s: App, mut cmds: ui.Cmds<Msg>) {
 
 /// Writes what is open, if it has a place in the database.
 fn App.store(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     if !s.dirty { return }
     match s.page {
@@ -175,7 +177,7 @@ fn App.store(mut s: App, mut db: venule.Store)
 
 /// Goes to another page, once what is on this one is safe.
 fn App.go(mut s: App, page: Page, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.store(mut db)?
     s.dirty = false
@@ -311,7 +313,7 @@ priv fn checks_text(o: venule.Outcome) -> str {
 /// notes it in the history.
 pub fn App.arrived(
     mut s: App, r: venule.Reply, o: venule.Outcome, mut db: venule.Store,
-) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+) needs { std.sys.Fs, std.sys.Clock, venule.Sqlite } fails { bsqlite.Error } {
     let shown = r.clone()
     // What went, with its secrets hidden, is all that is kept of it.
     shown.sent = venule.sent_text(r.sent, r.sent_body, s.secrets())
@@ -337,8 +339,10 @@ pub fn App.arrived(
 
 priv fn App.handle(
     mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: venule.Store,
-) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
-    std.sys.Random } fails { bsqlite.Error } {
+) needs {
+    std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+    venule.Sqlite
+} fails { bsqlite.Error } {
     let menu = s.menu
     // Doing anything else closes the menu.
     if !(msg is .Autosave || msg is .Start) { s.menu = .None }
@@ -676,7 +680,7 @@ priv fn App.handle(
 }
 
 fn App.open_request(mut s: App, id: i64, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.go(.Request, mut db)?
     s.palette = .None
@@ -695,7 +699,7 @@ fn App.open_request(mut s: App, id: i64, mut db: venule.Store)
 
 /// Goes to another workspace.
 fn App.enter(mut s: App, id: i64, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.go(.Request, mut db)?
     if id != 0 { s.keep_tabs(mut db)? }
@@ -715,8 +719,10 @@ fn App.enter(mut s: App, id: i64, mut db: venule.Store)
 fn App.pick(
     mut s: App, menu: Menu, i: u64, mut cmds: ui.Cmds<Msg>,
     mut db: venule.Store,
-) needs { std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native,
-    std.sys.Random } fails { bsqlite.Error } {
+) needs {
+    std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+    venule.Sqlite
+} fails { bsqlite.Error } {
     if s.deed_at(menu, i) is .Some(msg) {
         s.handle(msg, mut cmds, mut db)?
         // The second click to delete is in the same place.
@@ -980,7 +986,7 @@ fn App.set_rows(mut s: App, list: Rows, rows: Vec<venule.Kv>) {
 
 /// Saves the open request. A new one gets its place here.
 fn App.keep(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     if !(s.page is .Request) || s.open is .Some(_) {
         s.dirty = true
@@ -1010,7 +1016,7 @@ fn App.keep(mut s: App, mut db: venule.Store)
 /// Opens a row of the side list as a click on it does. Says whether there
 /// was one.
 fn App.open_row(mut s: App, i: u64, mut db: venule.Store) -> bool
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     if i >= s.nodes.len() { return false }
     let n = s.nodes[i]
@@ -1021,7 +1027,7 @@ fn App.open_row(mut s: App, i: u64, mut db: venule.Store) -> bool
 
 /// Deletes what is open, on the second click.
 fn App.delete(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     if !s.sure { s.sure = true; return }
     s.sure = false
@@ -1199,7 +1205,8 @@ pub fn App.paste_text(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
 
 /// Reads a text to import, for the person to decide on.
 pub fn App.look_at(mut s: App, text: str, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault, venule.Native } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Native, venule.Sqlite }
+    fails { bsqlite.Error }
 {
     s.incoming = .None
     s.report = ""
@@ -1217,7 +1224,8 @@ pub fn App.look_at(mut s: App, text: str, mut db: venule.Store)
 
 /// Imports a text without asking. What is here already stays.
 pub fn App.import_text(mut s: App, text: str, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault, venule.Native } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Native, venule.Sqlite }
+    fails { bsqlite.Error }
 {
     s.look_at(text, mut db)?
     let ready = std.mem.replace(mut s.incoming, .None)
@@ -1225,7 +1233,7 @@ pub fn App.import_text(mut s: App, text: str, mut db: venule.Store)
 }
 
 fn App.bring_in(mut s: App, all: venule.Incoming, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     s.incoming = .None
     let had: Set<i64> = Set.new()
@@ -1258,7 +1266,7 @@ pub fn App.found_value(s: App) -> Option<str> {
 
 /// Saves the value on the screen as a variable, now and after each reply.
 fn App.keep_value(mut s: App, mut cmds: ui.Cmds<Msg>, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let .Some(value) = s.found_value() else { return }
     let path = s.filter.trim().clone()
