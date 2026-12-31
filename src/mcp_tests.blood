@@ -213,7 +213,8 @@ test "the first tool of a server is chosen and saved" {
 }
 
 test "a reply that sends a secret back doesn't show it" {
-    let text = without("a hunter2-long b ab", ["hunter2-long", "ab"])
+    let secrets: Vec<str> = ["hunter2-long", "ab"]
+    let text = venule.hide_known("a hunter2-long b ab", secrets)
     assert text == "a (secret) b ab"
     assert ai_setup("/A b/venule", false)
         == "claude mcp add venule -- \"/A b/venule\" mcp"

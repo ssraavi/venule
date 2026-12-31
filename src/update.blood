@@ -231,6 +231,7 @@ fn App.clear_reply(mut s: App) {
     s.failure = ""
     s.reply = venule.Code { editable: false }
     s.head = venule.Code { lang: "headers", editable: false }
+    s.outgoing = venule.Code { lang: "headers", editable: false }
     if s.answer is .Snippet { s.answer = .Reply }
 }
 
@@ -243,6 +244,7 @@ pub fn App.show_reply(mut s: App, r: venule.Reply) {
     })
     s.lay_out()
     s.head = venule.Code.of(r.head, "headers", false)
+    s.outgoing = venule.Code.of(r.sent, "headers", false)
     if s.answer is .Snippet { s.answer = .Reply }
     s.look_again()
 }
@@ -311,6 +313,9 @@ pub fn App.arrived(
     mut s: App, r: venule.Reply, o: venule.Outcome, mut db: venule.Store,
 ) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let shown = r.clone()
+    // What went, with its secrets hidden, is all that is kept of it.
+    shown.sent = venule.sent_text(r.sent, r.sent_body, s.secrets())
+    shown.sent_body = ""
     // The request may never have been sent.
     if r.status == 0 && !o.error.is_empty() { shown.error = o.error.clone() }
     if o.skipped { shown.error = "A script stopped this request." }
@@ -1156,6 +1161,7 @@ priv fn App.act(
         .ToolOut => change(mut s.tool_out, act, pane)
         .Compared => change(mut s.compared, act, pane)
         .Seen => change(mut s.seen, act, pane)
+        .Outgoing => change(mut s.outgoing, act, pane)
     }
     if !changed { return }
     match which {

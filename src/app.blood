@@ -5,7 +5,7 @@ namespace venule.app
 @derive(Copy, Eq)
 pub enum Which {
     Body, Variables, Pre, Post, Reply, Head, Checks, Snippet, Paste, Source
-    ToolIn, ToolOut, Compared, Report, Seen
+    ToolIn, ToolOut, Compared, Report, Seen, Outgoing
 }
 
 @derive(Copy, Eq)
@@ -26,7 +26,7 @@ pub enum Page {
 pub enum Ask { Params, Headers, Body, Auth, Scripts, Options }
 
 @derive(Copy, Eq)
-pub enum Answer { Reply, Shown, Head, Checks, Snippet, Timing, Docs }
+pub enum Answer { Reply, Shown, Head, Checks, Snippet, Timing, Docs, Sent }
 
 /// How big text can be.
 pub const TEXT_SIZES: [f32; 3] = [0.92, 1.0, 1.15]
@@ -509,6 +509,8 @@ pub struct App {
     failure: str = ""
     reply: venule.Code = venule.Code { editable: false }
     head: venule.Code = venule.Code { lang: "headers", editable: false }
+    /// What went to the server, with its secrets hidden.
+    outgoing: venule.Code = venule.Code { lang: "headers", editable: false }
     answer: Answer = .Reply
     lang: u64 = 0
     snippet: venule.Code = venule.Code { editable: false }
@@ -573,6 +575,7 @@ pub fn App.code(s: App, which: Which) -> view venule.Code {
         .Compared => s.compared
         .Report => s.checks
         .Seen => s.seen
+        .Outgoing => s.outgoing
     }
 }
 
@@ -582,6 +585,7 @@ pub fn App.answer_pane(s: App) -> Which {
         .Head => .Head
         .Checks => .Checks
         .Snippet => .Snippet
+        .Sent => .Outgoing
         // It has no text of its own.
         .Timing | .Docs => .Head
     }
