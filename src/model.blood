@@ -38,14 +38,16 @@ pub struct Body {
 }
 
 @derive(Copy, Eq, std.Json)
-pub enum AuthKind { Inherit, None, Bearer, Basic, ApiKey, Aws, OAuth }
+pub enum AuthKind {
+    Inherit, None, Bearer, Basic, ApiKey, Aws, OAuth, Digest, Ntlm
+}
 
-pub const AUTH_KINDS: [AuthKind; 7] = [
-    .Inherit, .None, .Bearer, .Basic, .ApiKey, .Aws, .OAuth,
+pub const AUTH_KINDS: [AuthKind; 9] = [
+    .Inherit, .None, .Bearer, .Basic, .Digest, .Ntlm, .ApiKey, .Aws, .OAuth,
 ]
-pub const AUTH_LABELS: [str; 7] = [
-    "From folder", "None", "Bearer token", "Basic", "API key", "AWS SigV4"
-    "OAuth 2.0",
+pub const AUTH_LABELS: [str; 9] = [
+    "From folder", "None", "Bearer token", "Basic", "Digest", "NTLM"
+    "API key", "AWS SigV4", "OAuth 2.0",
 ]
 
 /// How an OAuth token is asked for.

@@ -1,12 +1,27 @@
 """A small server for the tests. It answers with what it was sent."""
 
 import gzip
+import hashlib
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 PORT = 8765
+DIGEST_REALM = "venule"
+DIGEST_NONCE = "4b3f7e1c"
+
+
+def md5(text):
+    """Gives the MD5 of a text, as Digest sign-ins use it.
+
+    Args:
+        text: The text to hash.
+
+    Returns:
+        The hash as 32 hexadecimal digits.
+    """
+    return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -44,6 +59,27 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(1)
         self.close_connection = True
 
+    def signed_in(self):
+        """Checks a Digest sign-in by the name ada and the password pw.
+
+        Returns:
+            Whether the request's Authorization header has the right answer.
+        """
+        given = self.headers.get("Authorization", "")
+        if not given.startswith("Digest "):
+            return False
+        parts = {}
+        for part in given[len("Digest "):].split(","):
+            name, _, value = part.strip().partition("=")
+            parts[name] = value.strip('"')
+
+        first = md5(f"ada:{DIGEST_REALM}:pw")
+        second = md5(f"{self.command}:{parts.get('uri', '')}")
+        steps = [first, parts.get("nonce", "")]
+        if parts.get("qop"):
+            steps += [parts.get("nc", ""), parts.get("cnonce", ""), "auth"]
+        return parts.get("response") == md5(":".join(steps + [second]))
+
     def answer(self):
         """Writes the reply for the current request."""
         size = int(self.headers.get("Content-Length") or 0)
@@ -64,6 +100,12 @@ class Handler(BaseHTTPRequestHandler):
             out, extra["Content-Type"] = bytes(range(256)), "image/png"
         elif self.path == "/teapot":
             status = 418
+        elif self.path == "/digest" and not self.signed_in():
+            status, out = 401, b""
+            extra["WWW-Authenticate"] = (
+                f'Digest realm="{DIGEST_REALM}", nonce="{DIGEST_NONCE}", '
+                'qop="auth", algorithm=MD5'
+            )
         elif self.path == "/cookie":
             extra["Set-Cookie"] = "seen=yes; Max-Age=3600; Path=/"
         elif self.path == "/events":

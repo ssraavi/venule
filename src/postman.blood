@@ -182,8 +182,9 @@ priv fn auth_of(a: std.json.Value, title: str, mut out: Imported) -> Auth {
         "" | "noauth" => Auth { kind: .None }
         "bearer" => Auth { kind: .Bearer, secret: setting_of(a, kind,
             "token") }
-        "basic" => Auth {
-            kind: .Basic, name: setting_of(a, kind, "username")
+        "basic" | "digest" | "ntlm" => Auth {
+            kind: login_kind(kind)
+            name: setting_of(a, kind, "username")
             secret: setting_of(a, kind, "password")
         }
         "apikey" => Auth {
@@ -416,12 +417,24 @@ priv fn raw_pairs(rows: Vec<Kv>) -> str {
     std.text.join(out, "&")
 }
 
+/// The word that Postman, Insomnia and Bruno use for a sign-in by name and
+/// password, and back.
+pub fn login_word(kind: AuthKind) -> str {
+    if kind is .Digest { "digest" } else if kind is .Ntlm { "ntlm" }
+        else { "basic" }
+}
+
+pub fn login_kind(word: str) -> AuthKind {
+    if word == "digest" { .Digest } else if word == "ntlm" { .Ntlm }
+        else { .Basic }
+}
+
 priv fn auth_json(a: Auth) -> str {
     let place = if a.in_query { "query" } else { "header" }
     let (kind, rows): (str, Vec<Kv>) = match a.kind {
         .Inherit | .None => return "{\"type\":\"noauth\"}"
         .Bearer => ("bearer", [Kv.of("token", shared(a.secret))])
-        .Basic => ("basic", [
+        .Basic | .Digest | .Ntlm => (login_word(a.kind), [
             Kv.of("username", a.name), Kv.of("password", shared(a.secret))
         ])
         .ApiKey => ("apikey", [

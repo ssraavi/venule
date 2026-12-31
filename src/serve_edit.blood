@@ -58,8 +58,8 @@ priv fn auth_in(v: std.json.Value) -> venule.Auth fails { venule.Refused } {
             a.kind = .Bearer
             a.secret = venule.json_str(v, "token")
         }
-        "basic" => {
-            a.kind = .Basic
+        "basic" | "digest" | "ntlm" => {
+            a.kind = venule.login_kind(kind)
             a.name = venule.json_str(v, "user")
             a.secret = venule.json_str(v, "password")
         }
@@ -69,7 +69,11 @@ priv fn auth_in(v: std.json.Value) -> venule.Auth fails { venule.Refused } {
             a.secret = venule.json_str(v, "value")
             a.in_query = venule.json_str(v, "in") == "query"
         }
-        _ => no("A sign-in's type is inherit, none, bearer, basic or api_key")?
+        _ => {
+            let why = "A sign-in's type is inherit, none, bearer, basic, "
+            why.push("digest, ntlm or api_key")
+            no(why)?
+        }
     }
     a
 }

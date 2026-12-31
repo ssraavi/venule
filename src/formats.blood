@@ -163,8 +163,10 @@ priv fn scheme_auth(root: std.json.Value, security: Vec<std.json.Value>)
     match text_of(s, "type") {
         "basic" => .Some(Auth { kind: .Basic })
         "http" => .Some(Auth {
-            kind: if how == "basic" { .Basic } else { .Bearer }
-            secret: if how == "basic" { "" } else { "{{token}}" }
+            kind: if how == "basic" { .Basic }
+                else if how == "digest" { .Digest } else { .Bearer }
+            secret: if how == "bearer" || how.is_empty() { "{{token}}" }
+                else { "" }
         })
         "apiKey" => .Some(Auth {
             kind: .ApiKey, name: text_of(s, "name"), secret: "{{api_key}}"
@@ -392,8 +394,9 @@ priv fn insomnia_auth(a: std.json.Value) -> Auth {
     match text_of(a, "type") {
         "" => Auth {}
         "bearer" => Auth { kind: .Bearer, secret: insomnia_text(a, "token") }
-        "basic" => Auth {
-            kind: .Basic, name: insomnia_text(a, "username")
+        "basic" | "digest" | "ntlm" => Auth {
+            kind: login_kind(text_of(a, "type"))
+            name: insomnia_text(a, "username")
             secret: insomnia_text(a, "password")
         }
         "apikey" => Auth {
@@ -625,8 +628,9 @@ pub fn import_bruno(text: str) -> Option<Imported> {
             "auth:bearer" => r.auth = Auth {
                 kind: .Bearer, secret: value_of(rows, "token")
             }
-            "auth:basic" => r.auth = Auth {
-                kind: .Basic, name: value_of(rows, "username")
+            "auth:basic" | "auth:digest" | "auth:ntlm" => r.auth = Auth {
+                kind: login_kind(b.name[5..b.name.len()])
+                name: value_of(rows, "username")
                 secret: value_of(rows, "password")
             }
             "auth:apikey" => r.auth = Auth {
