@@ -104,7 +104,7 @@ jobs:
       - name: Build
         run: |
           mkdir -p build/venule-linux
-          blood build venule.app.main --opt z -o build/venule-linux/venule
+          packaging/build.sh build/venule-linux/venule
           strip build/venule-linux/venule
           cp /usr/local/lib/libwgpu_native.so LICENSE THIRD_PARTY_LICENSES \
             build/venule-linux/

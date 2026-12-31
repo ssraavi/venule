@@ -250,8 +250,13 @@ in [the workflow](.github/workflows/check.yml).
 
 ```sh
 blood test
-blood build venule.app.main --opt z -o build/venule
+packaging/build.sh
 ```
+
+That puts the app in `build/venule`, as small as it gets. With LLVM's linker
+beside your Clang, `ld.lld` on Linux or `ld64.lld` on a Mac, the C code is
+built for size and the whole program is optimized at once. On Linux that
+makes it about 2.3 MB smaller. Without the linker it builds as before.
 
 At run time, Linux needs `curl`, plus `zenity` for file dialogs and
 `secret-tool` for secrets and `openssl` for secure WebSockets. A Mac needs
