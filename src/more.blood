@@ -148,6 +148,8 @@ priv fn App.use_file(
                 s.report = ""
                 s.from_file = path.clone()
                 let data = std.sys.Fs.read(path)?
+                let zipped = venule.import_postman_zip(data)
+                if zipped is .Some(_) { return s.weigh(zipped, mut db)? }
                 let text: Option<str> = try data.to_str()
                 let .Some(text) = text else {
                     fail venule.Refused { why: "$path isn't a text file" }

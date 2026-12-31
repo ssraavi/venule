@@ -49,3 +49,37 @@ test "a Postman environment becomes a list of variables" {
     assert name == "Dev" && !vars[0].on && vars[1].secret
     assert import_any("{}") is .None && import_any("hello") is .None
 }
+
+priv const SHOP: str = r#"{"info":{"name":"Shop"},"item":[{"name":"Users",
+"item":[{"name":"One","request":{"method":"GET","url":"a.test/u"}}]}]}"#
+priv const BLOG: str = r#"{"info":{"name":"Blog"},"item":[
+{"name":"Posts","request":{"method":"POST","url":"b.test/p",
+"body":{"mode":"file","file":{"src":"/home/me/post.json"}}}}]}"#
+priv const DEV: str = r#"{"name":"Dev","values":[{"key":"host","value":"a"}]}"#
+
+test "Postman's Export Data zip brings in every collection and environment" {
+    let made = zip.Archive.new()
+    made.put("dump/archive.json", b"{\"collection\":{}}", .Stored)?
+    made.put("dump/collection/1.json", std.bytes.of_str(SHOP), .Deflated)?
+    made.put("dump/collection/2.json", std.bytes.of_str(BLOG), .Deflated)?
+    made.put("dump/environment/3.json", std.bytes.of_str(DEV), .Deflated)?
+    made.put("dump/readme.txt", b"not json", .Stored)?
+    let .Some(got) = import_postman_zip(made.to_bytes()) else {
+        assert false
+        return
+    }
+    assert got.folders.len() == 3 && got.folders[0].name == "Shop"
+    // Each folder stays under its own collection.
+    assert got.folders[1].name == "Users" && got.folders[1].parent == .Some(0)
+    assert got.folders[2].name == "Blog" && got.folders[2].parent is .None
+    assert got.folders[2].items[0].name == "Posts"
+    assert got.environments.len() == 1 && got.environments[0].0 == "Dev"
+    // A file of this computer is left for the person to choose again.
+    assert got.folders[2].items[0].request.body.path.is_empty()
+    assert got.notes.len() == 1 && got.notes[0].contains("Posts")
+    // Not a zip, or a zip with nothing of Postman's.
+    assert import_postman_zip(std.bytes.of_str(SHOP)) is .None
+    let other = zip.Archive.new()
+    other.put("a.json", b"{\"x\":1}", .Deflated)?
+    assert import_postman_zip(other.to_bytes()) is .None
+}

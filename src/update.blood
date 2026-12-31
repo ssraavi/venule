@@ -1208,15 +1208,24 @@ pub fn App.look_at(mut s: App, text: str, mut db: venule.Store)
     needs { std.sys.Fs, venule.Vault, venule.Native, venule.Sqlite }
     fails { bsqlite.Error }
 {
+    let known = venule.import_any(text)
+    if known is .None { known = s.plugin_import(text) }
+    s.weigh(known, mut db)?
+}
+
+/// Shows what an import would bring in, for the person to decide on, or
+/// says that nothing could be read.
+pub fn App.weigh(
+    mut s: App, move known: Option<venule.Imported>, mut db: venule.Store,
+) needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error } {
     s.incoming = .None
     s.report = ""
     s.trouble = ""
-    let known = venule.import_any(text)
-    if known is .None { known = s.plugin_import(text) }
     let .Some(got) = known else {
-        s.report = "Nothing here knows this format. Postman, OpenAPI, HAR, "
-        s.report.push("Insomnia, Bruno, .http files and curl commands work, ")
-        s.report.push("and plugins can add more.")
+        s.report = "Nothing here knows this format. Postman, also its "
+        s.report.push("Export Data zip, OpenAPI, HAR, Insomnia, Bruno, ")
+        s.report.push(".http files and curl commands work, and plugins can ")
+        s.report.push("add more.")
         return
     }
     s.incoming = .Some(db.look_at(s.workspace, got)?)
