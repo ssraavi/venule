@@ -6,6 +6,8 @@ on:
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
+  # platforms.yml makes its Linux packages from what this one builds.
+  workflow_call:
 permissions:
   contents: read
 # A newer push makes the check of the one before it pointless.

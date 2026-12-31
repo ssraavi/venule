@@ -94,9 +94,27 @@ pub fn load_proto(path: str) -> proto.gen.Schema
     read_schema(proto.gen.build_schema(move files))?
 }
 
+/// Whether an import names a file below the folders it is looked for in.
+/// An absolute path, a drive, a `\\` network path or a `..` could read any
+/// file, and on Windows a network path makes the computer contact a server
+/// that whoever wrote the file chose.
+pub fn import_stays_inside(name: str) -> bool {
+    if name.is_empty() || name.starts_with("/") { return false }
+    if name.contains("\\") || name.contains(":") || name.contains("\0") {
+        return false
+    }
+    for part in name.split("/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
 priv fn find_proto(folder: str, name: str) -> str
     needs { std.sys.Fs } fails { Refused }
 {
+    if !import_stays_inside(name) {
+        fail Refused { why: "The import $name is outside the folder" }
+    }
     let at = folder.clone()
     for _ in 0..12u64 {
         let text: Option<str> =
