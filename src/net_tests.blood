@@ -107,8 +107,9 @@ test "a reply is read in the charset that the server names" {
     let cyrillic = sent_as("text/plain; charset=windows-1251",
         [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2])
     assert cyrillic.text() == "Привет"
-    assert sent_as("text/plain;charset=\"Shift_JIS\"", [0x93, 0xFA, 0x96, 0x7B])
-        .text() == "日本"
+    let japanese: Vec<u8> = [0x93, 0xFA, 0x96, 0x7B]
+    assert sent_as("text/plain;charset=\"Shift_JIS\"", japanese).text()
+        == "日本"
     assert sent_as("text/plain; charset=GBK", [0xD6, 0xD0, 0xCE, 0xC4])
         .text() == "中文"
     assert sent_as("text/html; charset=ISO-8859-1", [0x63, 0x61, 0x66, 0xE9])
@@ -130,7 +131,8 @@ test "what curl sent is kept apart from the reply" {
     notes.push("> Authorization: Bearer abc123\r\n>\r\n< HTTP/1.1 302\r\n")
     notes.push("HTTP/1.1 302 Found\r\nLocation: /after\r\n\r\n")
     notes.push("> GET /after HTTP/1.1\r\n> Host: a.test\r\n>\r\n")
-    notes.push("{ [5 bytes data]\nHTTP/1.1 200 OK\r\nA: 1\r\n\r\n\n200 0.25 90")
+    notes.push("{ [5 bytes data]\nHTTP/1.1 200 OK\r\nA: 1\r\n\r\n")
+    notes.push("\n200 0.25 90")
     let r = Reply.of(true, notes, [])
     assert r.status == 200 && r.head.starts_with("HTTP/1.1 200 OK\nA: 1")
     assert !r.head.contains("Host") && !r.head.contains("* ")
@@ -154,4 +156,27 @@ test "the Sent tab hides secrets and shows the body once" {
     let c = Call { payload: move parts }
     assert c.body_note() == "a: 1\nf: the file /t/x"
     assert Call {}.body_note().is_empty()
+}
+
+test "curl's --json asks for JSON back, as curl does" {
+    let .Some(r) = import_curl("curl --json '{\"a\":1}' a.test") else {
+        assert false
+        return
+    }
+    assert r.method == "POST" && r.body.kind is .Json
+    assert r.body.text == "{\"a\":1}"
+    assert r.headers.len() == 1 && r.headers[0].key == "Accept"
+    assert r.headers[0].value == "application/json"
+    // Its own Accept stays, and the pieces go together without a `&`.
+    let cmd = "curl --json '{\"a\":' --json '1}' -H 'accept: text/plain' a.b"
+    let .Some(own) = import_curl(cmd) else { assert false; return }
+    assert own.body.text == "{\"a\":1}" && own.headers.len() == 1
+    assert own.headers[0].value == "text/plain"
+    // A file keeps its path, and says that it is JSON.
+    let .Some(f) = import_curl("curl --json @body.json a.b") else {
+        assert false
+        return
+    }
+    assert f.body.kind is .File && f.body.path == "body.json"
+    assert f.headers.len() == 2 && f.headers[1].key == "Content-Type"
 }
