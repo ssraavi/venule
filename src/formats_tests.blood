@@ -234,3 +234,53 @@ test "numbers in YAML stay numbers, also the long ones" {
     want.push("\"e\":\"1.2.3\",\"f\":\"2020-01-02\"}")
     assert std.json.encode(v) == want
 }
+
+priv const POSTMAN_FILES: str = r#"{
+  "info": {"name": "Files"},
+  "item": [
+    {"name": "Upload", "request": {
+      "method": "POST", "url": "https://a.test/up",
+      "body": {"mode": "formdata", "formdata": [
+        {"key": "doc", "type": "file", "src": "/home/me/.ssh/id_rsa"},
+        {"key": "note", "type": "text", "value": "hi"}]}}},
+    {"name": "Raw", "request": {"method": "PUT", "url": "https://a.test/f",
+      "body": {"mode": "file", "file": {"src": "/etc/passwd"}}}}
+  ]
+}"#
+
+priv const HAR_FILE: str = r#"{"log": {"entries": [{"request": {
+  "method": "POST", "url": "https://a.test/u", "headers": [],
+  "queryString": [], "postData": {"mimeType": "multipart/form-data",
+  "params": [{"name": "doc", "fileName": "/home/me/key"}]}}}]}}"#
+
+/// The first request of an import, and its notes.
+priv fn first_of(text: str) -> (Request, Vec<str>) {
+    let .Some(got) = import_any(text) else { return (Request {}, []) }
+    (got.folders[0].items[0].request.clone(), got.notes.clone())
+}
+
+test "an import names no file of this computer" {
+    let .Some(p) = import_any(POSTMAN_FILES) else { assert false; return }
+    let up = p.folders[0].items[0].request.clone()
+    assert up.body.fields[0].file && up.body.fields[0].value.is_empty()
+    assert up.body.fields[1].value == "hi"
+    let raw = p.folders[0].items[1].request.clone()
+    assert raw.body.kind == .File && raw.body.path.is_empty()
+    assert p.notes.contains("Upload: choose the file for doc again")
+    assert p.notes.contains("Raw: choose the file for the body again")
+    let (curl, notes) = first_of("curl -F doc=@/home/me/key https://a.test")
+    assert curl.body.fields[0].file && curl.body.fields[0].value.is_empty()
+    assert notes.len() == 1
+    let (data, _) = first_of("curl -d @/etc/passwd https://a.test")
+    assert data.body.kind == .File && data.body.path.is_empty()
+    let (http, _) = first_of("POST https://a.test/x\n\n< /etc/passwd")
+    assert http.body.kind == .File && http.body.path.is_empty()
+    let (har, _) = first_of(HAR_FILE)
+    assert har.body.fields[0].file && har.body.fields[0].value.is_empty()
+}
+
+test "a request without files keeps everything" {
+    let r = Request {}
+    r.body = Body { kind: .Form, fields: [Kv.of("a", "1")] }
+    assert forget_files(mut r).is_empty() && r.body.fields[0].value == "1"
+}

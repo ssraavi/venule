@@ -27,8 +27,45 @@ pub fn Imported.count(got: Imported) -> u64 {
     n
 }
 
-/// Reads anything Venule can import, or `.None` if it knows none of it.
+/// Takes the paths of files on this computer out of a request, and gives the
+/// names of the fields that had one: "the body" for a file body. A collection
+/// or a curl command from someone else could otherwise send any file, such
+/// as a private key, so the person chooses each file again.
+pub fn forget_files(mut r: Request) -> Vec<str> {
+    let out: Vec<str> = []
+    for kv in mut r.body.fields {
+        if kv.file && !kv.value.is_empty() {
+            kv.value = ""
+            out.push(kv.key.clone())
+        }
+    }
+    if r.body.kind is .File && !r.body.path.is_empty() {
+        r.body.path = ""
+        out.push("the body")
+    }
+    out
+}
+
+/// The same for every request of an import, with a note for each field.
+pub fn Imported.forget_files(mut got: Imported) {
+    for f in mut got.folders {
+        for item in mut f.items {
+            for name in forget_files(mut item.request) {
+                got.notes.push("${item.name}: choose the file for $name again")
+            }
+        }
+    }
+}
+
+/// Reads anything Venule can import, or `.None` if it knows none of it. It
+/// names no file of this computer: see `forget_files`.
 pub fn import_any(text: str) -> Option<Imported> {
+    let .Some(got) = import_named(text) else { return .None }
+    got.forget_files()
+    .Some(got)
+}
+
+priv fn import_named(text: str) -> Option<Imported> {
     if import_curl(text) is .Some(r) {
         let title = r.title()
         let item = Item { name: title, request: r.clone() }
