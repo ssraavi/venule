@@ -257,7 +257,7 @@ fn App.lay_out(mut s: App) {
         s.reply = venule.Code.of(venule.hex_dump(s.got.body), "", false)
         return
     }
-    let .Some((text, lang)) = s.got.readable() else {
+    let .Some((text, lang)) = s.got.readable_in(s.indent) else {
         let size = venule.size_text(s.got.body.len())
         let note = if s.shown.sight is .Picture {
             "This is a picture ($size). Preview shows it."
@@ -286,7 +286,7 @@ fn App.show_look(mut s: App) {
                 venule.Code.of(o.reply.error, "", false)
             } else if o.reply.status == 0 && !o.error.is_empty() {
                 venule.Code.of(o.error, "", false)
-            } else if o.reply.readable() is .Some((text, lang)) {
+            } else if o.reply.readable_in(s.indent) is .Some((text, lang)) {
                 venule.Code.of(text, lang, false)
             } else {
                 let size = venule.size_text(o.reply.body.len())
@@ -588,6 +588,11 @@ priv fn App.handle(
                     return
                 }
                 .Hex => { s.hex = !s.hex; s.lay_out(); return }
+                .Wrap => {
+                    s.wrap = !s.wrap
+                    s.keep_look(mut db)?
+                    return
+                }
                 .Split => return
             }
             s.touched(mut cmds)
@@ -794,6 +799,11 @@ fn App.pick(
         .UndoFor => if i < UNDO_SECONDS.len() {
             s.undo_for = UNDO_SECONDS[i]
             s.keep_look(mut db)?
+        }
+        .Indent => if i < INDENTS.len() {
+            s.indent = INDENTS[i]
+            s.keep_look(mut db)?
+            s.lay_out()
         }
         .Tool => { s.tool = i; s.use_tool() }
         .PluginKind => if s.page is .Plugin(id) {

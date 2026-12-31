@@ -921,3 +921,14 @@ test "a pasted curl command names no file" {
         assert r.s.said.starts_with("Choose the file for doc again.")
     }
 }
+
+test "the text settings are kept with the look" {
+    let s = App { wrap: true, indent: 0 }
+    s.read_look("42 1 0 0 0 1 2")
+    assert s.wrap && s.indent == 0
+    s.read_look("42 1 0 0 0 0 1")
+    assert !s.wrap && s.indent == 4
+    // A look from before these settings leaves them as they were.
+    s.read_look("42 1 0 0 0")
+    assert !s.wrap && s.indent == 4
+}

@@ -420,7 +420,11 @@ pub fn Reply.text(r: Reply) -> str {
 
 /// The body as text to read, with JSON laid out, and the language to colour
 /// it as. `.None` if it isn't text.
-pub fn Reply.readable(r: Reply) -> Option<(str, str)> {
+pub fn Reply.readable(r: Reply) -> Option<(str, str)> { r.readable_in(2) }
+
+/// The body as `readable` gives it, with JSON indented by `indent` spaces,
+/// or by tabs when it is 0.
+pub fn Reply.readable_in(r: Reply, indent: u64) -> Option<(str, str)> {
     let text = r.text()
     // UTF-16 has zero bytes in its text, so this looks after decoding.
     for i in 0..std.num.min(text.len(), 4096) {
@@ -430,7 +434,7 @@ pub fn Reply.readable(r: Reply) -> Option<(str, str)> {
     let start = text.trim()
     let json = kind.contains("json") || start.starts_with("{")
         || start.starts_with("[")
-    if json && (try std.json.format_pretty(text)) is .Ok(pretty) {
+    if json && (try pretty_json(text, indent)) is .Ok(pretty) {
         return .Some((pretty, "json"))
     }
     let xml = kind.contains("xml") && !kind.contains("html")
@@ -440,6 +444,25 @@ pub fn Reply.readable(r: Reply) -> Option<(str, str)> {
         else if kind.contains("json") { "json" }
         else { "" }
     .Some((text, lang))
+}
+
+/// JSON laid out with `indent` spaces a level, or a tab when it is 0.
+pub fn pretty_json(text: str, indent: u64) -> str fails { std.json.Bad } {
+    let spaces = if indent == 0 { 1 } else { indent }
+    let options = std.json.PrettyOptions { indent: spaces }
+    let out = std.json.format_pretty_with(text, options)?
+    if indent != 0 { return out }
+    // Text has no line breaks in JSON, so every space at a line's start is
+    // the layout's.
+    let tabbed = ""
+    for line in out.split("\n") {
+        if !tabbed.is_empty() { tabbed.push("\n") }
+        let lead: u64 = 0
+        while lead < line.len() && line.byte(lead) == 32 { lead += 1 }
+        for _ in 0..lead { tabbed.push("\t") }
+        tabbed.push(line[lead..line.len()])
+    }
+    tabbed
 }
 
 /// `micros` for people, such as `132 ms` or `1.24 s`.

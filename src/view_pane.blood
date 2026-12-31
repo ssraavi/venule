@@ -23,7 +23,23 @@ fn pane(
     let cw = v.measure_text("00000000000000000000", mono) / 20.0
     if cw <= 0.0 { cw = 7.5 }
     cw *= s.text_size
-    let size = venule.Pane { w, h, cw }
+    let size = venule.Pane { w, h, cw, wrap: s.wrap }
+    if c.wrap_at == size.wrap_for(c) {
+        laid_out(mut v, key, s, which, c, size, mono)
+    } else {
+        // The pane changed width since its text was laid out, and the next
+        // thing done in it lays it out again.
+        let fitted = c.to_owned()
+        fitted.fit(size)
+        laid_out(mut v, key, s, which, fitted, size, mono)
+    }
+}
+
+priv fn laid_out(
+    mut v: ui.View<Msg>, key: str, s: App, which: Which, c: venule.Code,
+    size: venule.Pane, mono: ui.Font,
+) {
+    let (w, h, cw) = (size.w, size.h, size.cw)
     let count = c.starts.len()
     let top = c.top - venule.PAD
     let first = std.num.min(std.num.max(top / venule.LINE_H, 0.0).to_u64(),
@@ -110,7 +126,10 @@ priv fn code_row(
             let num = v.style(ui.Style { color: .Some(rgb(FAINT)),
                 font: ui.Font { align: .Right, ..mono },
                     skip_text_measure: true })
-            v.text_box("n", "${i + 1}", .Fixed(venule.GUTTER - 14.0),
+            // A row that a long line wraps onto has no number of its own.
+            let (n, first) = c.line_of(i)
+            let shown = if first { "${n + 1}" } else { "" }
+            v.text_box("n", shown, .Fixed(venule.GUTTER - 14.0),
                 .Fixed(venule.LINE_H), num)
             v.spacer("s", .Fixed(14.0), .Fill)
             c.color(i, mut spans)
