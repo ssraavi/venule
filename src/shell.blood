@@ -94,6 +94,8 @@ pub fn import_curl(text: str) -> Option<Request> {
     let method = ""
     let data: Vec<str> = []
     let to_query = false
+    // `--json` asks for JSON back, and its pieces go together as they are.
+    let json = false
     // `-u` is Basic unless `--digest` or `--ntlm` says otherwise.
     let login: AuthKind = .Basic
     let i: u64 = 0
@@ -143,7 +145,10 @@ pub fn import_curl(text: str) -> Option<Request> {
                 } else {
                     data.push(value)
                 }
-                if word == "--json" { r.body.kind = .Json }
+                if word == "--json" {
+                    json = true
+                    if !file { r.body.kind = .Json }
+                }
             }
             "--data-urlencode" => {
                 let eq = value.find("=") ?? 0
@@ -173,7 +178,8 @@ pub fn import_curl(text: str) -> Option<Request> {
     }
     if r.auth.kind is .Basic { r.auth.kind = login }
     split_query(mut r)
-    let sent = std.text.join(data, "&")
+    if json { wants_json(mut r) }
+    let sent = std.text.join(data, if json { "" } else { "&" })
     if to_query {
         for kv in pairs_of(sent) { r.query.push(kv.clone()) }
     } else if !data.is_empty() {
@@ -185,6 +191,20 @@ pub fn import_curl(text: str) -> Option<Request> {
         else { "GET" }
     lift_bearer(mut r)
     .Some(r)
+}
+
+/// The headers that curl's `--json` adds, unless the command set its own.
+priv fn wants_json(mut r: Request) {
+    let typed = false
+    let accepts = false
+    for kv in r.headers {
+        if same_name(kv.key, "content-type") { typed = true }
+        if same_name(kv.key, "accept") { accepts = true }
+    }
+    if !accepts { r.headers.push(Kv.of("Accept", "application/json")) }
+    if !typed && r.body.kind is .File {
+        r.headers.push(Kv.of("Content-Type", "application/json"))
+    }
 }
 
 priv fn add_line(mut r: Request, line: str) {
