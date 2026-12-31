@@ -1,0 +1,92 @@
+{
+  "info": {
+    "name": "Charsets"
+  },
+  "item": [
+    {
+      "name": "windows-1251",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8765/text/windows-1251"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('reads windows-1251', () => pm.expect(pm.response.text()).to.equal(\"Привет, мир\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "shift_jis",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8765/text/shift_jis"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('reads shift_jis', () => pm.expect(pm.response.text()).to.equal(\"こんにちは\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "gbk",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8765/text/gbk"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('reads gbk', () => pm.expect(pm.response.text()).to.equal(\"你好，世界\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "iso-8859-1",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8765/text/iso-8859-1"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('reads iso-8859-1', () => pm.expect(pm.response.text()).to.equal(\"Grüße, café\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "utf-16",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8765/text/utf-16"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('reads utf-16', () => pm.expect(pm.response.text()).to.equal(\"Grüße 😀\"));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -143,7 +143,7 @@ pub fn json_str(v: std.json.Value, name: str) -> str {
 
 /// The answer to call `id`, which can be among the events of a stream.
 priv fn rpc_answer(r: Reply, id: u64) -> Option<std.json.Value> {
-    let text = std.text.from_utf8_lossy(r.body)
+    let text = r.text()
     let parts: Vec<str> = [text.clone()]
     if lowercase(r.header("content-type")).contains("event-stream") {
         parts = []

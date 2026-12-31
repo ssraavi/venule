@@ -383,13 +383,36 @@ pub fn Reply.header(r: Reply, name: str) -> str {
     ""
 }
 
+/// The `charset` that a `Content-Type` names, in lower case, or nothing.
+pub fn charset_of(kind: str) -> str {
+    let low = lowercase(kind)
+    let at = low.find("charset=") ?? low.len()
+    if at == low.len() { return "" }
+    let rest = low[at + 8..low.len()]
+    let end = rest.find(";") ?? rest.len()
+    rest[0..end].trim().replace("\"", "").replace("'", "")
+}
+
+/// The body as text, in the charset that the server names, such as
+/// `windows-1251` or `Shift_JIS`, and in UTF-8 without one. A byte order mark
+/// wins over both, as in browsers. Hex and Save keep the bytes as they came.
+pub fn Reply.text(r: Reply) -> str {
+    let charset = charset_of(r.header("content-type"))
+    let bom = r.body.len() >= 2 && (r.body[0] == 0xFE || r.body[0] == 0xFF
+        || r.body[0] == 0xEF)
+    let plain = charset.is_empty() || charset == "utf-8" || charset == "utf8"
+    if plain && !bom { return std.text.from_utf8_lossy(r.body) }
+    markup.decode(r.body, charset)
+}
+
 /// The body as text to read, with JSON laid out, and the language to colour
 /// it as. `.None` if it isn't text.
 pub fn Reply.readable(r: Reply) -> Option<(str, str)> {
-    for i in 0..std.num.min(r.body.len(), 4096) {
-        if r.body[i] == 0 { return .None }
+    let text = r.text()
+    // UTF-16 has zero bytes in its text, so this looks after decoding.
+    for i in 0..std.num.min(text.len(), 4096) {
+        if text.byte(i) == 0 { return .None }
     }
-    let text = std.text.from_utf8_lossy(r.body)
     let kind = r.header("content-type")
     let start = text.trim()
     let json = kind.contains("json") || start.starts_with("{")

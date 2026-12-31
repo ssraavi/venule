@@ -8,6 +8,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 PORT = 8765
+# The same kind of text in other charsets, for /text/NAME.
+TEXTS = {
+    "windows-1251": "Привет, мир",
+    "shift_jis": "こんにちは",
+    "gbk": "你好，世界",
+    "iso-8859-1": "Grüße, café",
+    "utf-16": "Grüße 😀",
+}
 DIGEST_REALM = "venule"
 DIGEST_NONCE = "4b3f7e1c"
 
@@ -100,6 +108,10 @@ class Handler(BaseHTTPRequestHandler):
             out, extra["Content-Type"] = bytes(range(256)), "image/png"
         elif self.path == "/teapot":
             status = 418
+        elif self.path.removeprefix("/text/") in TEXTS:
+            name = self.path.removeprefix("/text/")
+            out = TEXTS[name].encode(name)
+            extra["Content-Type"] = f"text/plain; charset={name}"
         elif self.path == "/digest" and not self.signed_in():
             status, out = 401, b""
             extra["WWW-Authenticate"] = (

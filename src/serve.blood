@@ -507,7 +507,7 @@ priv fn App.ai_send(
     note_outside(mut db)?
     let o = s.run.done[0].clone()
     let secrets = s.secrets()
-    let body = without(std.text.from_utf8_lossy(o.reply.body), secrets)
+    let body = without(o.reply.text(), secrets)
     if o.reply.readable() is .None && !o.reply.body.is_empty() {
         let size = venule.size_text(o.reply.body.len())
         body = "(This isn't text. It has $size.)"

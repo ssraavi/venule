@@ -124,7 +124,7 @@ priv fn Run.adopt(mut r: Run) -> Sent {
         wish: child.key.clone(), error
         code: o.reply.status, time: o.reply.micros / 1000
         headers: head_rows(o.reply.head)
-        body: std.text.from_utf8_lossy(o.reply.body)
+        body: o.reply.text()
         set: child.set, unset: child.unset, gset: child.gset
         gunset: child.gunset
     }

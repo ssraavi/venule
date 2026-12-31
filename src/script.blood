@@ -104,7 +104,7 @@ pub fn script_input(
         for kv in head_rows(r.head) {
             got.push(Pair { name: kv.key.clone(), value: kv.value.clone() })
         }
-        let text = std.text.from_utf8_lossy(r.body)
+        let text = r.text()
         out.push(",\"response\":{\"code\":${r.status}")
         out.push(",\"time\":${r.micros / 1000}")
         out.push(",\"headers\":${map_json(got)},\"body\":${json_text(text)}}")
