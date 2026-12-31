@@ -148,7 +148,7 @@ pub fn Reply.value_at(r: Reply, want: str) -> Option<str> {
         return if value.is_empty() { .None } else { .Some(value) }
     }
     if !w.starts_with("$$") { return .None }
-    let v = follow_path(read_tree(std.text.from_utf8_lossy(r.body)), w)?
+    let v = follow_path(read_tree(r.text()), w)?
     if v.is_null() { return .None }
     if v.as_str() is .Some(text) { return .Some(text.clone()) }
     .Some(v.encode())

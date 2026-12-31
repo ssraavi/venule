@@ -97,3 +97,30 @@ test "Digest and NTLM go to Postman and back, and into code" {
         assert c.code(.Go).starts_with("// Add the ")
     }
 }
+
+/// A reply of `body` with this `Content-Type`.
+priv fn sent_as(kind: str, move body: Vec<u8>) -> Reply {
+    Reply { status: 200, head: "Content-Type: $kind", body }
+}
+
+test "a reply is read in the charset that the server names" {
+    let cyrillic = sent_as("text/plain; charset=windows-1251",
+        [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2])
+    assert cyrillic.text() == "Привет"
+    assert sent_as("text/plain;charset=\"Shift_JIS\"", [0x93, 0xFA, 0x96, 0x7B])
+        .text() == "日本"
+    assert sent_as("text/plain; charset=GBK", [0xD6, 0xD0, 0xCE, 0xC4])
+        .text() == "中文"
+    assert sent_as("text/html; charset=ISO-8859-1", [0x63, 0x61, 0x66, 0xE9])
+        .text() == "café"
+    // A byte order mark wins, also without a charset.
+    let wide = sent_as("application/json", [0xFF, 0xFE, 0x7B, 0, 0x7D, 0])
+    assert wide.text() == "{}" && wide.readable() is .Some(_)
+    assert sent_as("text/plain; charset=utf-16le", [0x68, 0, 0x69, 0])
+        .text() == "hi"
+    // UTF-8 stays as it was, and bytes that aren't text stay bytes.
+    assert sent_as("text/plain", std.bytes.of_str("é ok")).text() == "é ok"
+    assert sent_as("image/png", [0x89, 0x50, 0, 1]).readable() is .None
+    assert charset_of("text/plain; Charset=UTF-8; x=1") == "utf-8"
+    assert charset_of("text/plain").is_empty()
+}
