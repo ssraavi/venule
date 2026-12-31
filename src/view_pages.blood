@@ -165,8 +165,9 @@ fn import_page(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         rule(mut v, "edge3")
     }
     if s.incoming is .Some(all) { incoming(all, mut v); return }
-    let hint = "Postman, OpenAPI, HAR, Insomnia, Bruno, .http files, curl "
-    hint.push("commands and Restman's database. Choose a file, or paste.")
+    let hint = "Postman, also its Export Data zip, OpenAPI, HAR, Insomnia, "
+    hint.push("Bruno, .http files, curl commands and Restman's database. ")
+    hint.push("Choose a file, or paste.")
     v.col("hint", ui.Box { h: .Fixed(46.0) }) { mut v => note(mut v, hint) }
     let used: f32 = if s.from_file.is_empty() { 92.0 } else { 127.0 }
     let half = std.f32.round((h - used) * 0.5)

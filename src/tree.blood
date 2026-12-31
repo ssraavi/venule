@@ -46,6 +46,19 @@ pub fn forget_files(mut r: Request) -> Vec<str> {
     out
 }
 
+/// Adds another import to this one, after what it has.
+pub fn Imported.join(mut got: Imported, move more: Imported) {
+    let base = got.folders.len()
+    let Imported { folders, environments, notes, .. } = move more
+    for f in move folders {
+        let parent: Option<u64> = if f.parent is .Some(p) { .Some(p + base) }
+            else { .None }
+        got.folders.push(Folder { parent, ..f })
+    }
+    for e in move environments { got.environments.push(e) }
+    for n in move notes { got.notes.push(n) }
+}
+
 /// The same for every request of an import, with a note for each field.
 pub fn Imported.forget_files(mut got: Imported) {
     for f in mut got.folders {

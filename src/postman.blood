@@ -28,6 +28,37 @@ pub fn import_postman(text: str) -> Option<Imported> {
     .None
 }
 
+/// Reads the zip that Postman's Export Data makes: every collection and
+/// environment in it, in the order it holds them. `.None` if it isn't a zip
+/// or holds neither. It names no file of this computer: see `forget_files`.
+pub fn import_postman_zip(data: [u8]) -> Option<Imported> {
+    if data.len() < 4 || data[0] != 0x50 || data[1] != 0x4B { return .None }
+    let opened: Option<zip.Archive> = try zip.Archive.from_bytes(data)
+    let all = opened?
+    let opts = zip.Options.default()
+    let out = Imported {}
+    let found = false
+    for i in 0..all.entries().len() {
+        let path = all.entries()[i].path.clone()
+        if !lowercase(path).ends_with(".json") { continue }
+        let bytes: Option<Vec<u8>> = try all.bytes_at(i, opts)
+        let .Some(bytes) = bytes else {
+            out.notes.push("$path could not be read")
+            continue
+        }
+        let text: Option<str> = try bytes.to_str()
+        let got: Option<Imported> = if text is .Some(t) { import_postman(t) }
+            else { .None }
+        if got is .Some(one) {
+            out.join(one)
+            found = true
+        }
+    }
+    if !found { return .None }
+    out.forget_files()
+    .Some(out)
+}
+
 priv fn walk(at: std.json.Value, name: str, parent: Option<u64>,
     mut out: Imported)
 {
