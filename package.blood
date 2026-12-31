@@ -42,12 +42,15 @@ Package {
         symbols: ["venule_*"]
         common: Link {
             c_sources: [
-                "native/venule.c", "third_party/quickjs/quickjs-amalgam.c"
+                "native/venule.c", "native/venule_sql.c"
+                "third_party/quickjs/quickjs-amalgam.c"
             ]
             include_dirs: ["native", "third_party/quickjs"]
             c_flags: ["-O2", "-D_GNU_SOURCE"]
         }
-        linux: Link { libs: ["m", "pthread"] }
+        // The system's SQLite: native/venule_sql.c. Windows uses bsqlite.
+        linux: Link { libs: ["m", "pthread", "sqlite3"] }
+        macos: Link { libs: ["sqlite3"] }
         // Without this, Windows opens a console window beside the app.
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }

@@ -60,7 +60,7 @@ test "a query is offered what fits in each place" {
 test "the schema is looked around in, and helps with typing" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -108,7 +108,7 @@ test "shortcuts are read, checked and kept" {
     assert keys_from("") [1] == "cmd+n" && keys_from("[\"f1\"]")[0] == "f1"
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)

@@ -1,7 +1,9 @@
 namespace venule
 
 test "what is saved comes back, with its secrets kept elsewhere" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = std.path.join(dir.path(), "a.db")
@@ -51,7 +53,9 @@ test "what is saved comes back, with its secrets kept elsewhere" {
 }
 
 test "an import lands as a tree, and history has an end" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let s = Store.open(std.path.join(dir.path(), "a.db"))?
@@ -70,7 +74,9 @@ test "an import lands as a tree, and history has an end" {
 }
 
 test "two databases keep their secrets apart" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let names: Vec<str> = ["a", "b"]
@@ -94,7 +100,9 @@ test "two databases keep their secrets apart" {
 }
 
 test "a database from before prefixes still finds its secrets" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = std.path.join(dir.path(), "a.db")

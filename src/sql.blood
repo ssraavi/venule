@@ -1,0 +1,287 @@
+/// The database engine: the system's SQLite on Linux and macOS, and Blood's
+/// own on Windows. Both read and write the same files.
+namespace venule
+
+/// The calls into the system's SQLite, in native/venule_sql.c.
+pub extern service Sqlite {
+    priv fn open(path: [u8], how: u32, mut db: u64) -> i32 = "venule_sql_open"
+    priv fn close(db: u64) -> i32 = "venule_sql_close"
+    priv fn exec(db: u64, sql: [u8]) -> i32 = "venule_sql_exec"
+    priv fn prepare(db: u64, sql: [u8], mut st: u64) -> i32
+        = "venule_sql_prepare"
+    priv fn bind_int(st: u64, at: u32, v: i64) -> i32 = "venule_sql_bind_int"
+    priv fn bind_real(st: u64, at: u32, v: f64) -> i32
+        = "venule_sql_bind_real"
+    priv fn bind_bytes(st: u64, at: u32, v: [u8], blob: u32) -> i32
+        = "venule_sql_bind_bytes"
+    priv fn bind_null(st: u64, at: u32) -> i32 = "venule_sql_bind_null"
+    priv fn step(st: u64) -> i32 = "venule_sql_step"
+    priv fn columns(st: u64) -> u32 = "venule_sql_columns"
+    priv fn kind(st: u64, col: u32) -> u32 = "venule_sql_kind"
+    priv fn int(st: u64, col: u32) -> i64 = "venule_sql_int"
+    priv fn real(st: u64, col: u32) -> f64 = "venule_sql_real"
+    priv fn size(st: u64, col: u32) -> u64 = "venule_sql_size"
+    priv fn bytes(st: u64, col: u32, mut out: [u8]) = "venule_sql_bytes"
+    priv fn finish(st: u64) -> i32 = "venule_sql_finish"
+    priv fn last_id(db: u64) -> i64 = "venule_sql_last_id"
+}
+
+// How a file is opened, as in native/venule.h.
+priv const SQL_WRITE: u32 = 0
+priv const SQL_READ: u32 = 1
+priv const SQL_MEMORY: u32 = 2
+
+// SQLite's result codes.
+priv const SQL_OK: i32 = 0
+priv const SQL_ROW: i32 = 100
+priv const SQL_DONE: i32 = 101
+
+// What venule_sql_kind gives.
+priv const SQL_WHOLE: u32 = 1
+priv const SQL_REAL: u32 = 2
+priv const SQL_TEXT: u32 = 3
+priv const SQL_BLOB: u32 = 4
+
+/// An open database.
+pub linear enum Db { System(u64), Own(bsqlite.Database) }
+
+/// What a query gave, row by row.
+pub struct Rows { cells: Vec<Vec<bsqlite.OwnedVal>> }
+
+pub fn Rows.len(r: Rows) -> u64 { r.cells.len() }
+
+pub fn Rows.is_empty(r: Rows) -> bool { r.cells.is_empty() }
+
+/// A cell, or `.None` past the last row or column. NULL is `.Some(.Null)`.
+pub fn Rows.cell(r: Rows, row: u64, col: u64) -> Option<view bsqlite.OwnedVal>
+{
+    if row >= r.cells.len() { return .None }
+    r.cells[row].get_view(col)
+}
+
+/// Opens a file only to read it.
+pub fn Db.open(path: str) -> Db
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    if std.os.target() is .Windows {
+        return .Own(bsqlite.Database.open(path)?)
+    }
+    sql_opened(path, SQL_READ)?
+}
+
+/// Opens a file to read and write, and makes it if there is none.
+pub fn Db.open_rw(path: str) -> Db
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    if std.os.target() is .Windows {
+        return .Own(bsqlite.Database.open_rw(path)?)
+    }
+    sql_opened(path, SQL_WRITE)?
+}
+
+/// A database that is gone once it is closed.
+pub fn Db.open_memory() -> Db
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    if std.os.target() is .Windows {
+        return .Own(bsqlite.Database.open_memory_rw()?)
+    }
+    sql_opened(":memory:", SQL_MEMORY)?
+}
+
+pub fn Db.close(move d: Db) needs { std.sys.Fs, Sqlite } {
+    match move d {
+        .System(h) => { let _ = Sqlite.close(h) }
+        .Own(db) => bsqlite.Database.close(move db)
+    }
+}
+
+/// Runs every statement in `sql`.
+pub fn Db.exec(mut d: Db, sql: str)
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    if d is .System(h) {
+        sql_ok(Sqlite.exec(h, std.bytes.of_str(sql)))?
+        return
+    }
+    let _ = d.on_own(.Script, sql, [])?
+}
+
+/// Runs one statement with its values in place of each `?`.
+pub fn Db.exec_params(mut d: Db, sql: str, vals: [bsqlite.OwnedVal])
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    if d is .System(h) {
+        let _ = sql_run(h, sql, vals, false)?
+        return
+    }
+    let _ = d.on_own(.Write, sql, vals)?
+}
+
+pub fn Db.query(mut d: Db, sql: str) -> Rows
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    d.query_params(sql, [])?
+}
+
+/// Runs one query with its values in place of each `?`.
+pub fn Db.query_params(mut d: Db, sql: str, vals: [bsqlite.OwnedVal]) -> Rows
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    if d is .System(h) { return sql_run(h, sql, vals, true)? }
+    d.on_own(.Read, sql, vals)?
+}
+
+/// The id of the last row that was put in.
+pub fn Db.last_insert_rowid(d: Db) -> i64 needs { Sqlite } {
+    match d {
+        .System(h) => Sqlite.last_id(h)
+        .Own(db) => db.last_insert_rowid()
+    }
+}
+
+/// Gives SQL's `random()` its start. The system's SQLite has its own.
+pub fn Db.seed_random(mut d: Db)
+    needs { std.sys.Fs, std.sys.Random, Sqlite } fails { bsqlite.Error }
+{
+    let done: Result<(), bsqlite.Error> = .Ok(())
+    let back = match move std.mem.replace(mut d, .System(0)) {
+        .System(h) => Db.System(h)
+        .Own(db) => {
+            done = try own_seed(mut db)
+            Db.Own(move db)
+        }
+    }
+    Db.close(std.mem.replace(mut d, move back))
+    done?
+}
+
+priv fn sql_opened(path: str, how: u32) -> Db
+    needs { Sqlite } fails { bsqlite.Error }
+{
+    let h: u64 = 0
+    let rc = Sqlite.open(std.bytes.of_str(path), how, mut h)
+    if rc != SQL_OK { fail sql_trouble(rc) }
+    .System(h)
+}
+
+/// What Blood's own SQLite is asked to do.
+@derive(Copy)
+priv enum SqlAsk { Script, Write, Read }
+
+/// Does what is asked with Blood's own SQLite, which only Windows uses.
+priv fn Db.on_own(mut d: Db, ask: SqlAsk, sql: str, vals: [bsqlite.OwnedVal])
+    -> Rows needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
+{
+    let done: Result<Rows, bsqlite.Error> = .Ok(Rows { cells: [] })
+    let back = match move std.mem.replace(mut d, .System(0)) {
+        .System(h) => Db.System(h)
+        .Own(db) => {
+            done = try own_ask(mut db, ask, sql, vals)
+            Db.Own(move db)
+        }
+    }
+    Db.close(std.mem.replace(mut d, move back))
+    done?
+}
+
+// Each use of Blood's own SQLite tests the system itself, so that the build
+// for Linux and macOS leaves that engine out.
+
+priv fn own_seed(mut db: bsqlite.Database)
+    needs { std.sys.Random } fails { bsqlite.Error }
+{
+    if !(std.os.target() is .Windows) { fail bsqlite.Error.Unsupported }
+    db.seed_random()?
+}
+
+priv fn own_ask(
+    mut db: bsqlite.Database, ask: SqlAsk, sql: str, vals: [bsqlite.OwnedVal],
+) -> Rows needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !(std.os.target() is .Windows) { fail bsqlite.Error.Unsupported }
+    match ask {
+        .Script => { let _ = db.exec(sql)? }
+        .Write => { let _ = db.exec_params(sql, vals)? }
+        .Read => return own_rows(db.query_params(sql, vals)?)
+    }
+    Rows { cells: [] }
+}
+
+priv fn own_rows(set: bsqlite.RowSet) -> Rows {
+    let rows = Rows { cells: [] }
+    for i in 0..set.len() {
+        let row: Vec<bsqlite.OwnedVal> = []
+        for c in 0..set.columns.len() {
+            if set.cell(i, c) is .Some(v) { row.push(v.to_owned()) }
+        }
+        rows.cells.push(row)
+    }
+    rows
+}
+
+/// Runs one statement on the system's SQLite. Keeps its rows if `keep`.
+priv fn sql_run(h: u64, sql: str, vals: [bsqlite.OwnedVal], keep: bool) -> Rows
+    needs { Sqlite } fails { bsqlite.Error }
+{
+    let st: u64 = 0
+    sql_ok(Sqlite.prepare(h, std.bytes.of_str(sql), mut st))?
+    let rows = Rows { cells: [] }
+    if st == 0 { return rows }
+    defer sql_done(st)
+    for i in 0..vals.len() { sql_ok(sql_bind(st, (i + 1).to_u32(), vals[i]))? }
+    let rc = Sqlite.step(st)
+    while rc == SQL_ROW {
+        if keep { rows.cells.push(sql_row(st)) }
+        rc = Sqlite.step(st)
+    }
+    if rc != SQL_DONE { fail sql_trouble(rc) }
+    rows
+}
+
+priv fn sql_done(st: u64) needs { Sqlite } { let _ = Sqlite.finish(st) }
+
+priv fn sql_bind(st: u64, at: u32, v: bsqlite.OwnedVal) -> i32
+    needs { Sqlite }
+{
+    match v {
+        .Null => Sqlite.bind_null(st, at)
+        .Int(n) => Sqlite.bind_int(st, at, n)
+        .Real(x) => Sqlite.bind_real(st, at, x)
+        .Text(b) => Sqlite.bind_bytes(st, at, b, 0)
+        .Blob(b) => Sqlite.bind_bytes(st, at, b, 1)
+    }
+}
+
+priv fn sql_row(st: u64) -> Vec<bsqlite.OwnedVal> needs { Sqlite } {
+    let row: Vec<bsqlite.OwnedVal> = []
+    for c in 0..Sqlite.columns(st) {
+        let kind = Sqlite.kind(st, c)
+        if kind == SQL_WHOLE { row.push(.Int(Sqlite.int(st, c))); continue }
+        if kind == SQL_REAL { row.push(.Real(Sqlite.real(st, c))); continue }
+        if kind != SQL_TEXT && kind != SQL_BLOB { row.push(.Null); continue }
+        let out = Vec.filled<u8>(Sqlite.size(st, c), 0)
+        if !out.is_empty() { Sqlite.bytes(st, c, mut out) }
+        row.push(if kind == SQL_TEXT { .Text(out) } else { .Blob(out) })
+    }
+    row
+}
+
+priv fn sql_ok(rc: i32) fails { bsqlite.Error } {
+    if rc != SQL_OK { fail sql_trouble(rc) }
+}
+
+/// The engine's word for SQLite's result code, so that both say the same.
+priv fn sql_trouble(rc: i32) -> bsqlite.Error {
+    match rc {
+        5 | 6 => .Busy
+        13 => .Full
+        19 => .Constraint
+        20 => .Mismatch
+        11 | 26 => .Corrupt
+        3 | 8 | 10 | 14 => .Io
+        18 => .ResourceLimit
+        21 => .Usage
+        -1 => .Unsupported
+        _ => .Sql { at: 0 }
+    }
+}

@@ -24,7 +24,7 @@ pub struct Incoming {
 
 /// What is in an import, beside what is in the workspace.
 pub fn Store.look_at(mut s: Store, workspace: i64, got: Imported) -> Incoming
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let here = Set.new<str>()
     for f in s.folders(workspace)? {
@@ -69,7 +69,7 @@ pub fn Imported.tree(got: Imported, top: u64) -> Imported {
 /// Brings in what was chosen, or nothing if any of it fails. Gives how many
 /// requests and environments that were.
 pub fn Store.take_in(mut s: Store, workspace: i64, all: Incoming)
-    -> (u64, u64) needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    -> (u64, u64) needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let requests: u64 = 0
     let environments: u64 = 0
@@ -100,7 +100,7 @@ pub fn Store.take_in(mut s: Store, workspace: i64, all: Incoming)
 /// Puts a collection in the place of the one here with its name, which it
 /// takes the secrets and the environments from.
 fn Store.swap_folder(mut s: Store, workspace: i64, mut got: Imported)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let old = s.adopt(workspace, mut got)?
     let ids: Vec<i64> = []
@@ -117,7 +117,7 @@ fn Store.swap_folder(mut s: Store, workspace: i64, mut got: Imported)
 /// Changes the environment with this name, or adds it.
 fn Store.swap_environment(
     mut s: Store, workspace: i64, name: str, vars: Vec<Kv>,
-) needs { std.sys.Fs, Vault } fails { bsqlite.Error } {
+) needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error } {
     let fresh = vars.clone()
     for e in s.environments(workspace)? {
         if e.name != name { continue }

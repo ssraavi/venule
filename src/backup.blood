@@ -41,7 +41,7 @@ priv struct SavedWorkspace {
 
 /// A folder of the database and all below it, in the order of an import.
 pub fn Store.collect(mut s: Store, workspace: i64, top: Option<i64>)
-    -> Vec<Folder> needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    -> Vec<Folder> needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     s.gather(workspace, top)?.0
 }
@@ -49,7 +49,7 @@ pub fn Store.collect(mut s: Store, workspace: i64, top: Option<i64>)
 /// The same, with the place in the list that each folder's row got.
 pub fn Store.gather(mut s: Store, workspace: i64, top: Option<i64>)
     -> (Vec<Folder>, Map<i64, u64>)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let rows = s.folders(workspace)?
     let places = Map.new<i64, u64>()
@@ -85,7 +85,7 @@ pub fn Store.gather(mut s: Store, workspace: i64, top: Option<i64>)
 
 /// Everything in the database, secrets too, as JSON.
 priv fn Store.everything(mut s: Store) -> str
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let out: Vec<SavedWorkspace> = []
     for w in s.workspaces()? {
@@ -190,7 +190,7 @@ pub fn unlock_text(data: [u8], password: str) -> str fails { Refused } {
 }
 
 pub fn Store.back_up(mut s: Store, path: str, password: str)
-    needs { std.sys.Fs, std.sys.Random, Vault }
+    needs { std.sys.Fs, std.sys.Random, Vault, Sqlite }
     fails { bsqlite.Error, Refused }
 {
     let random: Option<Vec<u8>> = try std.sys.Random.bytes(28)
@@ -204,7 +204,7 @@ pub fn Store.back_up(mut s: Store, path: str, password: str)
 
 /// Adds the workspaces of a backup beside the ones here. Gives their number.
 pub fn Store.restore(mut s: Store, path: str, password: str) -> u64
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error, Refused }
 {
     let data = try { std.sys.Fs.read(path)? } catch {
         e => fail Refused { why: file_trouble(e, path) }
@@ -265,7 +265,7 @@ priv const ENVIRONMENT_END: str = ".postman_environment.json"
 /// Writes a workspace as Postman files, one for each top folder and
 /// environment, without secrets. Files of things that are gone go too.
 pub fn Store.sync_out(mut s: Store, workspace: i64, folder: str)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error, Refused }
 {
     let made: Option<()> = try std.sys.Fs.make_dir_all(folder)
     if made is .None { fail Refused { why: "Could not open $folder" } }
@@ -330,7 +330,7 @@ pub fn export_environment(name: str, vars: Vec<Kv>) -> str {
 /// Reads the files of a folder in. A collection or environment here with the
 /// same name is replaced, but keeps the secrets that files don't hold.
 pub fn Store.sync_in(mut s: Store, workspace: i64, folder: str) -> u64
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error, Refused }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error, Refused }
 {
     let files: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
     let .Some(files) = files else {
@@ -376,7 +376,7 @@ priv fn keep_auth(mut fresh: Auth, old: Auth) {
 /// Gives an import the secrets of the collection here with its name. The
 /// result has that one and all folders in it, or nothing.
 fn Store.adopt(mut s: Store, workspace: i64, mut got: Imported) -> Vec<i64>
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let all = s.folders(workspace)?
     for f in all {
@@ -512,8 +512,8 @@ priv fn restman_body(text: str) -> Body {
 }
 
 priv fn restman_vars(
-    mut db: bsqlite.Database, place: str, id: str, mut lost: u64,
-) -> Vec<Kv> needs { std.sys.Fs } fails { bsqlite.Error } {
+    mut db: Db, place: str, id: str, mut lost: u64,
+) -> Vec<Kv> needs { std.sys.Fs, Sqlite } fails { bsqlite.Error } {
     let sql = "SELECT key, value, is_secret, enabled FROM variables WHERE "
     sql.push(if place.is_empty() {
         "workspace_id IS NULL AND collection_id IS NULL "
@@ -545,10 +545,10 @@ pub fn is_database(path: str) -> bool needs { std.sys.Fs } {
 /// Copies every workspace out of a Restman database, which stays as it is.
 /// Gives the number of requests, and of secrets left in Restman's keychain.
 pub fn Store.import_restman(mut s: Store, path: str) -> (u64, u64)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
-    let db = bsqlite.Database.open(path)?
-    defer bsqlite.Database.close(move db)
+    let db = Db.open(path)?
+    defer Db.close(move db)
     let lost: u64 = 0
     let count: u64 = 0
     let general = restman_vars(mut db, "", "", mut lost)?

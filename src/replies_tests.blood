@@ -17,7 +17,7 @@ test "names are found in what is typed" {
 test "a suggestion is taken with the keys, in each kind of field" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -121,7 +121,7 @@ test "the parts of a call add up" {
 test "an import is looked at first, and can replace or be skipped" {
     provide {
         std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
-        venule.Native
+        venule.Native, venule.Sqlite
     } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)

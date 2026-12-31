@@ -126,7 +126,7 @@ priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
 pub fn mcp_main(home: str, own: str) -> u8
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
-        std.sys.Random, venule.Vault, venule.Native
+        std.sys.Random, venule.Vault, venule.Native, venule.Sqlite
     }
 {
     let why = ""
@@ -144,7 +144,7 @@ pub fn mcp_main(home: str, own: str) -> u8
 priv fn serve_ai(home: str, own: str)
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio
-        std.sys.Random, venule.Vault, venule.Native
+        std.sys.Random, venule.Vault, venule.Native, venule.Sqlite
     }
     fails { mcp.Error, mcp.stdio.Error, bsqlite.Error, venule.Refused }
 {
@@ -170,7 +170,9 @@ priv fn serve_ai(home: str, own: str)
 pub fn App.ai_result(
     mut s: App, tool: str, args: str, own: str, mut db: venule.Store,
 ) -> Result<str, venule.Refused>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault, venule.Sqlite
+    }
 {
     s.ai_wants = false
     let done: Result<str, venule.Refused> = try {
@@ -203,7 +205,9 @@ priv fn no(why: str) fails { venule.Refused } {
 priv fn App.ai_tool(
     mut s: App, tool: str, args: str, own: str, mut db: venule.Store,
 ) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault, venule.Sqlite
+    }
     fails { venule.Refused, bsqlite.Error, std.sys.IoError }
 {
     let read: Option<std.json.Value> = try std.json.Value.parse(args)
@@ -258,7 +262,7 @@ priv fn whole(v: std.json.Value, name: str) -> i64 {
 fn App.find_place(
     mut s: App, id: i64, folder: bool, mut db: venule.Store,
 ) -> u64
-    needs { std.sys.Fs, venule.Vault }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite }
     fails { venule.Refused, bsqlite.Error }
 {
     // First the one that is open.
@@ -446,7 +450,9 @@ priv struct AiReply {
 priv fn App.ai_send(
     mut s: App, v: std.json.Value, own: str, mut db: venule.Store,
 ) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault, venule.Sqlite
+    }
     fails { venule.Refused, bsqlite.Error, std.sys.IoError }
 {
     let id = whole(v, "request")
@@ -514,7 +520,9 @@ priv fn App.ai_send(
 
 /// Does all steps of what was started, and waits for each.
 fn App.go_on(mut s: App, own: str, mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault, venule.Sqlite
+    }
     fails { std.sys.IoError }
 {
     while !(s.task is .Idle) {
@@ -533,7 +541,9 @@ fn App.go_on(mut s: App, own: str, mut db: venule.Store)
 priv fn App.ai_run(
     mut s: App, v: std.json.Value, own: str, mut db: venule.Store,
 ) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, venule.Vault, venule.Sqlite
+    }
     fails { venule.Refused, bsqlite.Error, std.sys.IoError }
 {
     let id = whole(v, "collection")
@@ -599,7 +609,7 @@ priv struct AiMade {
 
 /// Tells an open window that something changed.
 priv fn note_outside(mut db: venule.Store)
-    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Clock, venule.Sqlite } fails { bsqlite.Error }
 {
     db.set_setting("outside", "${std.sys.Clock.wall().ns}")?
 }
@@ -607,7 +617,7 @@ priv fn note_outside(mut db: venule.Store)
 /// Takes in what an AI tool changed, unless something is half typed. Says
 /// whether there was anything.
 pub fn App.look_outside(mut s: App, mut db: venule.Store) -> bool
-    needs { std.sys.Fs, venule.Vault }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite }
 {
     if s.dirty || s.saving || !(s.task is .Idle) { return false }
     let done: Result<bool, bsqlite.Error> = try {
@@ -643,7 +653,7 @@ pub const AI_ASK: str =
 /// Reads whether AI tools may use the workspace's secrets, and shows an ask
 /// that is new.
 fn App.read_ai_secrets(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error }
 {
     let ws = s.workspace
     s.ai_secrets = db.setting("ai_secrets/$ws")? == "1"

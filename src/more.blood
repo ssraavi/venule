@@ -60,7 +60,7 @@ pub fn App.export_names(s: App) -> Vec<str> {
 }
 
 priv fn App.export_text(s: App, id: i64, mut db: venule.Store) -> str
-    needs { std.sys.Fs, venule.Vault, venule.Native }
+    needs { std.sys.Fs, venule.Vault, venule.Native, venule.Sqlite }
     fails { bsqlite.Error, venule.Refused }
 {
     let folders = db.collect(s.workspace, .Some(id))?
@@ -115,7 +115,7 @@ pub fn App.asking(s: App, w: Wanted) -> venule.Asking {
 /// Does what a file dialog was opened for, once a file is picked.
 pub fn App.picked(mut s: App, wanted: Wanted, path: str, mut db: venule.Store)
     needs {
-        std.sys.Fs, venule.Vault, venule.Native, std.sys.Random
+        std.sys.Fs, venule.Vault, venule.Native, std.sys.Random, venule.Sqlite
     }
 {
     let done: Result<(), venule.Refused> = try {
@@ -132,7 +132,9 @@ pub fn App.picked(mut s: App, wanted: Wanted, path: str, mut db: venule.Store)
 
 priv fn App.use_file(
     mut s: App, wanted: Wanted, path: str, mut db: venule.Store,
-) needs { std.sys.Fs, venule.Vault, venule.Native, std.sys.Random }
+) needs {
+    std.sys.Fs, venule.Vault, venule.Native, std.sys.Random, venule.Sqlite
+}
     fails { bsqlite.Error, venule.Refused, std.sys.IoError }
 {
     s.trouble = ""
@@ -258,6 +260,7 @@ fn App.more(
     mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, mut db: venule.Store,
 ) needs {
     std.sys.Fs, std.sys.Clock, venule.Vault, venule.Native, std.sys.Random
+    venule.Sqlite
 } fails { bsqlite.Error } {
     match move msg {
         .Field { field, text } => {
@@ -460,7 +463,7 @@ fn App.more(
 }
 
 priv fn App.new_mock(mut s: App, name: str, data: str, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let id = db.add_extra(s.workspace, "mock", name, data)?
     s.mocks = db.extras(s.workspace, "mock")?
@@ -468,7 +471,7 @@ priv fn App.new_mock(mut s: App, name: str, data: str, mut db: venule.Store)
 }
 
 priv fn App.sync_now(mut s: App, back: bool, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite }
 {
     let folder = s.sync.trim()
     if folder.is_empty() { s.trouble = "Type a folder first."; return }

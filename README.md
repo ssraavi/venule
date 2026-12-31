@@ -30,7 +30,7 @@ xattr -dr com.apple.quarantine /Applications/Venule.app
 **Linux** x64, Ubuntu 24.04 or as new, with a Vulkan driver:
 
 ```sh
-sudo apt install curl zenity libsecret-tools openssl
+sudo apt install curl zenity libsecret-tools openssl libsqlite3-0
 tar xzf venule-0.3.0-linux-x64.tar.gz
 ./venule-0.3.0-linux-x64/venule
 ```
@@ -271,9 +271,11 @@ blocks, 8 and 4 MiB at first in place of 128 and 64 MiB. Without Docker,
 `packaging/linux/wgpu-build.sh FOLDER` does the same with your Rust, Clang
 and git.
 
-At run time, Linux needs `curl`, plus `zenity` for file dialogs and
-`secret-tool` for secrets and `openssl` for secure WebSockets. A Mac needs
-OpenSSL from Homebrew for those, as its own can't check a server's name.
+At run time, Linux needs `curl` and the system's SQLite (`libsqlite3-0`),
+plus `zenity` for file dialogs and `secret-tool` for secrets and `openssl`
+for secure WebSockets. A Mac needs OpenSSL from Homebrew for those, as its
+own can't check a server's name. SQLite comes with macOS. On Windows, Venule
+uses Blood's own SQLite, built into the app.
 
 To make `build/Venule.app` on a Mac, with its icon:
 

@@ -1,7 +1,9 @@
 namespace venule
 
 test "a backup needs its password, and brings everything back" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let s = Store.open(std.path.join(dir.path(), "a.db"))?
@@ -28,7 +30,9 @@ test "a backup needs its password, and brings everything back" {
 }
 
 test "a folder of files goes out and comes back, and keeps secrets here" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let s = Store.open(std.path.join(dir.path(), "a.db"))?
@@ -61,7 +65,9 @@ test "a folder of files goes out and comes back, and keeps secrets here" {
 
 /// Needs a Restman database at `VENULE_RESTMAN`.
 test "a Restman database moves over" {
-    provide { std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain } {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, Vault.Plain, Sqlite
+    } {
         let .Some(old) = std.sys.Env.var("VENULE_RESTMAN") else { return }
         let dir = std.r#test.TempDir.with_prefix("venule")?
         defer std.r#test.TempDir.close_quiet(move dir)

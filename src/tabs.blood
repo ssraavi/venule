@@ -150,7 +150,7 @@ pub fn App.tabs_shown(s: App, fit: u64) -> (u64, u64) {
 
 /// Notes which tabs are open, for the next start.
 fn App.keep_tabs(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Sqlite } fails { bsqlite.Error }
 {
     if s.page is .Request { s.stash() }
     let kept = KeptTabs { at: s.tab }
@@ -167,7 +167,7 @@ fn App.keep_tabs(mut s: App, mut db: venule.Store)
 }
 
 fn App.open_tabs(mut s: App, mut db: venule.Store)
-    needs { std.sys.Fs, venule.Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, venule.Vault, venule.Sqlite } fails { bsqlite.Error }
 {
     let read: Option<KeptTabs> =
         try std.json.decode<KeptTabs>(db.setting("tabs/${s.workspace}")?)

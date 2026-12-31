@@ -7,7 +7,7 @@ priv const GLOBALS: str = "globals"
 /// The place after the last of its kind, or none if nobody has put them in
 /// an order of their own.
 fn Store.next_place(mut s: Store, sql: str, id: i64) -> i64
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     let last = int_at(s.db.query_params(sql, [num(id)])?, 0, 0)
     if last > 0 { last + 1 } else { 0 }
@@ -16,7 +16,7 @@ fn Store.next_place(mut s: Store, sql: str, id: i64) -> i64
 /// Puts a request in a folder, with everything there in the order of `ids`.
 pub fn Store.place_request(
     mut s: Store, id: i64, folder: i64, ids: Vec<i64>,
-) needs { std.sys.Fs } fails { bsqlite.Error } {
+) needs { std.sys.Fs, Sqlite } fails { bsqlite.Error } {
     s.begin()?
     let done: Result<(), bsqlite.Error> = try {
         let sql = "UPDATE requests SET folder_id = ? WHERE id = ?"
@@ -32,7 +32,7 @@ pub fn Store.place_request(
 pub fn Store.move_folder_out(
     mut s: Store, id: i64, workspace: i64, parent: Option<i64>,
     inside: Vec<i64>,
-) needs { std.sys.Fs } fails { bsqlite.Error } {
+) needs { std.sys.Fs, Sqlite } fails { bsqlite.Error } {
     s.begin()?
     let done: Result<(), bsqlite.Error> = try {
         for f in inside {
@@ -55,7 +55,7 @@ pub fn Store.move_folder_out(
 /// Puts a folder in another one, or at the top, in the order of `ids`.
 pub fn Store.place_folder(
     mut s: Store, id: i64, parent: Option<i64>, ids: Vec<i64>,
-) needs { std.sys.Fs } fails { bsqlite.Error } {
+) needs { std.sys.Fs, Sqlite } fails { bsqlite.Error } {
     s.begin()?
     let done: Result<(), bsqlite.Error> = try {
         let sql = "UPDATE folders SET parent_id = ? WHERE id = ?"
@@ -66,7 +66,7 @@ pub fn Store.place_folder(
 }
 
 fn Store.number(mut s: Store, table: str, ids: Vec<i64>)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     for i in 0..ids.len() {
         let sql = "UPDATE $table SET place = ? WHERE id = ?"
@@ -78,7 +78,7 @@ fn Store.number(mut s: Store, table: str, ids: Vec<i64>)
 /// and the group it is listed in.
 pub fn Store.place_environment(
     mut s: Store, id: i64, folder: Option<i64>, team: str,
-) needs { std.sys.Fs } fails { bsqlite.Error } {
+) needs { std.sys.Fs, Sqlite } fails { bsqlite.Error } {
     let sql = "UPDATE environments SET folder_id = ?, team = ? WHERE id = ?"
     s.run(sql, [maybe(folder), txt(team.trim()), num(id)])?
 }
@@ -95,7 +95,7 @@ pub fn Request.words(r: Request) -> str {
 
 /// The requests with `words` somewhere inside them.
 pub fn Store.search(mut s: Store, workspace: i64, words: str) -> Set<i64>
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     let found = Set.new<i64>()
     let wanted = lowercase(words.trim())
@@ -122,7 +122,7 @@ pub fn Store.search(mut s: Store, workspace: i64, words: str) -> Set<i64>
 // Variables for every workspace.
 
 pub fn Store.globals(mut s: Store) -> Vec<Kv>
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let vars = rows_from(s.setting(GLOBALS)?)
     let secret = false
@@ -135,7 +135,7 @@ pub fn Store.globals(mut s: Store) -> Vec<Kv>
 }
 
 pub fn Store.save_globals(mut s: Store, vars: Vec<Kv>)
-    needs { std.sys.Fs, Vault } fails { bsqlite.Error }
+    needs { std.sys.Fs, Vault, Sqlite } fails { bsqlite.Error }
 {
     let auth = Auth {}
     let plain = vars.clone()
@@ -153,7 +153,7 @@ pub const KEEP_LABELS: [str; 5] = [
 ]
 
 pub fn Store.keep_history(mut s: Store, n: i64)
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, Sqlite } fails { bsqlite.Error }
 {
     s.set_setting("history", "$n")?
     s.kept = n
