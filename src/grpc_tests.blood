@@ -120,3 +120,26 @@ test "the settings of an open call end with a dot of their own" {
         assert text.contains("http2-prior-knowledge")
     }
 }
+
+test "an import can't leave the folders of the .proto file" {
+    assert import_stays_inside("shop/v1/item.proto")
+    assert import_stays_inside("google/protobuf/empty.proto")
+    let bad: Vec<str> = [
+        "", "/etc/passwd", "../secret.proto", "a/../../b.proto",
+        "C:/Users/x.proto", "c:x.proto", "\\\\server\\share\\x.proto",
+        "a\\..\\b.proto", "//server/share/x.proto",
+    ]
+    for name in bad { assert !import_stays_inside(name) }
+}
+
+test "a .proto file that imports a file outside its folder is refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.proto")
+        let text = "syntax = \"proto3\";\nimport \"../../etc/x.proto\";\n"
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+        let got: Result<proto.gen.Schema, Refused> = try load_proto(path)
+        assert got is .Err(e) && e.why.contains("outside the folder")
+    }
+}

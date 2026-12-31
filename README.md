@@ -277,6 +277,20 @@ for secure WebSockets. A Mac needs OpenSSL from Homebrew for those, as its
 own can't check a server's name. SQLite comes with macOS. On Windows, Venule
 uses Blood's own SQLite, built into the app.
 
+To make a `.deb`, an `.rpm` and an `.AppImage` in `build/` from a release
+folder like the one the workflow makes, with `dpkg-deb`, `rpmbuild` and
+`appimagetool` where you have them:
+
+```sh
+packaging/linux/pack.sh build/venule-linux
+```
+
+On Windows, `packaging\windows\pack.ps1 build\venule.exe` makes a `.zip`,
+and with Inno Setup 6 an installer that needs no administrator.
+`tests\drive-windows.ps1` uses the window as the Linux driver does. The
+Platforms workflow, started by hand or by a release tag, builds and tests on
+all three systems and installs each Linux package on a clean machine.
+
 To make `build/Venule.app` on a Mac, with its icon:
 
 ```sh

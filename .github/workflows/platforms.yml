@@ -1,0 +1,147 @@
+name: Platforms
+# Builds, tests and packages Venule for Linux, macOS and Windows. It runs by
+# hand and for release tags, not on every push, as it takes long.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: 0.0.28
+  # Blood's macOS and Windows downloads, and their SHA-256 sums. Fill in the
+  # names and sums from Blood's release page; a job stops while its sum is
+  # empty, so nothing unchecked runs.
+  BLOOD_MACOS: blood-0.0.28-macos-arm64.tar.gz
+  BLOOD_MACOS_SHA256: ""
+  BLOOD_WINDOWS: blood-0.0.28-windows-x86_64-setup.exe
+  BLOOD_WINDOWS_SHA256: ""
+  # appimagetool, for the .AppImage. It is left out while the sum is empty.
+  APPIMAGETOOL_VERSION: "1.9.0"
+  APPIMAGETOOL_SHA256: ""
+
+jobs:
+  # The usual check builds and drives the app, and keeps it as "linux".
+  linux:
+    uses: ./.github/workflows/check.yml
+
+  linux-packages:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux
+          path: build
+      - name: Get the packaging tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends rpm zstd \
+            squashfs-tools
+          if [ -n "$APPIMAGETOOL_SHA256" ]; then
+            base=https://github.com/AppImage/appimagetool/releases/download
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/appimagetool" \
+              "$base/$APPIMAGETOOL_VERSION/appimagetool-x86_64.AppImage"
+            echo "$APPIMAGETOOL_SHA256  $RUNNER_TEMP/appimagetool" |
+              sha256sum -c
+            chmod +x "$RUNNER_TEMP/appimagetool"
+            sudo mv "$RUNNER_TEMP/appimagetool" /usr/local/bin/
+            echo APPIMAGE_EXTRACT_AND_RUN=1 >> "$GITHUB_ENV"
+          fi
+      - run: packaging/linux/pack.sh build/venule-linux
+      # Each package goes on a clean machine of its kind, and starts.
+      - name: Install them
+        run: |
+          docker run --rm -v "$PWD/build:/b" ubuntu:24.04 sh -c \
+            'apt-get update -q && apt-get install -yq /b/venule_*.deb &&
+             venule --version'
+          docker run --rm -v "$PWD/build:/b" fedora:41 sh -c \
+            'dnf install -yq /b/venule-*.rpm && venule --version'
+          if ls build/*.AppImage > /dev/null 2>&1; then
+            build/Venule-*-x86_64.AppImage --version
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: |
+            build/*.deb
+            build/*.rpm
+            build/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the compiler
+        env:
+          BLOOD: https://github.com/anomalyco/blood/releases/download
+        run: |
+          [ -n "$BLOOD_MACOS_SHA256" ] || {
+            echo "Fill in BLOOD_MACOS_SHA256 in this workflow"; exit 1; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" \
+            "$BLOOD/v$BLOOD_VERSION/$BLOOD_MACOS"
+          echo "$BLOOD_MACOS_SHA256  $RUNNER_TEMP/blood.tar.gz" |
+            shasum -a 256 -c
+          mkdir -p ~/tools/blood
+          tar xzf "$RUNNER_TEMP/blood.tar.gz" -C ~/tools/blood
+          echo "$HOME/tools/blood" >> "$GITHUB_PATH"
+          brew install openssl@3
+      - run: blood pkg fetch
+      - run: blood test
+      - run: packaging/macos/dmg.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: build/*.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      # The installer's name, its switch for a quiet install and the folder
+      # it puts blood in follow Blood's Windows guide: check them there.
+      - name: Install the compiler
+        env:
+          BLOOD: https://github.com/anomalyco/blood/releases/download
+        run: |
+          if (-not $env:BLOOD_WINDOWS_SHA256) {
+            throw 'Fill in BLOOD_WINDOWS_SHA256 in this workflow'
+          }
+          $setup = Join-Path $env:RUNNER_TEMP 'blood-setup.exe'
+          Invoke-WebRequest -Uri `
+            "$env:BLOOD/v$env:BLOOD_VERSION/$env:BLOOD_WINDOWS" `
+            -OutFile $setup
+          $sum = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($sum -ne $env:BLOOD_WINDOWS_SHA256.ToUpper()) {
+            throw "The compiler's sum is $sum"
+          }
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\blood'
+          Add-Content $env:GITHUB_PATH $bin
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build venule.app.main --opt z -o build\venule.exe
+      - run: packaging\windows\pack.ps1 build\venule.exe
+      - name: Use it
+        run: |
+          pip install -q -r tests\requirements.txt
+          Start-Process python -ArgumentList 'tests\server.py'
+          Start-Sleep -Seconds 3
+          tests\drive-windows.ps1 build\venule.exe build\pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows
+          path: |
+            build\*.zip
+            build\*setup.exe
+            build\pictures
