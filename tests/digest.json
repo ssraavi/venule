@@ -1,0 +1,29 @@
+{
+  "info": {"name": "Digest"},
+  "item": [
+    {
+      "name": "Right password",
+      "request": {
+        "method": "GET", "url": "http://127.0.0.1:8765/digest",
+        "auth": {"type": "digest", "digest": [
+          {"key": "username", "value": "ada"},
+          {"key": "password", "value": "pw"}]}
+      },
+      "event": [{"listen": "test", "script": {"exec": [
+        "pm.test('signs in', () => pm.expect(pm.response.code).to.equal(200));"
+      ]}}]
+    },
+    {
+      "name": "Wrong password",
+      "request": {
+        "method": "GET", "url": "http://127.0.0.1:8765/digest",
+        "auth": {"type": "digest", "digest": [
+          {"key": "username", "value": "ada"},
+          {"key": "password", "value": "nope"}]}
+      },
+      "event": [{"listen": "test", "script": {"exec": [
+        "pm.test('is refused', () => pm.expect(pm.response.code).to.equal(401));"
+      ]}}]
+    }
+  ]
+}

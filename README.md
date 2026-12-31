@@ -55,8 +55,9 @@ tar xzf venule-0.3.0-linux-x64.tar.gz
   inner to outer folders, then workspace, then globals. Names are offered
   as you type `{{`, and a value in a reply can be saved as one.
 - **Environments** in groups, for every collection or for only one
-- **Sign-ins:** bearer, basic, API key, AWS Signature V4 and OAuth 2.0 with
-  client credentials, a password, a refresh token or the browser (PKCE)
+- **Sign-ins:** bearer, basic, Digest, NTLM, API key, AWS Signature V4 and
+  OAuth 2.0 with client credentials, a password, a refresh token or the
+  browser (PKCE). On Windows, NTLM goes as Negotiate, as its curl has no NTLM.
 - **Scripts** in JavaScript before a request and after its reply, with the
   common parts of Postman's `pm`: `pm.test`, `pm.expect`, `pm.response`,
   `pm.environment` and more. They can send other requests, send theirs

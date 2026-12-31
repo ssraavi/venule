@@ -49,3 +49,51 @@ test "a curl command becomes a request" {
     assert g is .Some(g) && g.method == "GET" && g.query.len() == 2
     assert import_curl("wget a") is .None
 }
+
+test "curl signs in with Digest and NTLM by itself" {
+    let now = std.time.Timestamp { ns: 0 }
+    let r = Request { url: "https://a.test" }
+    r.auth = Auth { kind: .Digest, name: "ada", secret: "p\"w" }
+    let c = r.call(r.auth, now) ?? Call {}
+    let s = c.curl_config()
+    assert s.contains("\ndigest\n") && s.contains("user = \"ada:p\\\"w\"\n")
+    assert c.header("authorization") is .None
+    r.auth.kind = .Ntlm
+    let n = (r.call(r.auth, now) ?? Call {}).curl_config()
+    let word = if WINDOWS { "\nnegotiate\n" } else { "\nntlm\n" }
+    assert n.contains(word) && !n.contains("\ndigest\n")
+    // A header that the person typed wins, as for Basic.
+    r.headers = [Kv.of("Authorization", "Digest typed")]
+    let own = (r.call(r.auth, now) ?? Call {}).curl_config()
+    assert !own.contains("user = ")
+}
+
+test "curl's --digest and --ntlm come across" {
+    let d = import_curl("curl --digest -u ada:pw https://a.test")
+    assert d is .Some(d) && d.auth.kind == .Digest && d.auth.secret == "pw"
+    let n = import_curl("curl -u ada:pw --ntlm https://a.test")
+    assert n is .Some(n) && n.auth.kind == .Ntlm && n.auth.name == "ada"
+    let b = import_curl("curl -u ada:pw https://a.test")
+    assert b is .Some(b) && b.auth.kind == .Basic
+}
+
+test "Digest and NTLM go to Postman and back, and into code" {
+    for kind in [AuthKind.Digest, AuthKind.Ntlm] {
+        let r = Request { method: "GET", url: "https://a.test/x" }
+        r.auth = Auth { kind, name: "ada", secret: "{{pw}}" }
+        let item = Item { name: "One", request: r.clone() }
+        let f = Folder {
+            name: "Top", parent: .None, auth: Auth { kind: .None }
+            vars: [], items: [move item]
+        }
+        let text = export_as(.Postman, [move f])
+        assert text.contains("\"${login_word(kind)}\"")
+        let .Some(back) = import_any(text) else { assert false; return }
+        let a = back.folders[0].items[0].request.auth.clone()
+        assert a.kind == kind && a.name == "ada" && a.secret == "{{pw}}"
+        let c = r.call(r.auth, std.time.Timestamp { ns: 0 }) ?? Call {}
+        assert c.code(.Curl).contains(" -u 'ada:{{pw}}'")
+        assert c.code(.Python).starts_with("# Add the ")
+        assert c.code(.Go).starts_with("// Add the ")
+    }
+}

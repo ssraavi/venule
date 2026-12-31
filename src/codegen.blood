@@ -48,7 +48,18 @@ pub fn Call.code(c: Call, lang: Lang) -> str {
         .Ruby => c.as_ruby()
     }
     out.push("\n")
-    out
+    if c.login.is_empty() || lang is .Curl { return out }
+    let mark = if lang is .Python || lang is .Ruby { "#" } else { "//" }
+    let how = if c.login == "digest" { "Digest" } else { "NTLM" }
+    let note = "$mark Add the $how sign-in for ${c.user_name()} that your "
+    note.push("library has.\n")
+    "$note$out"
+}
+
+/// The name in `user`, without its password.
+priv fn Call.user_name(c: Call) -> str {
+    let colon = c.user.find(":") ?? c.user.len()
+    c.user[0..colon].clone()
 }
 
 priv fn Call.as_curl(c: Call) -> str {
@@ -58,6 +69,9 @@ priv fn Call.as_curl(c: Call) -> str {
     out.push(" ${shell(c.url)}")
     if c.options.follow { out.push(" \\\n  --location") }
     if !c.options.verify { out.push(" \\\n  --insecure") }
+    if !c.login.is_empty() {
+        out.push(" \\\n  --${c.login} -u ${shell(c.user)}")
+    }
     for (key, value) in c.headers {
         out.push(" \\\n  -H ${shell("$key: $value")}")
     }

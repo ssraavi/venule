@@ -94,6 +94,8 @@ pub fn import_curl(text: str) -> Option<Request> {
     let method = ""
     let data: Vec<str> = []
     let to_query = false
+    // `-u` is Basic unless `--digest` or `--ntlm` says otherwise.
+    let login: AuthKind = .Basic
     let i: u64 = 0
     while i < words.len() {
         let word = words[i].clone()
@@ -105,6 +107,9 @@ pub fn import_curl(text: str) -> Option<Request> {
             "-L" | "--location" => { r.options.follow = true; continue }
             "-G" | "--get" => { to_query = true; continue }
             "-I" | "--head" => { method = "HEAD"; continue }
+            "--digest" => { login = .Digest; continue }
+            "--ntlm" | "--negotiate" => { login = .Ntlm; continue }
+            "--basic" => { login = .Basic; continue }
             _ => {}
         }
         if ignored(word) { i += 1; continue }
@@ -166,6 +171,7 @@ pub fn import_curl(text: str) -> Option<Request> {
         }
         if used { i += 1 }
     }
+    if r.auth.kind is .Basic { r.auth.kind = login }
     split_query(mut r)
     let sent = std.text.join(data, "&")
     if to_query {

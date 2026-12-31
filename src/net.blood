@@ -214,6 +214,10 @@ pub fn Call.curl_config(c: Call) -> str {
     // The size has to be last.
     out.push("%{time_appconnect} %{time_starttransfer} %{size_header}\"\n")
     setting(mut out, "url", c.url)
+    if !c.login.is_empty() {
+        out.push("${c.login}\n")
+        setting(mut out, "user", c.user)
+    }
     if c.header("user-agent") is .None {
         setting(mut out, "user-agent", "Venule/$VERSION")
     }

@@ -21,6 +21,11 @@ pub struct Call {
     /// The file cookies are kept in, or nothing to do without.
     jar: str = ""
     http2: bool = false
+    /// A sign-in that curl does by itself: `digest`, or `ntlm`, which is
+    /// `negotiate` on Windows, as its curl has no NTLM of its own. `user` is
+    /// the `name:password` for it.
+    login: str = ""
+    user: str = ""
 }
 
 pub fn Call.header(c: Call, name: str) -> Option<str> {
@@ -204,6 +209,12 @@ priv fn Call.sign(mut c: Call, a: Auth, now: std.time.Timestamp)
             c.headers.push((name, secret))
         }
         .Aws => if !own { sign_call(mut c, a, now)? }
+        .Digest | .Ntlm => {
+            if own { return }
+            c.login = if a.kind is .Digest { "digest" }
+                else if WINDOWS { "negotiate" } else { "ntlm" }
+            c.user = "${a.name}:${a.secret}"
+        }
     }
 }
 
