@@ -855,8 +855,15 @@ priv fn App.rename(mut s: App, name: str) {
 
 /// A pasted curl command or an address with a query is taken apart.
 priv fn App.pasted_address(mut s: App) {
-    if venule.import_curl(s.request.url) is .Some(r) {
+    if venule.import_curl(s.request.url) is .Some(pasted) {
+        let r = pasted.clone()
+        let left = venule.forget_files(mut r)
         s.show(r)
+        if !left.is_empty() {
+            let names = std.text.join(left, ", ")
+            s.said = "Choose the file for $names again. "
+            s.said.push("A pasted command can't name one.")
+        }
         return
     }
     if s.request.url.contains("?") {

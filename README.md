@@ -74,7 +74,8 @@ tar xzf venule-0.3.0-linux-x64.tar.gz
   choose, with their replies. Search it, or pick two to see what changed.
 - **Import:** Postman, OpenAPI 3 and Swagger 2, HAR, Insomnia, Bruno, `.http`
   files, curl commands and Restman's database. You see what is in it first,
-  and choose what to keep, replace or skip.
+  and choose what to keep, replace or skip. A file to upload that an import
+  or a pasted curl command names is left out, and you choose it yourself.
 - **Export:** Postman v2.1, OpenAPI, HAR and curl, without secrets
 - **Code:** cURL, JavaScript, Python, Go, Rust, PHP, Java, C# and Ruby
 - **Plugins** in JavaScript that write code, import or export

