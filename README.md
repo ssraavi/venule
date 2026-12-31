@@ -31,8 +31,8 @@ xattr -dr com.apple.quarantine /Applications/Venule.app
 
 ```sh
 sudo apt install curl zenity libsecret-tools openssl libsqlite3-0
-tar xzf venule-0.3.0-linux-x64.tar.gz
-./venule-0.3.0-linux-x64/venule
+tar xzf venule-0.4.0-linux-x64.tar.gz
+./venule-0.4.0-linux-x64/venule
 ```
 
 ## What it does
