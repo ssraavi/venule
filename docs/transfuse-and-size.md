@@ -18,7 +18,7 @@ and Clang 19.
 | T4 | A Sent tab | `feature/sent-tab` | 1-2 days | one tab |
 | S2 | The system's SQLite on Linux and macOS | `build/system-sqlite` | 2-3 days | -2.4 MB |
 | T5 | Windows, installers and `.proto` paths | `ci/platforms` | 3-5 days | packages |
-| S3 | Blood's Vulkan renderer on Linux | `build/linux-vulkan` | 1-2 weeks | -2.8 MB |
+| S3 | A Vulkan renderer on Linux | `build/linux-vulkan` | done | -2.9 MB |
 | T6 | Postman backup zip, curl `--json`, text settings | one branch each | 2-3 days | small |
 | S4 | Packed shaders on macOS | `build/mac-small` | 1 day | about -0.2 MB |
 
@@ -30,7 +30,7 @@ and Clang 19.
 | S0 | 12.1 MB | 7.7 MB | 19.8 MB |
 | S1 | 12.1 MB | 2.9 MB (trimmed wgpu) | 15.0 MB |
 | S2 | about 9.7 MB | 2.9 MB | about 12.6 MB |
-| S3 | about 9.8 MB | none | about 9.8 MB |
+| S3 | 9.6 MB | none | 9.6 MB |
 
 Of the 12.1 MB after S0: Blood's SQLite 2.4 MB, data tables 2.3 MB (such as
 Brotli's dictionary and text tables), Preview's page drawing and pictures
@@ -194,33 +194,32 @@ and a Mac `.dmg`.
 **Tests:** each job runs `blood test` and its driver. Each package is
 installed on a clean machine of its kind and started.
 
-## S3: Blood's Vulkan renderer on Linux
+## S3: A Vulkan renderer on Linux
 
-Blood's `ui` already has a Vulkan 1.1 renderer for Android
-(`pkg/ui/android/host/vulkan_android.c` and `vulkan_text_android.c`). It
-loads `libvulkan.so` when it starts and draws boxes, shapes, pictures,
-lines, icons, text and shadows with shaders that come already built. It
-comes to about 0.125 MB, in place of 2.9 MB for the trimmed wgpu.
+Done on `build/linux-vulkan`. Transfuse draws through wgpu on Linux too, so
+it had no Vulkan code to take. Blood's Android renderer draws with its own
+shaders, which would not give the same pixels as the Linux ones.
 
-**Change:** a `linux/vulkan_linux.c` made from it, in Blood's `ui`:
+**Change:** Venule keeps a copy of Blood's `ui` in `third_party/blood-ui`,
+with what is changed listed in its README. `ui/linux/vk_linux.c`,
+`vk_pipe_linux.c` and `vk_frame_linux.c` take the place of `wgpu_linux.c`,
+2,200 lines in all. They open `libvulkan.so.1` when a window opens, make
+Wayland and X11 surfaces, and draw in `wgpu_linux.c`'s order. The shaders are
+Blood's own, compiled to SPIR-V once with the options wgpu uses, so nothing
+compiles shaders while the app starts. The best home for the change is still
+a pull request to `anomalyco/blood`, and the copy goes once Blood has it.
 
-1. Surfaces for Wayland (`VK_KHR_wayland_surface`) and X11
-   (`VK_KHR_xcb_surface`) in place of Android's.
-2. Glyphs from `text_linux.c` (FreeType and HarfBuzz) into its text atlas,
-   which on Android come from Java.
-3. A switch in `shell_linux.c` from the 64 wgpu calls to it, with wgpu kept
-   as a choice at build time.
+**Size:** the program grows by 30 KB, to 9.64 MB, and the 2.9 MB library no
+longer goes with it: 12.5 MB in all becomes 9.6 MB. The window takes 8 MB
+less memory, 149 MB in place of 157 MB right after it starts.
 
-The best home is a pull request to `anomalyco/blood`. If that waits, Venule
-keeps a patched `ui` under `third_party/`, with the patch beside it, and
-drops it once Blood has the change.
-
-**UI:** none. Every picture must match today's to the pixel.
-
-**Tests:** Blood's `smoke_linux` draws the same picture with both
-renderers, and the two are compared pixel by pixel. `tests/drive-linux.sh`
-pictures match today's. Then by hand: resizing, scaling, Wayland and X11,
-and Intel, AMD and Nvidia graphics.
+**Tests:** 160 tests pass. Against a build of Blood's own `ui`, under Xvfb
+with Mesa's lavapipe: the 18 pictures of `tests/drive-linux.sh`, 32 more of
+every page, menu and setting in the dark and light theme, four window
+sizes, and a headless frame with boxes, text and a picture are the same to
+the pixel. Only a clock, a time in ms and the program's own path differ.
+Not tried here: Wayland, a translucent window, and Intel, AMD and Nvidia
+drivers.
 
 ## T6: Smaller items
 

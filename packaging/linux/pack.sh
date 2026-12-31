@@ -2,9 +2,8 @@
 # Makes a .deb, an .rpm and an .AppImage from a built Venule, in build/.
 # Usage: packaging/linux/pack.sh FOLDER
 #
-# FOLDER holds what a release has: venule, built with packaging/build.sh and
-# its rpath set to $ORIGIN, libwgpu_native.so, LICENSE and
-# THIRD_PARTY_LICENSES. The .deb needs dpkg-deb, the .rpm rpmbuild with zstd
+# FOLDER holds what a release has: venule, built with packaging/build.sh,
+# LICENSE and THIRD_PARTY_LICENSES. The .deb needs dpkg-deb, the .rpm rpmbuild with zstd
 # and the .AppImage appimagetool with mksquashfs. A package whose tool is
 # missing is left out, and the script says so.
 set -eu
@@ -16,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
-for f in venule libwgpu_native.so LICENSE THIRD_PARTY_LICENSES; do
+for f in venule LICENSE THIRD_PARTY_LICENSES; do
     [ -f "$from/$f" ] || { echo "$from has no $f" >&2; exit 2; }
 done
 
@@ -50,15 +49,14 @@ Categories=Development;Network;
 DESKTOP
 }
 
-# The files as they are installed: the program and its graphics library in
-# /usr/lib/venule, which finds the library beside itself.
+# The files as they are installed: the program in /usr/lib/venule. It opens
+# the system's Vulkan loader, libvulkan.so.1, when it starts.
 root=$work/root
 mkdir -p "$root/usr/lib/venule" "$root/usr/bin" \
     "$root/usr/share/applications" \
     "$root/usr/share/icons/hicolor/256x256/apps" \
     "$root/usr/share/doc/venule"
 install -m 755 "$from/venule" "$root/usr/lib/venule/venule"
-install -m 644 "$from/libwgpu_native.so" "$root/usr/lib/venule/"
 ln -s ../lib/venule/venule "$root/usr/bin/venule"
 desktop > "$root/usr/share/applications/venule.desktop"
 icon "$root/usr/share/icons/hicolor/256x256/apps/venule.png"
@@ -113,8 +111,6 @@ Recommends: libsecret, openssl
 %define _binary_payload w19.zstdio
 %define __strip /bin/true
 %define debug_package %{nil}
-# The graphics library comes with it, so nothing else provides it.
-%global __requires_exclude ^libwgpu_native\\.so
 %global __provides_exclude_from ^/usr/lib/venule/.*
 
 %description
