@@ -110,7 +110,7 @@ shot secret
 click 1123 24; shot menu; click 1123 93 # Use it
 click 44 80; click 150 192; key ctrl+Return; sleep 1
 has 'Bearer s3cr3t-value' 'the folder sign-in with a secret variable'
-click 564 468; sleep .5; shot code      # Code
+click 614 468; sleep .5; shot code      # Code
 click 369 468
 
 click 150 220; key ctrl+Return; sleep 1
@@ -129,7 +129,7 @@ key ctrl+s; sleep .5
 import_ "$here/scripts.json"
 find_ 'GET First'; key ctrl+Return; sleep 1.5
 has '"X-Pre": "yes"' 'a script before a request'
-click 509 468; sleep .5; shot tests
+click 559 468; sleep .5; shot tests
 has 'PASS  the status' 'a test after a reply'
 click 369 468
 
