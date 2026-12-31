@@ -529,10 +529,22 @@ priv fn tool_line(s: App, mut v: ui.View<Msg>) {
 /// The sign-in of the open folder or request.
 fn sign_in(s: App, mut v: ui.View<Msg>) {
     let a = s.auth_open()
-    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
-    v.scroll("auth", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
+    // The menus stay above the part that scrolls, which would cut them off.
+    // Each line has the place it had inside it: 6 above, 34 high.
+    let top = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 0.0 }
+    })
+    v.row("kind", ui.Box { h: .Fixed(40.0), style: top }) { mut v =>
         let at = venule.index_in(venule.AUTH_KINDS, a.kind)
         choice(mut v, "kind", 170.0, venule.AUTH_LABELS, .Some(at), s, .Auth)
+    }
+    if a.kind is .OAuth {
+        v.row("grant", ui.Box { h: .Fixed(40.0), style: top }) { mut v =>
+            oauth_grant(s, mut v)
+        }
+    }
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
+    v.scroll("auth", ui.Box { h: .Fill, gap: 6.0, style: pad }) { mut v =>
         match a.kind {
             .Inherit => {
                 let from_ = s.sign_in(a)
@@ -570,7 +582,9 @@ fn sign_in(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn oauth(s: App, mut v: ui.View<Msg>, a: venule.Auth) {
+/// The kind of OAuth grant, and the token's buttons, on one line.
+priv fn oauth_grant(s: App, mut v: ui.View<Msg>) {
+    let a = s.auth_open()
     let line = ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }
     v.row("grant", line) { mut v =>
         let at = venule.index_in(venule.GRANTS, a.grant)
@@ -580,6 +594,9 @@ priv fn oauth(s: App, mut v: ui.View<Msg>, a: venule.Auth) {
         small(mut v, "drop", "Forget it", .DropToken)
         say(mut v, "has", s.token_text(), QUIET)
     }
+}
+
+priv fn oauth(s: App, mut v: ui.View<Msg>, a: venule.Auth) {
     if a.grant is .Code {
         setting(s, mut v, "Sign-in page", .AuthUrl, a.auth_url)
     }
