@@ -1,0 +1,24 @@
+#!/bin/sh
+# A clang for a small Venule. packaging/build.sh copies it to build/ and sets
+# BLOOD_CC to it, and VENULE_CLANG to the real clang. Its name has no ending,
+# so that Blood takes it for clang.
+#
+# Blood builds C code for speed. This builds it for size instead, which is
+# QuickJS and the C of Blood's window. The program is linked with LLVM's
+# linker, which merges functions that are the same.
+link=1
+n=$#
+while [ "$n" -gt 0 ]; do
+    a=$1
+    shift
+    n=$((n - 1))
+    case "$a" in
+        -O2 | -O3) a=-Oz ;;
+        -c | -E | -S | -fsyntax-only | --version | -print*) link= ;;
+    esac
+    set -- "$@" "$a"
+done
+if [ -n "$link" ]; then
+    set -- "$@" -fuse-ld=lld -Wl,--icf=safe
+fi
+exec "${VENULE_CLANG:?set by packaging/build.sh}" "$@"
