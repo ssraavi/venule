@@ -260,6 +260,13 @@ beside your Clang, `ld.lld` on Linux or `ld64.lld` on a Mac, the C code is
 built for size and the whole program is optimized at once. On Linux that
 makes it about 2.3 MB smaller. Without the linker it builds as before.
 
+On Linux, `packaging/linux/wgpu.sh FOLDER` builds the graphics library that
+goes with the app, in Docker: wgpu-native with only Vulkan and WGSL, built
+for size, 2.9 MB in place of 7.7 MB. It also reserves GPU memory in small
+blocks, 8 and 4 MiB at first in place of 128 and 64 MiB. Without Docker,
+`packaging/linux/wgpu-build.sh FOLDER` does the same with your Rust, Clang
+and git.
+
 At run time, Linux needs `curl`, plus `zenity` for file dialogs and
 `secret-tool` for secrets and `openssl` for secure WebSockets. A Mac needs
 OpenSSL from Homebrew for those, as its own can't check a server's name.

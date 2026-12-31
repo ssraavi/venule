@@ -101,14 +101,25 @@ jobs:
 
       - run: blood pkg fetch
       - run: blood test
+
+      # The small graphics library that goes with the app. It is built once,
+      # and kept for as long as its scripts stay the same.
+      - uses: actions/cache@v6
+        id: small-wgpu
+        with:
+          path: ~/small-wgpu
+          key: small-wgpu-${{ hashFiles('packaging/linux/wgpu*.sh') }}
+      - name: Build the small graphics library
+        if: steps.small-wgpu.outputs.cache-hit != 'true'
+        run: packaging/linux/wgpu.sh ~/small-wgpu
+
       - name: Build
         run: |
           mkdir -p build/venule-linux
           packaging/build.sh build/venule-linux/venule
           strip build/venule-linux/venule
-          cp /usr/local/lib/libwgpu_native.so LICENSE THIRD_PARTY_LICENSES \
+          cp ~/small-wgpu/libwgpu_native.so LICENSE THIRD_PARTY_LICENSES \
             build/venule-linux/
-          strip build/venule-linux/libwgpu_native.so
           patchelf --set-rpath '$ORIGIN' build/venule-linux/venule
 
       # Only from main, as all branches can start from what main compiled.
