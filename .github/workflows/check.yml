@@ -10,6 +10,8 @@ on:
   workflow_call:
 permissions:
   contents: read
+  # To find an earlier run that checked the same files.
+  actions: read
 # A newer push makes the check of the one before it pointless.
 concurrency:
   group: check-${{ github.ref }}
@@ -24,16 +26,60 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      # A check that passed leaves an artifact named after the files it
+      # checked, their Git tree. With one, a pull request or a release tag
+      # takes that run's build, and main only compiles, for its cache. A run
+      # by hand or a second attempt checks everything. Runs of forks don't
+      # count, as they can name an artifact anything.
+      - name: Look for a check of the same files
+        id: same
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGAIN: >-
+            ${{ github.event_name == 'workflow_dispatch' ||
+            github.run_attempt > 1 }}
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" \
+            --jq .tree.sha)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if [ "$AGAIN" = true ]; then exit 0; fi
+          run=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/artifacts?name=passed-$tree" \
+            --jq "[.artifacts[] | select(.expired | not) | .workflow_run
+              | select(.head_repository_id == $GITHUB_REPOSITORY_ID)
+              | .id][0] // empty") || run=
+          [ -n "$run" ] || exit 0
+          echo "Run $run checked the same files"
+          echo "checked=$run" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "build=$run" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Take the build of that check
+        if: steps.same.outputs.build != ''
+        uses: actions/download-artifact@v7
+        with:
+          name: linux
+          path: build
+          run-id: ${{ steps.same.outputs.build }}
+          github-token: ${{ github.token }}
+      # An artifact doesn't keep that a file is a program.
+      - if: steps.same.outputs.build != ''
+        run: chmod +x build/venule-linux/venule
+
       - uses: actions/checkout@v7
+        if: steps.same.outputs.build == ''
 
       # The compiler, which keeps to its version.
       - uses: actions/cache@v6
         id: tools
+        if: steps.same.outputs.build == ''
         with:
           path: ~/tools
           key: tools-${{ runner.os }}-blood-${{ env.BLOOD_VERSION }}
       - name: Download the compiler
-        if: steps.tools.outputs.cache-hit != 'true'
+        if: >-
+          steps.same.outputs.build == '' &&
+          steps.tools.outputs.cache-hit != 'true'
         env:
           BLOOD: https://github.com/anomalyco/blood/releases/download
         run: |
@@ -48,6 +94,7 @@ jobs:
 
       # Packages and wheels, so that only their installation takes time.
       - uses: actions/cache@v6
+        if: steps.same.outputs.build == ''
         with:
           path: |
             ~/debs
@@ -57,6 +104,7 @@ jobs:
             hashFiles('.github/workflows/check.yml', 'tests/requirements.txt')
             }}
       - name: Install what the build needs
+        if: steps.same.outputs.build == ''
         run: |
           mkdir -p ~/debs/partial
           # Nobody reads manuals here, and indexing them is slow.
@@ -84,6 +132,7 @@ jobs:
       # still hold, so one from other code is a good start too.
       - uses: actions/cache/restore@v6
         id: compiled
+        if: steps.same.outputs.build == ''
         with:
           path: ~/compiled
           key: >-
@@ -93,9 +142,12 @@ jobs:
             compiled-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
 
       - run: blood pkg fetch
+        if: steps.same.outputs.build == ''
       - run: blood test
+        if: steps.same.outputs.build == ''
 
       - name: Build
+        if: steps.same.outputs.build == ''
         run: |
           mkdir -p build/venule-linux
           packaging/build.sh build/venule-linux/venule
@@ -122,6 +174,7 @@ jobs:
           key: ${{ steps.compiled.outputs.cache-primary-key }}
 
       - name: Use it
+        if: steps.same.outputs.checked == ''
         run: |
           python3 tests/server.py &
           python3 tests/ws_server.py &
@@ -135,3 +188,15 @@ jobs:
           name: linux
           path: build
           retention-days: 14
+
+      # Last, so that it is only there when everything passed.
+      - name: Note that these files passed
+        if: steps.same.outputs.checked == ''
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
+      - uses: actions/upload-artifact@v7
+        if: steps.same.outputs.checked == ''
+        with:
+          name: passed-${{ steps.same.outputs.tree }}
+          path: ${{ runner.temp }}/passed
+          retention-days: 14
+          overwrite: true
