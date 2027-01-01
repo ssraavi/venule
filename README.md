@@ -254,8 +254,8 @@ start Venule from a terminal, it is the terminal that needs this.
 ## Build
 
 You need Blood 0.0.28 and Clang 19 or newer. On Linux you also need a Vulkan
-driver, `wgpu-native` v29 in `/usr/local` and the development packages listed
-in [the workflow](.github/workflows/check.yml).
+driver, the Vulkan headers (`libvulkan-dev`) and the development packages
+listed in [the workflow](.github/workflows/check.yml).
 
 ```sh
 blood test
@@ -267,18 +267,15 @@ beside your Clang, `ld.lld` on Linux or `ld64.lld` on a Mac, the C code is
 built for size and the whole program is optimized at once. On Linux that
 makes it about 2.3 MB smaller. Without the linker it builds as before.
 
-On Linux, `packaging/linux/wgpu.sh FOLDER` builds the graphics library that
-goes with the app, in Docker: wgpu-native with only Vulkan and WGSL, built
-for size, 2.9 MB in place of 7.7 MB. It also reserves GPU memory in small
-blocks, 8 and 4 MiB at first in place of 128 and 64 MiB. Without Docker,
-`packaging/linux/wgpu-build.sh FOLDER` does the same with your Rust, Clang
-and git.
+On Linux the window draws through Vulkan itself, with a copy of Blood's
+`ui` in [third_party/blood-ui](third_party/blood-ui/README.md), so no
+graphics library goes with the app.
 
-At run time, Linux needs `curl` and the system's SQLite (`libsqlite3-0`),
-plus `zenity` for file dialogs and `secret-tool` for secrets and `openssl`
-for secure WebSockets. A Mac needs OpenSSL from Homebrew for those, as its
-own can't check a server's name. SQLite comes with macOS. On Windows, Venule
-uses Blood's own SQLite, built into the app.
+At run time, Linux needs a Vulkan driver, `curl` and the system's SQLite
+(`libsqlite3-0`), plus `zenity` for file dialogs, `secret-tool` for secrets
+and `openssl` for secure WebSockets. A Mac needs OpenSSL from Homebrew for
+those, as its own can't check a server's name. SQLite comes with macOS. On
+Windows, Venule uses Blood's own SQLite, built into the app.
 
 To make a `.deb`, an `.rpm` and an `.AppImage` in `build/` from a release
 folder like the one the workflow makes, with `dpkg-deb`, `rpmbuild` and
