@@ -47,6 +47,15 @@ test "the pointer finds the character, also after wide ones" {
     assert c.selected() == "日本x"
 }
 
+test "emoji are drawn by themselves, in whole columns" {
+    let parts = venule.stretches("ok ✅ a😀👨‍👩‍👧⚠️ ✓ 日本 🇮🇳")
+    let said = ""
+    for p in parts { said.push("${p.text}:${p.cols}:${p.emoji}|") }
+    assert said.starts_with("ok :3:false|✅:2:true| a:2:false|")
+    assert said.ends_with("|😀👨‍👩‍👧⚠️:10:true| ✓ 日本 :8:false|🇮🇳:2:true|")
+    assert venule.stretches("").len() == 0
+}
+
 test "a reply can be selected but not changed" {
     let c = Code.of("one\ntwo", "", false)
     c.act(.Key { key: .Char { ch: 'a' }, mods: CMD }, Pane {})
