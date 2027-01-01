@@ -7,6 +7,8 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+  # check.yml looks for an earlier check of the same files.
+  actions: read
 env:
   BLOOD_VERSION: 0.0.29
   # Blood's macOS and Windows downloads, and their SHA-256 sums. Fill in the
@@ -21,7 +23,8 @@ env:
   APPIMAGETOOL_SHA256: ""
 
 jobs:
-  # The usual check builds and drives the app, and keeps it as "linux".
+  # The usual check builds and drives the app, or takes the build of an
+  # earlier check of the same files, and keeps it as "linux".
   linux:
     uses: ./.github/workflows/check.yml
 
