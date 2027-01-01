@@ -157,6 +157,7 @@ enum {
     VK_UI_PSO_STROKE,
     VK_UI_PSO_IMAGE,
     VK_UI_PSO_TRI,
+    VK_UI_PSO_COLOR_GLYPH,
     VK_UI_PSO_COUNT,
 };
 
@@ -193,6 +194,10 @@ struct UiGpu {
     VkUiBuffer atlas_stage;
     VkUiBuffer readback;
     VkUiImage atlas;
+    // Colour emoji, made with the first one a frame draws.
+    VkUiImage color_atlas;
+    VkUiBuffer color_stage;
+    bool color_atlas_failed;
     VkUiInstances quads, tris, strokes, imgs;
     VkUiImage images[VK_UI_IMAGE_SLOTS];
     // Headless: the offscreen target every frame draws into.
@@ -215,6 +220,8 @@ struct UiGpu {
     bool lost;
     bool short_reported;
     uint32_t width_pt, height_pt;
+    // The size in pixels that the shell asks for; 0 = points * scale.
+    uint32_t target_px_w, target_px_h;
     uint32_t px_w, px_h;
     float scale;
     uint32_t frame_ix;
@@ -235,12 +242,14 @@ bool vk_ui_make_image(
 bool vk_ui_fill_image(
     UiGpu *g, VkImage img, const VkUiBuffer *src, uint32_t row_px,
     uint32_t w, uint32_t h);
+void vk_ui_drop_image(UiGpu *g, VkUiImage *im);
 void vk_ui_wait_frame(UiGpu *g);
 bool vk_ui_configure(UiGpu *g);
 
 // vk_pipe_linux.c, for vk_linux.c and vk_frame_linux.c.
 bool vk_ui_make_pipelines(UiGpu *g);
 bool vk_ui_make_resources(UiGpu *g);
+void vk_ui_make_color_atlas(UiGpu *g);
 VkDescriptorSet vk_ui_alloc_set(
     UiGpu *g, VkDescriptorPool pool, VkDescriptorSetLayout dsl);
 void vk_ui_write_image_desc(

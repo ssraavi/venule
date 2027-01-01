@@ -144,8 +144,25 @@ priv fn code_row(
                 let st = v.style(ui.Style {
                     color: .Some(rgb(tone_ink(sp.tone))), font: mono,
                         skip_text_measure: true })
-                v.text_box("$k", text, .Fixed(wide.to_f32() * cw),
-                    .Fixed(venule.LINE_H), st)
+                if c.ascii {
+                    v.text_box("$k", text, .Fixed(wide.to_f32() * cw),
+                        .Fixed(venule.LINE_H), st)
+                    continue
+                }
+                // An emoji is a quarter wider than it is tall: this fits it
+                // into its two columns.
+                let small = v.style(ui.Style {
+                    color: .Some(rgb(tone_ink(sp.tone))),
+                        font: ui.Font { size_pt: mono.size_pt * 0.78, ..mono },
+                        skip_text_measure: true })
+                let parts = venule.stretches(text)
+                for j in 0..parts.len() {
+                    let part = parts[j]
+                    v.text_box("$k.$j", part.text,
+                        .Fixed(part.cols.to_f32() * cw),
+                        .Fixed(venule.LINE_H),
+                        if part.emoji { small } else { st })
+                }
             }
         }
         if c.focused && c.caret >= a && c.caret <= b {

@@ -15,7 +15,7 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 env:
-  BLOOD_VERSION: 0.0.28
+  BLOOD_VERSION: 0.0.29
   BLOOD_CPU: x86-64
   BLOOD_CC: /usr/bin/clang-19
 
@@ -41,7 +41,7 @@ jobs:
           curl -fsSL --retry 3 -o blood.tar.gz \
             "$BLOOD/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
           sha256sum -c <<'SUMS'
-          6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz
+          9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083  blood.tar.gz
           SUMS
           mkdir -p ~/tools/blood
           tar xzf blood.tar.gz -C ~/tools/blood
@@ -71,7 +71,8 @@ jobs:
             libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
             mesa-vulkan-drivers xvfb xauth openbox xdotool xclip zenity \
             imagemagick sqlite3 libsqlite3-dev libsecret-tools gnome-keyring \
-            dbus-x11 fonts-dejavu-core fonts-noto-cjk
+            dbus-x11 fonts-dejavu-core fonts-noto-cjk \
+            fonts-noto-color-emoji
           sudo chown -R "$USER" ~/debs
           rm -rf ~/debs/lock ~/debs/partial
           pip install -q --break-system-packages -r tests/requirements.txt

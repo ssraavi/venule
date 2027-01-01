@@ -92,13 +92,45 @@ static void draw_images(Pass *p, uint32_t first, uint32_t count) {
     }
 }
 
+// A colour glyph's alpha is negative: text_linux.c marks it so.
+static bool glyph_is_color(const GlyphInst *gi) {
+    uint16_t c[4];
+    memcpy(c, &gi->color, sizeof(c));
+    return (c[3] & 0x8000u) != 0u && (c[3] & 0x7FFFu) != 0u;
+}
+
+// Runs of plain glyphs and colour emoji, in order.
+static void draw_glyphs(Pass *p, uint32_t first, uint32_t count) {
+    UiGpu *g = p->g;
+    if (!g->color_atlas.set && !g->color_atlas_failed) {
+        draw(p, VK_UI_PSO_GLYPH, 6, first, count);
+        return;
+    }
+    uint32_t i = first, end = first + count;
+    while (i < end) {
+        bool color = glyph_is_color(&g->glyphs[i]);
+        uint32_t j = i + 1;
+        while (j < end && glyph_is_color(&g->glyphs[j]) == color) j++;
+        if (!color) {
+            draw(p, VK_UI_PSO_GLYPH, 6, i, j - i);
+        } else if (g->color_atlas.set) {
+            bind(p, VK_UI_PSO_COLOR_GLYPH);
+            vk_ui_vkCmdBindDescriptorSets(
+                p->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->image_pl, 1, 1,
+                &g->color_atlas.set, 0, NULL);
+            vk_ui_vkCmdDraw(p->cmd, 6, j - i, 0, i);
+        }
+        i = j;
+    }
+}
+
 static void draw_unbanded(Pass *p, const Layer *l) {
     draw_quads(p, l->q_start, l->q_count);
     draw(p, VK_UI_PSO_TRI, 3, l->t_start, l->t_count);
     draw_images(p, l->i_start, l->i_count);
     draw(p, VK_UI_PSO_STROKE, 6, l->s_start, l->s_count);
-    draw(p, VK_UI_PSO_GLYPH, 6, l->ig_start, l->ig_count);
-    draw(p, VK_UI_PSO_GLYPH, 6, l->g_start, l->g_count);
+    draw_glyphs(p, l->ig_start, l->ig_count);
+    draw_glyphs(p, l->g_start, l->g_count);
 }
 
 static void draw_layer(Pass *p, const Layer *l, bool icons) {
@@ -134,10 +166,10 @@ static void draw_layer(Pass *p, const Layer *l, bool icons) {
             si = end;
         }
         if (icons && ui_band_mask_has(l->ig_mask, b)) {
-            draw(p, VK_UI_PSO_GLYPH, 6, l->ig_first[b], l->ig_by_band[b]);
+            draw_glyphs(p, l->ig_first[b], l->ig_by_band[b]);
         }
         if (ui_band_mask_has(l->g_mask, b)) {
-            draw(p, VK_UI_PSO_GLYPH, 6, l->g_first[b], l->g_by_band[b]);
+            draw_glyphs(p, l->g_first[b], l->g_by_band[b]);
         }
     }
 }
@@ -216,6 +248,14 @@ static uint32_t shape_layer(
     return total;
 }
 
+// The points the target covers: exact where the shell asked for pixels, so
+// drawing and the pointer share one scale.
+static float viewport_pt(
+    uint32_t pt, float scale, uint32_t asked_px, uint32_t px) {
+    if (asked_px > 0u && scale > 0.0f && px > 0u) return (float)px / scale;
+    return (float)pt;
+}
+
 // The frame's quads (behind a sidebar backing, band 0, where the Mac shows
 // its vibrancy view), images, strokes and triangles, split into layers.
 static void partition(
@@ -231,7 +271,8 @@ static void partition(
         float c = vk_ui_srgb_to_lin(24), d = vk_ui_srgb_to_lin(26);
         memset(&qd[0], 0, sizeof(qd[0]));
         qd[0].rect = (blood_f32x4){ 0.0f, 0.0f, sidebar_w_pt,
-                                    (float)g->height_pt };
+                                    viewport_pt(g->height_pt, g->scale,
+                                                g->target_px_h, g->px_h) };
         qd[0].fill = (blood_f16x4){ (_Float16)c, (_Float16)c, (_Float16)d,
                                     (_Float16)1.0f };
         qn = 1u;
@@ -347,34 +388,49 @@ static uint32_t shape_frame(
     return ov->ig_start + ov->ig_count;
 }
 
-// Copies the atlas rows text_linux.c wrote since the last frame.
-static void upload_atlas(UiGpu *g, VkCommandBuffer cmd) {
-    uint32_t y0 = 0, y1 = 0;
-    if (!ui_text_take_dirty(g->text, &y0, &y1)) return;
-    size_t off = (size_t)y0 * UI_ATLAS_DIM;
-    memcpy((uint8_t *)g->atlas_stage.map + off, ui_text_atlas(g->text) + off,
-           (size_t)(y1 - y0) * UI_ATLAS_DIM);
+// Copies rows [y0, y1) of a square atlas through its staging buffer.
+static void copy_rows(
+    VkCommandBuffer cmd, VkImage img, const VkUiBuffer *stage,
+    const uint8_t *px, uint32_t dim, uint32_t texel, uint32_t y0,
+    uint32_t y1) {
+    size_t row = (size_t)dim * texel, off = (size_t)y0 * row;
+    memcpy((uint8_t *)stage->map + off, px + off, (size_t)(y1 - y0) * row);
     vk_ui_image_barrier(
-        cmd, g->atlas.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy copy = {
         .bufferOffset = off,
-        .bufferRowLength = UI_ATLAS_DIM,
+        .bufferRowLength = dim,
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .imageOffset = { 0, (int32_t)y0, 0 },
-        .imageExtent = { UI_ATLAS_DIM, y1 - y0, 1 },
+        .imageExtent = { dim, y1 - y0, 1 },
     };
     vk_ui_vkCmdCopyBufferToImage(
-        cmd, g->atlas_stage.buf, g->atlas.img,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        cmd, stage->buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+        &copy);
     vk_ui_image_barrier(
-        cmd, g->atlas.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+// Copies the atlas rows text_linux.c wrote since the last frame.
+static void upload_atlases(UiGpu *g, VkCommandBuffer cmd) {
+    uint32_t y0 = 0, y1 = 0;
+    if (ui_text_take_dirty(g->text, &y0, &y1)) {
+        copy_rows(cmd, g->atlas.img, &g->atlas_stage, ui_text_atlas(g->text),
+                  UI_ATLAS_DIM, 1u, y0, y1);
+    }
+    const uint8_t *color = ui_text_color_atlas(g->text);
+    if (color && g->color_atlas.set &&
+        ui_text_take_color_dirty(g->text, &y0, &y1)) {
+        copy_rows(cmd, g->color_atlas.img, &g->color_stage, color,
+                  UI_COLOR_ATLAS_DIM, 4u, y0, y1);
+    }
 }
 
 // Writes the frame's uniforms, glyphs, clips and instances where the
@@ -385,7 +441,10 @@ static void upload_frame(
     float target_px[2] = { (float)g->px_w, (float)g->px_h };
     memcpy(g->target_px.map, target_px, sizeof(target_px));
     FrameUniforms u = {
-        .viewport_pt = { (float)g->width_pt, (float)g->height_pt },
+        .viewport_pt = {
+            viewport_pt(g->width_pt, g->scale, g->target_px_w, g->px_w),
+            viewport_pt(g->height_pt, g->scale, g->target_px_h, g->px_h),
+        },
         .scale = g->scale,
         .frame_ix = g->frame_ix++,
     };
@@ -455,7 +514,7 @@ static bool record(
     };
     if (!vk_ui_check(g, vk_ui_vkBeginCommandBuffer(g->cmd, &bi)))
         return false;
-    upload_atlas(g, g->cmd);
+    upload_atlases(g, g->cmd);
     VkClearValue clear = clear_colour(g);
     VkRenderPassBeginInfo rp = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -570,6 +629,10 @@ uint64_t ui_gpu_render_scene(
                               has_text ? run_count : 0u,
                               has_text ? ic_prefix : 0u, text_bytes,
                               text_len, fb_cn, base, ov, &cn);
+    if (ui_text_color_atlas(g->text) && !g->color_atlas.set &&
+        !g->color_atlas_failed) {
+        vk_ui_make_color_atlas(g);
+    }
     uint64_t t0 = now_ns();
     uint32_t ix = 0;
     VkImage img = VK_NULL_HANDLE;

@@ -188,4 +188,13 @@ start
 shot restarted
 find_ 'Add a user'; key ctrl+Return; sleep 1
 has 'Bearer s3cr3t-value' 'the secret after a restart'
+
+# The first line of this reply ends with a yellow face, in colour.
+key ctrl+n; say localhost:8765/text/utf-16; key ctrl+Return; sleep 1.5
+shot emoji
+yellow=$(convert "$out/emoji.png" -crop 300x22+380+520 +repage -fuzz 15% \
+    -fill black +opaque '#fcc21b' -fill white -opaque '#fcc21b' \
+    -format '%[fx:int(w*h*mean+.5)]' info:)
+[ "$yellow" -ge 10 ] || fail "a colour emoji ($yellow yellow pixels)"
+has 'Grüße 😀' 'the text of a reply with an emoji'
 echo 'Everything worked'

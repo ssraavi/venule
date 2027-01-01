@@ -79,11 +79,62 @@ pub fn Code.of(text: str, lang: str, editable: bool) -> Code {
     c
 }
 
+/// Whether this is one of the older signs that are always an emoji, and wide.
+fn wide_sign(c: u32) -> bool {
+    if c < 0x231a || c > 0x2b55 { return false }
+    match c {
+        0x231a | 0x231b | 0x23e9 | 0x23ea | 0x23eb | 0x23ec | 0x23f0 | 0x23f3
+        | 0x25fd | 0x25fe | 0x2614 | 0x2615 | 0x267f | 0x2693 | 0x26a1
+        | 0x26aa | 0x26ab | 0x26bd | 0x26be | 0x26c4 | 0x26c5 | 0x26ce
+        | 0x26d4 | 0x26ea | 0x26f2 | 0x26f3 | 0x26f5 | 0x26fa | 0x26fd
+        | 0x2705 | 0x270a | 0x270b | 0x2728 | 0x274c | 0x274e | 0x2753
+        | 0x2754 | 0x2755 | 0x2757 | 0x2795 | 0x2796 | 0x2797 | 0x27b0
+        | 0x27bf | 0x2b1b | 0x2b1c | 0x2b50 | 0x2b55 => true
+        _ => c >= 0x2648 && c <= 0x2653
+    }
+}
+
+/// Some text of a row that is all emoji or has none, and its columns.
+pub struct Stretch { pub text: str, pub cols: u64, pub emoji: bool }
+
+/// Splits text at its emoji. They are wider than their two columns at the size
+/// of the text, so a pane draws them smaller and by themselves. Otherwise the
+/// rest of the row wouldn't fit, and would be cut off.
+pub fn stretches(s: view str) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let one = std.text.decode_char(s, at)
+        let c: u32 = one.c
+        let next = at + one.len
+        let asked = next < s.len() && {
+            let after: u32 = std.text.decode_char(s, next).c
+            after == 0xfe0f
+        }
+        let joins = c == 0xfe0f || c == 0x200d
+        let last = if out.len() > 0 { out[out.len() - 1].emoji } else { false }
+        let emoji = (c >= 0x1f1e6 && c <= 0x1f1ff)
+            || (c >= 0x1f300 && c <= 0x1faff) || wide_sign(c) || asked
+            || (joins && last)
+        if out.len() == 0 || last != emoji {
+            out.push(Stretch { text: "", cols: 0, emoji })
+        }
+        let i = out.len() - 1
+        out[i].text.push(s[at..next])
+        out[i].cols += char_cols(c)
+        at = next
+    }
+    out
+}
+
 /// How many columns a character takes.
 fn char_cols(c: u32) -> u64 {
     if c == '\t' { return 4 }
     if c < 0x300 { return 1 }
-    if c < 0x370 || c == 0x200d || (c >= 0xfe00 && c <= 0xfe0f) { return 0 }
+    // Asks for the emoji of a narrow sign, such as a heart or a warning.
+    if c == 0xfe0f { return 1 }
+    if c < 0x370 || c == 0x200d || (c >= 0xfe00 && c < 0xfe0f) { return 0 }
+    if wide_sign(c) { return 2 }
     if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf)
         || (c >= 0xac00 && c <= 0xd7a3)
         || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f)
