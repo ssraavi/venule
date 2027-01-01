@@ -10,6 +10,11 @@
 A desktop REST and API client written in [Blood](https://blood-lang.org). It
 works offline, needs no account and keeps your requests on your computer.
 
+<a href="https://buymeacoffee.com/ssraavi">
+  <img alt="Buy me grapes" height="40"
+    src="https://img.shields.io/badge/%F0%9F%8D%87_Buy_me_grapes-6f2da8?style=for-the-badge">
+</a>
+
 ![Venule showing a reply](docs/venule.gif)
 
 > **Early version.** Tested on Linux x64 and on macOS 26 with Apple silicon.
