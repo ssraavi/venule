@@ -8,13 +8,13 @@ on:
 permissions:
   contents: read
 env:
-  BLOOD_VERSION: 0.0.28
+  BLOOD_VERSION: 0.0.29
   # Blood's macOS and Windows downloads, and their SHA-256 sums. Fill in the
   # names and sums from Blood's release page; a job stops while its sum is
   # empty, so nothing unchecked runs.
-  BLOOD_MACOS: blood-0.0.28-macos-arm64.tar.gz
-  BLOOD_MACOS_SHA256: ""
-  BLOOD_WINDOWS: blood-0.0.28-windows-x86_64-setup.exe
+  BLOOD_MACOS: blood-0.0.29-macos-arm64.tar.gz
+  BLOOD_MACOS_SHA256: f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86
+  BLOOD_WINDOWS: blood-0.0.29-windows-x86_64-setup.exe
   BLOOD_WINDOWS_SHA256: ""
   # appimagetool, for the .AppImage. It is left out while the sum is empty.
   APPIMAGETOOL_VERSION: "1.9.0"

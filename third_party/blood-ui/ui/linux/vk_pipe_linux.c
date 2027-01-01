@@ -205,10 +205,11 @@ bool vk_ui_make_pipelines(UiGpu *g) {
         { "quad_vs", "quad_fs" },     { "quad_vs", "vibrancy_fs" },
         { "glyph_vs", "glyph_fs" },   { "stroke_vs", "stroke_fs" },
         { "image_vs", "image_fs" },   { "tri_vs", "tri_fs" },
+        { "glyph_vs", "color_glyph_fs" },
     };
     for (uint32_t i = 0; i < VK_UI_PSO_COUNT; i++) {
-        VkPipelineLayout pl =
-            i == VK_UI_PSO_IMAGE ? g->image_pl : g->frame_pl;
+        bool image = i == VK_UI_PSO_IMAGE || i == VK_UI_PSO_COLOR_GLYPH;
+        VkPipelineLayout pl = image ? g->image_pl : g->frame_pl;
         g->pso[i] = make_pso(
             g, pl, entry[i][0], entry[i][1], i == VK_UI_PSO_VIBRANCY);
         if (!g->pso[i]) return false;
@@ -318,12 +319,15 @@ bool vk_ui_make_resources(UiGpu *g) {
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1 },
         { VK_DESCRIPTOR_TYPE_SAMPLER, 1 },
     };
+    // One set for each image, one for the new image while it replaces an
+    // old one, and one for the colour atlas.
+    const uint32_t image_sets = VK_UI_IMAGE_SLOTS + 2u;
     VkDescriptorPoolSize isz[2] = {
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_UI_IMAGE_SLOTS },
-        { VK_DESCRIPTOR_TYPE_SAMPLER, VK_UI_IMAGE_SLOTS },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, image_sets },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, image_sets },
     };
     g->frame_pool = make_pool(g, fsz, 4, 1);
-    g->image_pool = make_pool(g, isz, 2, VK_UI_IMAGE_SLOTS);
+    g->image_pool = make_pool(g, isz, 2, image_sets);
     if (!g->frame_pool || !g->image_pool) return false;
     g->frame_set = vk_ui_alloc_set(g, g->frame_pool, g->frame_dsl);
     const VkBufferUsageFlags ub = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
@@ -368,6 +372,34 @@ bool vk_ui_make_resources(UiGpu *g) {
     g->glyphs = calloc(VK_UI_GLYPHS, sizeof(GlyphInst));
     g->clips = calloc(VK_UI_CLIPS, sizeof(ClipRect));
     return g->glyphs && g->clips;
+}
+
+// The colour emoji's atlas: sRGB-encoded premultiplied BGRA that
+// color_glyph_fs decodes itself. Starts as zeros; upload_color_atlas fills
+// it. Where it can't be made, colour glyphs aren't drawn.
+void vk_ui_make_color_atlas(UiGpu *g) {
+    const uint32_t dim = UI_COLOR_ATLAS_DIM;
+    VkDeviceSize bytes = (VkDeviceSize)dim * dim * 4u;
+    VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT |
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VkUiImage im = { 0 };
+    bool ok = vk_ui_make_buffer(g, &g->color_stage,
+                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes);
+    if (ok) {
+        memset(g->color_stage.map, 0, (size_t)bytes);
+        ok = vk_ui_make_image(
+                 g, &im, VK_FORMAT_B8G8R8A8_UNORM, dim, dim, use) &&
+             vk_ui_fill_image(g, im.img, &g->color_stage, dim, dim, dim);
+    }
+    if (ok) im.set = vk_ui_alloc_set(g, g->image_pool, g->image_dsl);
+    if (!im.set) {
+        vk_ui_drop_image(g, &im);
+        vk_ui_drop_buffer(g, &g->color_stage);
+        g->color_atlas_failed = true;
+        return;
+    }
+    vk_ui_write_image_desc(g, im.set, 0, im.view, g->nearest);
+    g->color_atlas = im;
 }
 
 // Doubles an instance buffer until `need` fit, as far as the device allows.

@@ -64,7 +64,7 @@ pub fn read_tree(text: str) -> std.json.Value {
             try std.json.decode_value_bytes(std.bytes.of_str(start), 200)
         return read ?? .Null
     }
-    let doc: Option<yaml.Doc> = try yaml.parse(text)
+    let doc: Option<yaml.Doc> = try yaml.Doc.parse(text)
     let .Some(doc) = doc else { return .Null }
     let .Some(root) = doc.root_id() else { return .Null }
     let left: u64 = 500_000

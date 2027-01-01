@@ -305,7 +305,7 @@ bool vk_ui_make_image(
                               g->device, &vi, NULL, &im->view));
 }
 
-static void drop_image(UiGpu *g, VkUiImage *im) {
+void vk_ui_drop_image(UiGpu *g, VkUiImage *im) {
     if (im->set) {
         vk_ui_vkFreeDescriptorSets(g->device, g->image_pool, 1, &im->set);
     }
@@ -586,28 +586,35 @@ static bool make_target(UiGpu *g) {
         vk_ui_vkDestroyFramebuffer(g->device, g->target_fb, NULL);
     }
     g->target_fb = VK_NULL_HANDLE;
-    drop_image(g, &g->target);
+    vk_ui_drop_image(g, &g->target);
     VkImageUsageFlags use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                             VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                             VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!vk_ui_make_image(g, &g->target, g->format, g->px_w, g->px_h, use)) {
-        drop_image(g, &g->target);
+        vk_ui_drop_image(g, &g->target);
         return false;
     }
     g->target_fb = make_framebuffer(g, g->target.view);
     return g->target_fb != VK_NULL_HANDLE;
 }
 
+static uint32_t target_size(
+    uint32_t pt, float scale, uint32_t asked_px, uint32_t max_dim) {
+    if (asked_px > 0u) return asked_px > max_dim ? max_dim : asked_px;
+    float f = roundf((float)pt * scale);
+    if (!(f >= 1.0f)) return 1u;
+    return f > (float)max_dim ? max_dim : (uint32_t)f;
+}
+
 // Sizes the swapchain (windowed) or the offscreen target (headless) to the
 // window in pixels.
 bool vk_ui_configure(UiGpu *g) {
     if (g->lost) return false;
-    float fw = roundf((float)g->width_pt * g->scale);
-    float fh = roundf((float)g->height_pt * g->scale);
-    float top = (float)g->max_dim;
-    uint32_t pw = !(fw >= 1.0f) ? 1u : (fw > top ? g->max_dim : (uint32_t)fw);
-    uint32_t ph = !(fh >= 1.0f) ? 1u : (fh > top ? g->max_dim : (uint32_t)fh);
+    uint32_t pw = target_size(
+        g->width_pt, g->scale, g->target_px_w, g->max_dim);
+    uint32_t ph = target_size(
+        g->height_pt, g->scale, g->target_px_h, g->max_dim);
     if (g->headless && g->target.img && g->px_w == pw && g->px_h == ph) {
         return true;
     }
@@ -706,19 +713,25 @@ uint32_t ui_gpu_max_dim(const UiGpu *g) {
     return g ? g->max_dim : UI_MAX_IMAGE_DIM;
 }
 
-void ui_gpu_resize(
-    UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+void ui_gpu_resize_px(
+    UiGpu *g, uint32_t width_pt, uint32_t height_pt, uint32_t px_w,
+    uint32_t px_h, float scale) {
     if (!g) return;
     uint32_t next_w = width_pt > 0 ? width_pt : g->width_pt;
     uint32_t next_h = height_pt > 0 ? height_pt : g->height_pt;
+    uint32_t next_pw = px_w > g->max_dim ? g->max_dim : px_w;
+    uint32_t next_ph = px_h > g->max_dim ? g->max_dim : px_h;
     float next_sc = (isfinite(scale) && scale >= 0.25f) ? scale : g->scale;
     bool ready = g->headless ? g->target.img != VK_NULL_HANDLE
                              : g->surface_ok;
     if (next_w == g->width_pt && next_h == g->height_pt &&
+        next_pw == g->target_px_w && next_ph == g->target_px_h &&
         next_sc == g->scale && ready)
         return;
     g->width_pt = next_w;
     g->height_pt = next_h;
+    g->target_px_w = next_pw;
+    g->target_px_h = next_ph;
     if (next_sc != g->scale) {
         g->scale = next_sc;
         ui_text_set_scale(g->text, next_sc);
@@ -727,6 +740,11 @@ void ui_gpu_resize(
     // Windowed surfaces are made again once, in ui_gpu_render_scene, so a
     // burst of resizes makes one swapchain.
     if (g->headless) vk_ui_configure(g);
+}
+
+void ui_gpu_resize(
+    UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+    ui_gpu_resize_px(g, width_pt, height_pt, 0u, 0u, scale);
 }
 
 void ui_gpu_retire_swapchain(UiGpu *g) {
@@ -781,12 +799,12 @@ uint32_t ui_gpu_upload_image(
     vk_ui_drop_buffer(g, &stage);
     im.set = ok ? vk_ui_alloc_set(g, g->image_pool, g->image_dsl) : NULL;
     if (!im.set) {
-        drop_image(g, &im);
+        vk_ui_drop_image(g, &im);
         return 0;
     }
     vk_ui_write_image_desc(g, im.set, 0, im.view, g->linear);
     // fill_image waited for every frame, so the old image is free.
-    drop_image(g, &g->images[slot]);
+    vk_ui_drop_image(g, &g->images[slot]);
     g->images[slot] = im;
     return image ? image : slot + 1;
 }
@@ -795,7 +813,7 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
     uint32_t slot = vk_ui_image_index(image);
     if (!g || slot == UINT32_MAX || !g->images[slot].img) return;
     vk_ui_wait_frame(g);
-    drop_image(g, &g->images[slot]);
+    vk_ui_drop_image(g, &g->images[slot]);
 }
 
 void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
@@ -815,16 +833,17 @@ static void drop_instances(UiGpu *g, VkUiInstances *in) {
 static void drop_device_objects(UiGpu *g) {
     VkDevice d = g->device;
     for (uint32_t i = 0; i < VK_UI_IMAGE_SLOTS; i++) {
-        drop_image(g, &g->images[i]);
+        vk_ui_drop_image(g, &g->images[i]);
     }
-    drop_image(g, &g->atlas);
-    drop_image(g, &g->target);
+    vk_ui_drop_image(g, &g->atlas);
+    vk_ui_drop_image(g, &g->color_atlas);
+    vk_ui_drop_image(g, &g->target);
     if (g->target_fb) vk_ui_vkDestroyFramebuffer(d, g->target_fb, NULL);
     drop_swapchain_views(g);
     if (g->swapchain) vk_ui_vkDestroySwapchainKHR(d, g->swapchain, NULL);
     VkUiBuffer *bufs[] = {
         &g->uni, &g->target_px, &g->glyph_buf, &g->clip_buf,
-        &g->atlas_stage, &g->readback,
+        &g->atlas_stage, &g->color_stage, &g->readback,
     };
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); i++) {
         vk_ui_drop_buffer(g, bufs[i]);

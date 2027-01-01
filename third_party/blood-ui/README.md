@@ -1,7 +1,7 @@
 # Blood's ui, with a Vulkan renderer on Linux
 
 A copy of the `ui` packages of [Blood](https://github.com/anomalyco/blood)
-0.0.28, commit `c3b7430d145ebedb7248e0b92a86780d14c8c211`, under the MIT
+0.0.29, commit `e81cbcb1b714fe58b5f7105029795fb684385674`, under the MIT
 license in [THIRD_PARTY_LICENSES](../../THIRD_PARTY_LICENSES). On Linux, Blood
 draws its windows through wgpu-native, a 2.9 MB library that had to go with
 Venule. This copy draws through Vulkan itself, and the app links no graphics
@@ -12,14 +12,14 @@ gets them, without their tests and examples:
 
 | Package | Folder | blake3 of Blood's package |
 | --- | --- | --- |
-| ui | `ui` | `7cda25d0f2e611193ac7998adc1b53ac2fc0fe71621ee56f2705c575b18e3605` |
-| ui.app | `ui.app` | `ec85a5fee10504e11992bad1c6a0310f76ec1b1c49a1f3f93a3bdaf1062fc7c5` |
-| ui.authority | `ui.authority` | `03a9a861fa9041a69aee4f439762f7b5bbb8444fdbf477a6d15b9d01f0764974` |
-| ui.desktop | `ui.desktop` | `e4e07d8590da911b14f8192064170dc51ec9303924499fd6263daef58aa12a50` |
-| ui.doc | `ui.doc` | `8a7de6e42ff28a701c5145590b059b4c9d581cc603f8b1aa90e731148d2a9095` |
-| ui.handoff | `ui.handoff` | `2c70316937e7668ffcbb8a6ca004480e9f27dd47ff4691f6fe615681a2c1020e` |
-| ui.render_plan | `ui.render_plan` | `5e5fc37e6b5f9264c57dd13f5239fdd6ccf05be56ab323d97057b21afbd81771` |
-| ui.tokens | `ui.tokens` | `31ef755682bc2da878b71a018b72d8f5aeb74424e2382530dba1ae7bb5067b59` |
+| ui | `ui` | `c34e02f4634a8549b322a9b78ea69443089e67f3179f0afd1a7b05e53458feb2` |
+| ui.app | `ui.app` | `5611d5683b675b9d852eef67b7c073dbe9d0b7192db7c93cefd9fc70b743ee60` |
+| ui.authority | `ui.authority` | `fd107a11696f5b29a609b3896efa5fab0a1b938cc36a5e587e5c06070c66720e` |
+| ui.desktop | `ui.desktop` | `860c53fcf1c6d9332ecdb584763234eeeaf6b59433b9febf2c7c9cd6fe4ead40` |
+| ui.doc | `ui.doc` | `a8cfa810c9774309461c7d920e3be0f92a72dc55d3ca08c1b24fd8438bc926fa` |
+| ui.handoff | `ui.handoff` | `257e881cf33b912883d6dd7932979285d21a5c06f37827cf6dcbefb3fca550a2` |
+| ui.render_plan | `ui.render_plan` | `8e365542b2529235c51f6e89370cb06f5167a03a08c751d9097ba1ede97f071c` |
+| ui.tokens | `ui.tokens` | `af5bfe939b4dddacb9a910e3bdeb1a7caf8ab304218b64d25d1350fd54d75646` |
 
 All eight are copied because a package in the workspace named `ui` takes the
 whole `ui.` namespace.
@@ -31,7 +31,8 @@ whole `ui.` namespace.
 - `ui/linux/vk_linux.c`, `vk_pipe_linux.c`, `vk_frame_linux.c` and
   `vk_linux.h` are new: the device, swapchain, pipelines and frame, in place
   of `wgpu_linux.c`. They keep its draw order, blending, sRGB targets,
-  glyph atlas uploads and headless read back.
+  glyph atlas uploads, colour emoji, exact pixel sizes at fractional scales
+  and headless read back.
 - `ui/linux/shaders_spv_linux.h` is `shaders.wgsl.inc`, Blood's own shaders,
   compiled to SPIR-V as wgpu compiles them for Vulkan, by naga 29.0.3 with
   the same options. So a frame draws the same pixels it did through wgpu.
